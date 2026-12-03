@@ -155,6 +155,9 @@ export const hostAPI = {
   fetchExclusionList: (url: string): Promise<{ text: string | null; fromCache: boolean; error?: string }> =>
     rpc('fetchExclusionList', url),
   openDevTools: (): void => notify('openDevTools'),
+  focusMain: (): void => {
+    if (boot.mode === 'webview2') notify('focusMain')
+  },
 
   // ---- Scholar browsing session -----------------------------------------
   clearScholarSession: (): Promise<{ ok: boolean }> => rpc('clearScholarSession'),

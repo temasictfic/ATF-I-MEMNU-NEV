@@ -342,6 +342,7 @@ def test_host_rpc_requires_token(host_client) -> None:
 def test_host_rpc_dialog_and_unknown_method(host_client) -> None:
     client, _ = host_client
     assert _rpc(client, "selectPdfs").json() == {"result": ["/x/a.pdf", "/x/b.pdf"]}
+    assert _rpc(client, "focusMain").status_code == 200
     assert _rpc(client, "noSuchThing").status_code == 404
 
 

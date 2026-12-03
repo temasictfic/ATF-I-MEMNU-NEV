@@ -97,6 +97,7 @@ class HostServices:
             "openCacheFolder": self.open_cache_folder,
             "fetchExclusionList": self.fetch_exclusion_list,
             "openDevTools": self.platform.open_devtools,
+            "focusMain": self.platform.focus_main,
             "clearScholarSession": self.clear_scholar_session,
             "saveSessionPdfs": self.session.save_current,
             "downloadUpdate": self.updater.download,

@@ -40,6 +40,7 @@ from typing import Any
 
 from Microsoft.Web.WebView2.Core import (  # type: ignore[import-not-found]
     CoreWebView2KeyEventKind,
+    CoreWebView2MoveFocusReason,
     CoreWebView2WebErrorStatus,
     CoreWebView2WebResourceContext,
 )
@@ -82,6 +83,13 @@ _VK_CONTROL, _VK_MENU, _VK_SHIFT = 0x11, 0x12, 0x10
 
 def _key_down(vk: int) -> bool:
     return bool(ctypes.windll.user32.GetKeyState(vk) & 0x8000)
+
+
+def _controller_of(ctrl: Any) -> Any:
+    field = ctrl.GetType().GetField(
+        "_coreWebView2Controller", BindingFlags.NonPublic | BindingFlags.Instance
+    )
+    return field.GetValue(ctrl) if field is not None else None
 
 
 def _shortcut_for(vk: int) -> tuple[str, bool] | None:
@@ -150,6 +158,7 @@ class GuestView:
         ctrl.BringToFront()
         if self.background:
             scale = manager.scale()
+            ctrl.TabStop = False
             ctrl.Location = Point(-20000, 0)
             ctrl.Size = Size(int(BACKGROUND_SIZE[0] * scale), int(BACKGROUND_SIZE[1] * scale))
             ctrl.Visible = True  # off-screen but "visible", so timers aren't throttled
@@ -216,10 +225,7 @@ class GuestView:
 
     def _hook_accelerators(self) -> None:
         try:
-            field = self.ctrl.GetType().GetField(
-                "_coreWebView2Controller", BindingFlags.NonPublic | BindingFlags.Instance
-            )
-            controller = field.GetValue(self.ctrl) if field is not None else None
+            controller = _controller_of(self.ctrl)
             if controller is None:
                 raise RuntimeError("controller field not found")
             controller.AcceleratorKeyPressed += self._on_accelerator
@@ -319,6 +325,11 @@ class GuestView:
         action, swallow = mapped
         if swallow:
             args.Handled = True
+        if action == "find":
+            # Return native WinForms/WebView2 focus to the main UI view on the
+            # next UI-thread turn (after AcceleratorKeyPressed returns) so the
+            # HTML find bar input can accept typing immediately.
+            self.manager.ui.post(self.manager.focus_main)
         self._emit("guest-shortcut", action=action)
 
     def _emit_find(self) -> None:
@@ -490,6 +501,25 @@ class GuestViewManager:
             return float(self.form.DeviceDpi) / 96.0
         except Exception:  # noqa: BLE001
             return 1.0
+
+    def focus_main(self) -> None:
+        """Move native WinForms / WebView2 keyboard focus to the main UI view.
+
+        Runs on the UI thread. Calling DOM ``input.focus()`` inside the main
+        WebView2 only sets ``document.activeElement``; it does not take Win32
+        keyboard focus away from a sibling guest WebView2 control.
+        """
+        try:
+            if self.form.IsDisposed or self.main_ctrl.IsDisposed:
+                return
+            if not self.main_ctrl.ContainsFocus:
+                self.form.ActiveControl = self.main_ctrl
+                self.main_ctrl.Focus()
+            controller = _controller_of(self.main_ctrl)
+            if controller is not None:
+                controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic)
+        except Exception:  # noqa: BLE001
+            logger.debug("focus_main failed", exc_info=True)
 
     # ---- RPC entry points (worker threads) -----------------------------------
 

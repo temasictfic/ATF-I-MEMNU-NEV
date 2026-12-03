@@ -1301,6 +1301,7 @@ export default function VerificationPage() {
 
   // Find-in-page (Ctrl+F) state for the overlay webview
   const [findBarOpen, setFindBarOpen] = useState(false)
+  const [findFocusTick, setFindFocusTick] = useState(0)
   const [findQuery, setFindQuery] = useState('')
   const [findActive, setFindActive] = useState(0)
   const [findTotal, setFindTotal] = useState(0)
@@ -1722,13 +1723,27 @@ export default function VerificationPage() {
   const openFindBar = useCallback(() => {
     findBarOpenRef.current = true
     setFindBarOpen(true)
-    requestAnimationFrame(() => {
+    setFindFocusTick(t => t + 1)
+    hostAPI.focusMain()
+  }, [])
+
+  useEffect(() => {
+    browserWebviewRef.current?.syncBounds?.()
+    if (!findBarOpen) return
+    const focusInput = () => {
       const input = findInputRef.current
       if (!input) return
       input.focus()
       input.select()
+    }
+    focusInput()
+    const raf = requestAnimationFrame(() => {
+      if (findBarOpenRef.current && document.activeElement !== findInputRef.current) {
+        focusInput()
+      }
     })
-  }, [])
+    return () => cancelAnimationFrame(raf)
+  }, [findBarOpen, findFocusTick])
 
   const closeFindBar = useCallback(() => {
     findBarOpenRef.current = false

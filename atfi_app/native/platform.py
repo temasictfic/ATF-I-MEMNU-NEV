@@ -370,6 +370,10 @@ class WebView2Platform:
         self._wait_ready()
         self._ui.post(lambda: self._main_ctrl.CoreWebView2.OpenDevToolsWindow())
 
+    def focus_main(self) -> None:
+        if self._ui is not None and self._guests is not None:
+            self._ui.post(self._guests.focus_main)
+
     def clear_scholar_session(self) -> None:
         self._wait_ready()
         self._guests.clear_scholar_session()

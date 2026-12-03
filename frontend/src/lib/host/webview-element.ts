@@ -208,6 +208,12 @@ export class AtfiWebviewElement extends HTMLElement {
     this.fire('stopFindInPage')
   }
 
+  /** Recompute bounds and occluder holes immediately (e.g. when the find bar toggles). */
+  syncBounds(): void {
+    if (!this.native || this.hasAttribute('background')) return
+    this.sendBounds()
+  }
+
   // ---- host plumbing -------------------------------------------------------
 
   handleHostEvent(payload: HostWebviewEvent): void {
