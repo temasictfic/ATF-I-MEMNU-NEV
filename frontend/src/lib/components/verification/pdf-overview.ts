@@ -8,13 +8,15 @@
 // changes. With `useShallow` the page then re-renders when a count or a
 // running flag changes, not on every event.
 
-import type { VerificationResult } from '../../api/types'
+import type { SourceRectangle, VerificationResult } from '../../api/types'
+import type { ExclusionEntry } from '../../utils/exclusion-list'
+import { computeExclusion } from '../../verification/exclusion'
 import { effectiveDecisionTag } from '../../verification/tagState'
 
 export interface PdfOverview {
-  /** At least one source of the PDF is `in_progress`. */
+  /** At least one non-excluded source of the PDF is `in_progress`. */
   running: boolean
-  /** The PDF has any verification result (even an in-progress one). */
+  /** The PDF has any verification result on a non-excluded source. */
   hasResults: boolean
   // Display counts. For sources that are `in_progress`, the pre-rerun
   // snapshot (priorResultsByPdf) is counted if there is one, so the pills
@@ -32,21 +34,44 @@ export interface PdfOverview {
 }
 
 type ResultMap = Record<string, VerificationResult>
+type SourceLike = Pick<SourceRectangle, 'id' | 'text'>
+
+const EMPTY_REASONS = {
+  userDisabled: '',
+  nonDoiUrl: '',
+  yearBefore: '',
+}
+
+const EMPTY_EXCLUSIONS: ExclusionEntry[] = []
+const EMPTY_TEXTS: Record<string, string> = {}
+const EMPTY_ENABLED: Record<string, boolean> = {}
 
 interface CacheEntry {
   results: ResultMap
   prior: ResultMap | undefined
+  sources: readonly SourceLike[] | undefined
+  verifyTexts: Record<string, string>
+  enabledSources: Record<string, boolean>
+  exclusionEntries: readonly ExclusionEntry[]
   overview: PdfOverview
 }
 
 const cache = new Map<string, CacheEntry>()
 
-function computeOverview(pdfResults: ResultMap, priorMap: ResultMap): PdfOverview {
+function computeOverview(
+  pdfResults: ResultMap,
+  priorMap: ResultMap,
+  sources: readonly SourceLike[] | undefined,
+  verifyTexts: Record<string, string>,
+  enabledSources: Record<string, boolean>,
+  exclusionEntries: ExclusionEntry[],
+): PdfOverview {
   let high = 0, medium = 0, low = 0
   let valid = 0, citation = 0, fabricated = 0
   let running = false
   let hasResults = false
-  for (const [sourceId, r] of Object.entries(pdfResults)) {
+
+  const tally = (sourceId: string, r: VerificationResult) => {
     hasResults = true
     if (r.status === 'in_progress') running = true
     // Pick the "effective" result: settled current result wins,
@@ -57,7 +82,7 @@ function computeOverview(pdfResults: ResultMap, priorMap: ResultMap): PdfOvervie
     } else if (r.status === 'in_progress' && priorMap[sourceId]) {
       eff = priorMap[sourceId]
     }
-    if (!eff) continue
+    if (!eff) return
     if (eff.status === 'high') high++
     else if (eff.status === 'medium') medium++
     else if (eff.status === 'low') low++
@@ -69,12 +94,40 @@ function computeOverview(pdfResults: ResultMap, priorMap: ResultMap): PdfOvervie
       eff.status === 'low'
       && !eff.best_match
       && (eff.databases_searched?.length ?? 0) === 0
-    ) continue
+    ) return
     const tag = effectiveDecisionTag(eff)
     if (tag === 'valid') valid++
     else if (tag === 'citation') citation++
     else if (tag === 'fabricated') fabricated++
   }
+
+  if (sources !== undefined) {
+    // Match buildVerificationReportForPdf: count only current, non-Muaf
+    // sources so the left-panel pills always agree with the exported report
+    // and never include stale cache IDs or excluded cards.
+    for (const source of sources) {
+      const r = pdfResults[source.id]
+      if (!r) continue
+      const text = verifyTexts[source.id] ?? source.text ?? ''
+      if (computeExclusion(text, enabledSources[source.id], exclusionEntries, EMPTY_REASONS).excluded) {
+        continue
+      }
+      tally(source.id, r)
+    }
+  } else {
+    for (const [sourceId, r] of Object.entries(pdfResults)) {
+      const override = enabledSources[sourceId]
+      const text = verifyTexts[sourceId]
+      if (
+        override === false
+        || (text !== undefined && computeExclusion(text, override, exclusionEntries, EMPTY_REASONS).excluded)
+      ) {
+        continue
+      }
+      tally(sourceId, r)
+    }
+  }
+
   return { running, hasResults, high, medium, low, valid, citation, fabricated }
 }
 
@@ -91,21 +144,53 @@ function sameOverview(a: PdfOverview, b: PdfOverview): boolean {
 
 const EMPTY: ResultMap = {}
 
-export function selectPdfOverview(state: {
-  resultsByPdf: Record<string, ResultMap>
-  priorResultsByPdf: Record<string, ResultMap>
-}): Record<string, PdfOverview> {
+export function selectPdfOverview(
+  state: {
+    resultsByPdf: Record<string, ResultMap>
+    priorResultsByPdf: Record<string, ResultMap>
+    verifyTexts?: Record<string, string>
+    enabledSources?: Record<string, boolean>
+  },
+  sourcesByPdf?: Record<string, readonly SourceLike[]>,
+  exclusionEntries: ExclusionEntry[] = EMPTY_EXCLUSIONS,
+): Record<string, PdfOverview> {
+  const verifyTexts = state.verifyTexts ?? EMPTY_TEXTS
+  const enabledSources = state.enabledSources ?? EMPTY_ENABLED
   const out: Record<string, PdfOverview> = {}
   for (const [pdfId, results] of Object.entries(state.resultsByPdf)) {
     const prior = state.priorResultsByPdf[pdfId]
+    const sources = sourcesByPdf?.[pdfId]
     const cached = cache.get(pdfId)
-    if (cached && cached.results === results && cached.prior === prior) {
+    if (
+      cached
+      && cached.results === results
+      && cached.prior === prior
+      && cached.sources === sources
+      && cached.verifyTexts === verifyTexts
+      && cached.enabledSources === enabledSources
+      && cached.exclusionEntries === exclusionEntries
+    ) {
       out[pdfId] = cached.overview
       continue
     }
-    const next = computeOverview(results ?? EMPTY, prior ?? EMPTY)
+    const next = computeOverview(
+      results ?? EMPTY,
+      prior ?? EMPTY,
+      sources,
+      verifyTexts,
+      enabledSources,
+      exclusionEntries,
+    )
     const overview = cached && sameOverview(cached.overview, next) ? cached.overview : next
-    cache.set(pdfId, { results, prior, overview })
+    cache.set(pdfId, {
+      results,
+      prior,
+      sources,
+      verifyTexts,
+      enabledSources,
+      exclusionEntries,
+      overview,
+    })
     out[pdfId] = overview
   }
   return out

@@ -110,10 +110,18 @@ export default function VerificationPage() {
   const selectPdf = usePdfStore(s => s.selectPdf)
 
   const sourcesByPdf = useSourcesStore(s => s.sourcesByPdf)
+  const configuredDatabases = useSettingsStore(s => s.settings.databases)
+  const enabledDatabases = useMemo(
+    () => configuredDatabases.filter(db => db.enabled).map(db => db.name),
+    [configuredDatabases],
+  )
+  const exclusionEntries = useSettingsStore(s => s.exclusionEntries)
 
   // Narrow subscriptions: whole-map selectors re-rendered the page on every
   // WebSocket event of every PDF. See pdf-overview.ts.
-  const pdfOverview = useVerificationStore(useShallow(selectPdfOverview))
+  const pdfOverview = useVerificationStore(
+    useShallow(state => selectPdfOverview(state, sourcesByPdf, exclusionEntries)),
+  )
   const summaries = useVerificationStore(s => s.summaries)
   const selectedSourceId = useVerificationStore(s => s.selectedSourceId)
   const verifyTexts = useVerificationStore(s => s.verifyTexts)
@@ -128,12 +136,6 @@ export default function VerificationPage() {
   const verifyCutoffIndex = useVerificationStore(s => s.verifyCutoffIndex)
   const setVerifyCutoffIndex = useVerificationStore(s => s.setVerifyCutoffIndex)
 
-  const configuredDatabases = useSettingsStore(s => s.settings.databases)
-  const enabledDatabases = useMemo(
-    () => configuredDatabases.filter(db => db.enabled).map(db => db.name),
-    [configuredDatabases],
-  )
-  const exclusionEntries = useSettingsStore(s => s.exclusionEntries)
   const muafReasons = useMemo(
     () => ({
       userDisabled: t('verification.excluded.userDisabled'),
@@ -517,14 +519,18 @@ export default function VerificationPage() {
 
   // Always reload sources when a PDF is selected or when the user navigates
   // back to the verification page (sources may have changed on parsing page).
+  // Load results before initSourceVerifyState so stale result IDs from the
+  // cache are pruned against the latest source list.
   useEffect(() => {
     if (effectivePdfId) {
       const { loadResults, initSourceVerifyState } = useVerificationStore.getState()
       ;(async () => {
-        await loadSourcesFn(effectivePdfId)
+        await Promise.all([
+          loadSourcesFn(effectivePdfId),
+          loadResults(effectivePdfId),
+        ])
         const s = useSourcesStore.getState().sourcesByPdf[effectivePdfId] ?? []
         initSourceVerifyState(effectivePdfId, s)
-        await loadResults(effectivePdfId)
       })()
     }
   }, [effectivePdfId])
@@ -540,9 +546,10 @@ export default function VerificationPage() {
     useVerificationStore.getState().selectSource(null)
   }, [effectivePdfId])
 
-  // Auto-load cached results for all approved PDFs — including any newly
-  // imported after initial mount, so left-panel count pills appear without
-  // the user having to click each PDF first.
+  // Auto-load cached sources and results for all approved PDFs — including
+  // any newly imported after initial mount, so left-panel count pills appear
+  // accurately (filtering out Muaf and stale entries) without the user having
+  // to click each PDF first.
   const autoLoadedPdfIdsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (pdfs.length === 0) return
@@ -552,6 +559,9 @@ export default function VerificationPage() {
     const { loadResults } = useVerificationStore.getState()
     ;(async () => {
       for (const pdf of pending) {
+        if (!useSourcesStore.getState().sourcesByPdf[pdf.id]) {
+          await loadSourcesFn(pdf.id)
+        }
         await loadResults(pdf.id)
       }
     })()
@@ -976,7 +986,11 @@ export default function VerificationPage() {
     if (Object.keys(pdfResults).length === 0) return null
 
     const pdfName = pdfs.find(p => p.id === pdfId)?.name ?? pdfId
-    const sourcesForPdf = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
+    let sourcesForPdf = useSourcesStore.getState().sourcesByPdf[pdfId]
+    if (!sourcesForPdf) {
+      await loadSourcesFn(pdfId)
+      sourcesForPdf = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
+    }
     const enabledMap = useVerificationStore.getState().enabledSources
     const progressMap = useVerificationStore.getState().sourceProgress
     const allVerifyTexts = useVerificationStore.getState().verifyTexts
@@ -1061,19 +1075,36 @@ export default function VerificationPage() {
       }
     })
 
-    const baseSummary = summaries[pdfId] ?? { high: 0, medium: 0, low: 0, total: sortedSourcesForExport.length }
-    const effectiveDecisions = sortedSourcesForExport.map(source =>
-      effectiveDecisionTag(pdfResults[source.id]),
-    )
-    const validCount = effectiveDecisions.filter(decision => decision === 'valid').length
-    const citationCount = effectiveDecisions.filter(decision => decision === 'citation').length
-    const fabricatedCount = effectiveDecisions.filter(decision => decision === 'fabricated').length
+    let highCount = 0
+    let mediumCount = 0
+    let lowCount = 0
+    let validCount = 0
+    let citationCount = 0
+    let fabricatedCount = 0
+    for (const source of sortedSourcesForExport) {
+      const r = pdfResults[source.id]
+      if (r?.status === 'high') highCount++
+      else if (r?.status === 'medium') mediumCount++
+      else if (r?.status === 'low') lowCount++
+      const decision = effectiveDecisionTag(r)
+      if (decision === 'valid') validCount++
+      else if (decision === 'citation') citationCount++
+      else if (decision === 'fabricated') fabricatedCount++
+    }
 
     const includeBibliographic = useSettingsStore.getState().settings.report_include_bibliographic ?? true
     const { generateVerificationReport } = await import('../../pdf/verification-report-writer')
     const pdfBytes = await generateVerificationReport({
       pdfName,
-      summary: { ...baseSummary, total: sortedSourcesForExport.length, valid: validCount, citation: citationCount, fabricated: fabricatedCount },
+      summary: {
+        high: highCount,
+        medium: mediumCount,
+        low: lowCount,
+        total: sortedSourcesForExport.length,
+        valid: validCount,
+        citation: citationCount,
+        fabricated: fabricatedCount,
+      },
       sources: reportSources,
       includeBibliographic,
       labels: {
