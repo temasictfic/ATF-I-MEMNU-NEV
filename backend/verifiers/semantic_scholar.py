@@ -18,6 +18,7 @@ from verifiers._http import (
     fetch_with_year_fallback,
     get_session,
     raise_for_unexpected_status,
+    read_json_dict,
 )
 
 API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
@@ -110,7 +111,7 @@ async def _fetch_best_match(
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        data = await resp.json()
+        data = await read_json_dict(_HOST, resp)
         papers = data.get("data", [])
 
         best: MatchResult | None = None

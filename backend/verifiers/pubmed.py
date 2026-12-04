@@ -26,6 +26,7 @@ from verifiers._http import (
     check_rate_limit,
     get_session,
     raise_for_unexpected_status,
+    read_json_dict,
     strip_pubmed_field_chars,
 )
 
@@ -123,7 +124,7 @@ async def _search_query(
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        data = await resp.json()
+        data = await read_json_dict(_HOST, resp)
         id_list = data.get("esearchresult", {}).get("idlist", [])
         if not id_list:
             return None
@@ -148,7 +149,7 @@ async def _search_query(
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        data = await resp.json()
+        data = await read_json_dict(_HOST, resp)
         results = data.get("result", {})
 
         best: MatchResult | None = None

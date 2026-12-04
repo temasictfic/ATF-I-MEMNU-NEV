@@ -16,6 +16,7 @@ from verifiers._http import (
     fetch_with_year_fallback,
     get_session,
     raise_for_unexpected_status,
+    read_json_dict,
 )
 
 OPENALEX_API = "https://api.openalex.org/works"
@@ -82,7 +83,7 @@ async def _fetch_best_match(
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        data = await resp.json()
+        data = await read_json_dict(_HOST, resp)
         results = data.get("results", [])
 
         best: MatchResult | None = None

@@ -12,7 +12,7 @@ import ssl
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import TypeVar
+from typing import Any, TypeVar
 from urllib.parse import urlparse
 
 import aiohttp
@@ -259,6 +259,17 @@ def build_headers() -> dict[str, str]:
     else:
         ua = "AtfiMemnu/2.17 (Reference Search and Verification)"
     return {"User-Agent": ua}
+
+
+async def read_json_dict(host: str, resp: aiohttp.ClientResponse) -> dict[str, Any]:
+    """Decode a JSON object response, promoting malformed payloads to ``UpstreamError``."""
+    try:
+        data = await resp.json(content_type=None)
+    except (aiohttp.ContentTypeError, ValueError) as exc:
+        raise UpstreamError(host, resp.status, f"invalid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise UpstreamError(host, resp.status, f"unexpected JSON payload type: {type(data).__name__}")
+    return data
 
 
 async def acquire_or_rate_limited(host: str, max_wait: float) -> None:

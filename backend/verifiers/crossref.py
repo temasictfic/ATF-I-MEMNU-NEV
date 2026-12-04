@@ -21,6 +21,7 @@ from verifiers._http import (
     check_rate_limit,
     get_session,
     raise_for_unexpected_status,
+    read_json_dict,
 )
 
 CROSSREF_API = "https://api.crossref.org/works"
@@ -60,7 +61,7 @@ async def search_by_doi(source: ParsedSource) -> MatchResult | None:
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        data = await resp.json()
+        data = await read_json_dict(_HOST, resp)
         item = data.get("message", {})
         return _item_to_match(item, source)
 
@@ -155,7 +156,7 @@ async def _fetch_best_match(
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        data = await resp.json()
+        data = await read_json_dict(_HOST, resp)
         items = data.get("message", {}).get("items", [])
 
         best: MatchResult | None = None

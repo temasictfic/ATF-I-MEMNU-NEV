@@ -22,6 +22,7 @@ from verifiers._http import (
     check_rate_limit,
     get_session,
     raise_for_unexpected_status,
+    read_json_dict,
 )
 
 SEARCH_API = "https://openlibrary.org/search.json"
@@ -61,7 +62,7 @@ async def _search_query(
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        data = await resp.json()
+        data = await read_json_dict(_HOST, resp)
         docs = data.get("docs", [])
 
         best: MatchResult | None = None
