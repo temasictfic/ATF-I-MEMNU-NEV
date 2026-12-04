@@ -1,5 +1,6 @@
 """Crossref API verifier - DOI lookup and bibliographic search."""
 
+import asyncio
 import re
 from typing import Any
 from urllib.parse import quote, quote_plus
@@ -12,10 +13,13 @@ from services.match_scorer import score_match
 from services.scoring_constants import (
     DOI_MATCH_MIN_SCORE,
     HIGH_PARSE_CONFIDENCE_THRESHOLD,
+    TITLE_MATCH_THRESHOLD,
 )
 from services.search_settings import get_polite_pool_email
 
 from verifiers._http import (
+    RateLimitedError,
+    UpstreamError,
     build_headers,
     check_parked_url,
     check_rate_limit,
@@ -128,16 +132,28 @@ async def search(source: ParsedSource) -> MatchResult | None:
         if variant not in variants:
             variants.append(variant)
 
-    # Stop early when nothing later can win: a saturated score (1.0, and
-    # later results only replace a strictly higher one), or a DOI-exact hit
-    # (score >= 0.95 with a URL/DOI match, the orchestrator's sibling-cancel
-    # bar). Ambiguous sources still try every variant; the best result wins.
+    # Stop early when we already have a strong match (saturated score, or
+    # >= 0.90 with a matching title) so later variants don't waste rate-limit
+    # slots or risk timing out a short retry pass. Once any match is found,
+    # transient errors on subsequent variants return `best` instead of
+    # discarding it.
     best: MatchResult | None = None
     for variant in variants:
-        result = await _fetch_best_match(session, variant, source)
+        try:
+            result = await _fetch_best_match(session, variant, source)
+        except (RateLimitedError, UpstreamError, aiohttp.ClientError, asyncio.TimeoutError):
+            if best is not None:
+                break
+            raise
         if result and (best is None or result.raw_score > best.raw_score):
             best = result
-        if best and (best.score >= 1.0 or (best.score >= 0.95 and best.match_details.url_match)):
+        if best and (
+            best.score >= 1.0
+            or (
+                best.score >= 0.90
+                and best.match_details.title_similarity >= TITLE_MATCH_THRESHOLD
+            )
+        ):
             break
 
     return best
