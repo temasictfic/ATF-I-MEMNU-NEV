@@ -103,16 +103,23 @@ const SAFETY_POLL_INTERVAL_MS = 30_000
 const MAX_POLL_BACKOFF_MS = 60_000
 let wsConnected = false
 
-// At most one polling job is in flight at a time. startPolling clears the
-// previous state before starting a new tick, so the pieces (jobId, pdfIds,
-// errors, timer) can never disagree about which job is being polled.
-let polling: PollingState | null = null
+// Active REST fallback pollers keyed by jobId so starting a single-source
+// reverify never cancels polling for a concurrent multi-PDF batch.
+const activePollers = new Map<string, PollingState>()
 
-function stopPolling(): void {
-  if (polling) {
-    if (polling.timer) clearTimeout(polling.timer)
-    polling = null
+function stopPolling(jobId?: string): void {
+  if (jobId !== undefined) {
+    const current = activePollers.get(jobId)
+    if (current) {
+      if (current.timer) clearTimeout(current.timer)
+      activePollers.delete(jobId)
+    }
+    return
   }
+  for (const current of activePollers.values()) {
+    if (current.timer) clearTimeout(current.timer)
+  }
+  activePollers.clear()
 }
 
 function nextPollDelay(current: PollingState): number {
@@ -123,35 +130,40 @@ function nextPollDelay(current: PollingState): number {
 }
 
 function schedulePoll(current: PollingState, delayMs: number): void {
-  if (polling !== current) return
+  if (activePollers.get(current.jobId) !== current) return
   if (current.timer) clearTimeout(current.timer)
   current.timer = setTimeout(() => void runPollTick(current), delayMs)
 }
 
 async function runPollTick(current: PollingState): Promise<void> {
-  if (polling !== current || current.busy) return
+  if (activePollers.get(current.jobId) !== current || current.busy) return
   current.busy = true
   try {
     await pollTick(current)
   } finally {
     current.busy = false
   }
-  if (polling === current) schedulePoll(current, nextPollDelay(current))
+  if (activePollers.get(current.jobId) === current) {
+    schedulePoll(current, nextPollDelay(current))
+  }
 }
 
 /** Re-sync now (e.g. right after the WebSocket reconnects). */
 function pollNow(): void {
-  if (polling) schedulePoll(polling, 0)
+  for (const current of activePollers.values()) {
+    schedulePoll(current, 0)
+  }
 }
 
 function startPolling(pdfIds: string[], jobId: string): void {
-  stopPolling()
+  stopPolling(jobId)
   const current: PollingState = { jobId, pdfIds, errors: 0, timer: null, busy: false }
-  polling = current
+  activePollers.set(jobId, current)
   schedulePoll(current, POLL_INTERVAL_MS)
 }
 
 async function pollTick(current: PollingState): Promise<void> {
+    const isActive = () => activePollers.get(current.jobId) === current
     try {
       // Check local state first — WS events may have already completed everything
       const localState = useVerificationStore.getState()
@@ -161,7 +173,7 @@ async function pollTick(current: PollingState): Promise<void> {
         return vals.length > 0 && vals.every(r => r.status !== 'in_progress')
       })
       if (localDone) {
-        if (polling !== current) return
+        if (!isActive()) return
         // Mark summaries as completed and stop
         useVerificationStore.setState(state => {
           const next = { ...state.summaries }
@@ -172,12 +184,12 @@ async function pollTick(current: PollingState): Promise<void> {
           }
           return { summaries: next }
         })
-        if (polling === current) stopPolling()
+        if (isActive()) stopPolling(current.jobId)
         return
       }
 
       const statusResp = await api.verifyStatus(current.jobId)
-      if (polling !== current) return
+      if (!isActive()) return
       useVerificationStore.setState(state => {
         const next = { ...state.summaries }
         for (const s of statusResp.pdfs) {
@@ -199,7 +211,7 @@ async function pollTick(current: PollingState): Promise<void> {
       for (const pdfId of current.pdfIds) {
         try {
           const resultResp = await api.verifyResults(pdfId)
-          if (polling !== current) return
+          if (!isActive()) return
           const newResults = resultResp.results
           const prevResults = useVerificationStore.getState().resultsByPdf[pdfId] ?? {}
 
@@ -239,16 +251,29 @@ async function pollTick(current: PollingState): Promise<void> {
         Object.values(useVerificationStore.getState().resultsByPdf[pdfId] ?? {})
           .every(result => result.status !== 'in_progress')
       )
-      if (allDone && localResultsDone && polling === current) stopPolling()
+      if (allDone && localResultsDone && isActive()) stopPolling(current.jobId)
       // Successful tick — reset only this job's consecutive-error counter.
-      if (polling === current) current.errors = 0
+      if (isActive()) current.errors = 0
     } catch (e) {
-      if (polling !== current) return
+      if (!isActive()) return
       current.errors++
       // Backend unreachable (restart, hiccup): back off, but keep going so
       // the run's results are reconciled once it is back.
       console.warn(`[Poll] Polling error #${current.errors}, retrying with backoff:`, e)
     }
+}
+
+// Track recently superseded job IDs so late WS events from an older run are
+// still rejected while a replacement run's HTTP request is in flight under a
+// `pending-*` sentinel.
+const retiredJobIds = new Set<string>()
+function retireJobId(jobId: string | undefined): void {
+  if (!jobId || jobId.startsWith('pending-')) return
+  retiredJobIds.add(jobId)
+  if (retiredJobIds.size > 200) {
+    const oldest = retiredJobIds.values().next().value
+    if (oldest !== undefined) retiredJobIds.delete(oldest)
+  }
 }
 
 // --- Store ---
@@ -568,6 +593,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
               continue
             }
             nextCancelled.delete(sourceId)
+            retireJobId(newJobIdBySource[sourceId])
             newJobIdBySource[sourceId] = pendingJobId
             trackedSources.push(sourceId)
             newProgress[sourceId] = { currentDb: null, checkedDbs: [] }
@@ -615,11 +641,10 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
 
       const response = await api.verifyBatch(pdfIds, texts, excludedIds)
 
-      // Replace the sentinel with the real job_id so subsequent WS events
-      // for this run pass the renderer-side filter. Only touch entries we
-      // installed ourselves — never overwrite activeJobIdBy{Source,Pdf}
-      // values written by an unrelated concurrent start* action.
-      set(state => {
+      // Swap the sentinel for the real job_id via rawSet *before* flushing
+      // queued WS updates, so early events from the newly spawned backend task
+      // pass the job-ID filter instead of being dropped against `pending-*`.
+      rawSet(state => {
         const bySource = { ...state.activeJobIdBySource }
         const byPdf = { ...state.activeJobIdByPdf }
         for (const id of trackedSources) {
@@ -630,6 +655,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         }
         return { activeJobIdBySource: bySource, activeJobIdByPdf: byPdf }
       })
+      flushWsUpdates()
 
       startPolling(pdfIds, response.job_id)
       return true
@@ -825,14 +851,17 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
           },
           cancelledSourceIds: nextCancelled,
           activeJobIdBySource: newJobIdBySource,
-          activeJobIdByPdf: { ...state.activeJobIdByPdf, [pdfId]: pendingJobId },
+          activeJobIdByPdf: (() => {
+            retireJobId(state.activeJobIdByPdf[pdfId])
+            return { ...state.activeJobIdByPdf, [pdfId]: pendingJobId }
+          })(),
         }
       })
 
       const response = await api.verifyBatch([pdfId], texts, excludedIds)
 
-      // Replace sentinel with real job_id, only for entries we wrote.
-      set(state => {
+      // Replace sentinel with real job_id before flushing queued WS events.
+      rawSet(state => {
         const bySource = { ...state.activeJobIdBySource }
         const byPdf = { ...state.activeJobIdByPdf }
         for (const id of includeIds) {
@@ -841,6 +870,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         if (byPdf[pdfId] === pendingJobId) byPdf[pdfId] = response.job_id
         return { activeJobIdBySource: bySource, activeJobIdByPdf: byPdf }
       })
+      flushWsUpdates()
 
       startPolling([pdfId], response.job_id)
       return true
@@ -971,7 +1001,10 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
             ...state.priorResultsByPdf,
             [pdfId]: pdfPriorSnapshot,
           },
-          activeJobIdBySource: { ...state.activeJobIdBySource, [sourceId]: pendingJobId },
+          activeJobIdBySource: (() => {
+            retireJobId(state.activeJobIdBySource[sourceId])
+            return { ...state.activeJobIdBySource, [sourceId]: pendingJobId }
+          })(),
         }
       })
       // Only send text the user actually edited. `undefined` used to become
@@ -980,15 +1013,17 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       const edited = text !== undefined ? text.trim() : ''
       const response = await api.verifySource(pdfId, sourceId, edited.trim() ? edited : undefined)
 
-      // Replace sentinel with real job_id, but only if our sentinel is still
-      // there — a concurrent action may have already moved on.
-      set(state => {
+      // Replace sentinel with real job_id before flushing queued WS events.
+      // Do NOT overwrite activeJobIdByPdf[pdfId]: single-source reverify never
+      // emits verify_pdf_done, so overwriting it would cause a concurrent
+      // batch's verify_pdf_done to be rejected as stale.
+      rawSet(state => {
         if (state.activeJobIdBySource[sourceId] !== pendingJobId) return state
         return {
           activeJobIdBySource: { ...state.activeJobIdBySource, [sourceId]: response.job_id },
-          activeJobIdByPdf: { ...state.activeJobIdByPdf, [pdfId]: response.job_id },
         }
       })
+      flushWsUpdates()
       startPolling([pdfId], response.job_id)
       return true
     } catch (e) {
@@ -1327,6 +1362,10 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         else if (r.status === 'low') low++
       }
       newSummaries[targetPdfId] = { pdf_id: targetPdfId, high, medium, low, in_progress: Object.values(newResults[targetPdfId]).filter(r => r.status === 'in_progress').length, total: Object.keys(newResults[targetPdfId]).length, completed: Object.values(newResults[targetPdfId]).every(r => r.status !== 'in_progress') }
+      const anyStillRunning = Object.values(newResults).some(res =>
+        Object.values(res).some(r => r.status === 'in_progress')
+      )
+      if (!anyStillRunning) stopPolling()
       return {
         resultsByPdf: newResults,
         summaries: newSummaries,
@@ -1531,22 +1570,25 @@ useVerificationStore.setState = ((...args: Parameters<typeof rawStoreSetState>) 
 function isStaleIn(state: VerificationState, data: Record<string, unknown>, sourceId: string): boolean {
   const jobId = typeof data.job_id === 'string' ? data.job_id : ''
   if (!jobId) return false
+  if (retiredJobIds.has(jobId)) return true
   const active = state.activeJobIdBySource[sourceId]
-  return Boolean(active && active !== jobId)
+  return Boolean(active && !active.startsWith('pending-') && active !== jobId)
 }
 
 function isStaleSourceEvent(data: Record<string, unknown>, sourceId: string): boolean {
   const jobId = typeof data.job_id === 'string' ? data.job_id : ''
   if (!jobId) return false
+  if (retiredJobIds.has(jobId)) return true
   const active = useVerificationStore.getState().activeJobIdBySource[sourceId]
-  return Boolean(active && active !== jobId)
+  return Boolean(active && !active.startsWith('pending-') && active !== jobId)
 }
 
 function isStalePdfEvent(data: Record<string, unknown>, pdfId: string): boolean {
   const jobId = typeof data.job_id === 'string' ? data.job_id : ''
   if (!jobId) return false
+  if (retiredJobIds.has(jobId)) return true
   const active = useVerificationStore.getState().activeJobIdByPdf[pdfId]
-  return Boolean(active && active !== jobId)
+  return Boolean(active && !active.startsWith('pending-') && active !== jobId)
 }
 
 export function initVerificationListeners(): () => void {
@@ -1559,7 +1601,9 @@ export function initVerificationListeners(): () => void {
     }),
     wsClient.on('ws:disconnected', () => {
       wsConnected = false
-      if (polling) schedulePoll(polling, POLL_INTERVAL_MS)
+      for (const current of activePollers.values()) {
+        schedulePoll(current, POLL_INTERVAL_MS)
+      }
     }),
 
     wsClient.on('verify_started', (data) => {
@@ -1814,27 +1858,13 @@ export function initVerificationListeners(): () => void {
             },
           }))
 
-          if (polling) {
-            const state = useVerificationStore.getState()
-            const allReconciled = polling.pdfIds.every(id =>
-              state.summaries[id]?.completed
-              && Object.values(state.resultsByPdf[id] ?? {})
-                .every(result => result.status !== 'in_progress')
-            )
-            if (allReconciled) stopPolling()
-          }
+          pruneReconciledPollers()
         }).catch(error => {
           // Leave polling active; its next tick will retry reconciliation.
           console.error(`[Verify] Failed to reconcile completed PDF ${pdfId}:`, error)
         })
-      } else if (polling) {
-        const state = useVerificationStore.getState()
-        const allReconciled = polling.pdfIds.every(id =>
-          state.summaries[id]?.completed
-          && Object.values(state.resultsByPdf[id] ?? {})
-            .every(result => result.status !== 'in_progress')
-        )
-        if (allReconciled) stopPolling()
+      } else {
+        pruneReconciledPollers()
       }
 
     }),
@@ -1871,11 +1901,24 @@ export function initVerificationListeners(): () => void {
   }
 }
 
+function pruneReconciledPollers(): void {
+  if (activePollers.size === 0) return
+  const state = useVerificationStore.getState()
+  for (const [jobId, poller] of Array.from(activePollers.entries())) {
+    const allReconciled = poller.pdfIds.every(id =>
+      state.summaries[id]?.completed
+      && Object.values(state.resultsByPdf[id] ?? {})
+        .every(result => result.status !== 'in_progress')
+    )
+    if (allReconciled) stopPolling(jobId)
+  }
+}
+
 export function clearVerificationForPdf(pdfId: string): void {
-  if (polling) {
-    polling.pdfIds = polling.pdfIds.filter(id => id !== pdfId)
-    if (polling.pdfIds.length === 0) {
-      stopPolling()
+  for (const [jobId, poller] of Array.from(activePollers.entries())) {
+    poller.pdfIds = poller.pdfIds.filter(id => id !== pdfId)
+    if (poller.pdfIds.length === 0) {
+      stopPolling(jobId)
     }
   }
 
