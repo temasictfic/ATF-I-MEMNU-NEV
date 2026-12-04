@@ -74,16 +74,19 @@ def _hit_to_match(hit: dict[str, Any], source: ParsedSource, search_url: str) ->
     if not src:
         return None
 
-    # Title: from abstracts array (prefer Turkish or first available)
-    title = ""
-    abstracts = src.get("abstracts", [])
-    for abstract in abstracts:
-        t = abstract.get("title", "")
-        if t:
-            title = t
-            break
+    # Collect all unique non-empty titles across abstracts so bilingual
+    # Turkish/English records match whichever language the citation uses.
+    titles: list[str] = []
+    seen_titles: set[str] = set()
+    for abstract in src.get("abstracts") or []:
+        if not isinstance(abstract, dict):
+            continue
+        t = (abstract.get("title") or "").strip()
+        if t and t not in seen_titles:
+            seen_titles.add(t)
+            titles.append(t)
 
-    if not title:
+    if not titles:
         return None
 
     # Authors
@@ -139,9 +142,8 @@ def _hit_to_match(hit: dict[str, Any], source: ParsedSource, search_url: str) ->
     volume = str(volume_raw).strip() if volume_raw not in (None, "") else None
     issue = str(issue_raw).strip() if issue_raw not in (None, "") else None
 
-    candidate = {
+    base_candidate = {
         "database": "TRDizin",
-        "title": title,
         "authors": authors,
         "year": year,
         "doi": doi,
@@ -154,7 +156,12 @@ def _hit_to_match(hit: dict[str, Any], source: ParsedSource, search_url: str) ->
         "language": language,
     }
 
-    return score_match(source, candidate)
+    best: MatchResult | None = None
+    for title in titles:
+        match = score_match(source, {**base_candidate, "title": title})
+        if match and (best is None or match.raw_score > best.raw_score):
+            best = match
+    return best
 
 
 def _coerce_year(value) -> int | None:
