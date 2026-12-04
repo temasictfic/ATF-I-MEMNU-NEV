@@ -113,8 +113,8 @@ def install_dir() -> Path:
 
 
 def is_portable() -> bool:
-    """Portable (zip) builds ship a marker file next to the executable."""
-    return IS_FROZEN and (install_dir() / "portable.txt").exists()
+    """Portable (zip) builds have no Inno Setup uninstaller next to the executable."""
+    return IS_FROZEN and not any(install_dir().glob("unins*.exe"))
 
 
 def ensure_dirs() -> None:

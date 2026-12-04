@@ -13,7 +13,7 @@
     4. WebView2 Evergreen bootstrapper download      -> packaging/build/
     5. PyInstaller                                   -> packaging/dist/KaynakcaKontrolSistemi/
     6. Inno Setup (iscc)                             -> packaging/dist/Kaynakca-Kontrol-Sistemi-Setup-<v>.exe
-    7. Portable zip (+ portable.txt marker)          -> packaging/dist/Kaynakca-Kontrol-Sistemi-<v>-portable.zip
+    7. Portable zip                                  -> packaging/dist/Kaynakca-Kontrol-Sistemi-<v>-portable.zip
     8. SHA256SUMS (verified by the in-app updater)   -> packaging/dist/SHA256SUMS
 
   Requirements: Node 22.12+, uv, Inno Setup 6.5+ (iscc on PATH or in the default
@@ -86,11 +86,8 @@ if (-not $SkipInstaller) {
 }
 
 Step 'Portable zip'
-$portableStage = Join-Path $buildDir 'portable'
-Copy-Item -Recurse $appDir $portableStage
-Set-Content -Path (Join-Path $portableStage 'portable.txt') -Value 'Portable build: updates are disabled; the NER model is downloaded on first launch.'
 $zip = Join-Path $distDir "Kaynakca-Kontrol-Sistemi-$version-portable.zip"
-Compress-Archive -Path (Join-Path $portableStage '*') -DestinationPath $zip -CompressionLevel Optimal
+Compress-Archive -Path (Join-Path $appDir '*') -DestinationPath $zip -CompressionLevel Optimal
 $artifacts += $zip
 
 Step 'SHA256SUMS'

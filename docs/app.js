@@ -176,6 +176,7 @@ async function loadLatestRelease() {
   const releaseRoot = document.getElementById("releaseRoot");
   const repoTag = document.getElementById("repoTag");
   const allReleasesLink = document.getElementById("allReleasesLink");
+  const portableInfo = document.getElementById("portableInfo");
   const assetFilterInfo = document.getElementById("assetFilterInfo");
 
   repoTag.textContent = `Repository: ${repoInfo.owner}/${repoInfo.repo}`;
@@ -209,6 +210,15 @@ async function loadLatestRelease() {
 
     const assetList = document.getElementById("assetList");
     assetList.innerHTML = "";
+
+    const hasPortableAsset = visibleAssets.some((asset) => classifyAssetKind(asset.name) === "portable");
+    if (hasPortableAsset) {
+      portableInfo.hidden = false;
+      portableInfo.textContent = "For Portable updates are disabled; the NER model is downloaded on first launch.";
+    } else {
+      portableInfo.hidden = true;
+      portableInfo.textContent = "";
+    }
 
     if (hiddenAssetCount > 0) {
       assetFilterInfo.hidden = false;

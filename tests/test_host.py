@@ -461,3 +461,18 @@ def test_drop_queue_waits_for_paths() -> None:
     threading.Timer(0.1, lambda: q.push(["C:/a.pdf", "C:/b.pdf"])).start()
     assert q.take(2, timeout=2) == ["C:/a.pdf", "C:/b.pdf"]
     assert q.take(1, timeout=0.05) == []
+
+
+def test_is_portable_uses_uninstaller_presence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from atfi_app import paths
+
+    monkeypatch.setattr(paths, "install_dir", lambda: tmp_path)
+
+    monkeypatch.setattr(paths, "IS_FROZEN", False)
+    assert paths.is_portable() is False
+
+    monkeypatch.setattr(paths, "IS_FROZEN", True)
+    assert paths.is_portable() is True
+
+    (tmp_path / "unins000.exe").write_bytes(b"")
+    assert paths.is_portable() is False
