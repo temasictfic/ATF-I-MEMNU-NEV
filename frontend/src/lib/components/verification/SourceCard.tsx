@@ -94,9 +94,9 @@ export const SourceCard = memo(function SourceCard({
         ['--card-decision-border' as string]: decisionBorderColor,
         ['--card-decision-glow' as string]: decisionGlow,
       } as React.CSSProperties : undefined}
-      role="button"
+      role="group"
       tabIndex={0}
-      aria-pressed={isSelected}
+      aria-current={isSelected ? 'true' : undefined}
       onClick={() => actions.select(isSelected ? null : source.id)}
       onKeyDown={(e) => {
         if (e.currentTarget !== e.target) return
@@ -256,12 +256,12 @@ export const SourceCard = memo(function SourceCard({
           <textarea
             className={styles['card-textarea']}
             value={text}
-            onInput={(e) => {
-              const el = e.target as HTMLTextAreaElement
+            onChange={(e) => {
+              const el = e.currentTarget
               actions.setText(source.id, el.value)
               actions.autoResize(el)
             }}
-            onFocus={(e) => { actions.select(source.id); actions.autoResize(e.target as HTMLTextAreaElement) }}
+            onFocus={(e) => { actions.select(source.id); actions.autoResize(e.currentTarget) }}
             onClick={(e) => { e.stopPropagation(); actions.select(source.id) }}
             rows={2}
             disabled={isMuaf}
