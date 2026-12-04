@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import { test } from 'node:test'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    try {
+      return nextResolve(specifier, context)
+    } catch (err) {
+      if (specifier.startsWith('.') && !specifier.endsWith('.ts')) {
+        return nextResolve(`${specifier}.ts`, context)
+      }
+      throw err
+    }
+  },
+})
+
+const {
+  defaultTagOn,
+  effectiveTagOn,
+  classifyDecisionFromTags,
+  effectiveDecisionTag,
+} = await import('../src/lib/verification/tagState.ts')
+
+const BASE_MATCH = {
+  authors: ['Alice Smith'],
+  year: 2022,
+  journal: 'Nature',
+  doi: '10.1000/abc',
+}
+
+test('defaultTagOn reflects problem_tags only when best_match is present', () => {
+  assert.equal(defaultTagOn(undefined, 'authors'), false)
+  assert.equal(defaultTagOn({ problem_tags: ['!authors'] }, 'authors'), false)
+
+  const res = { problem_tags: ['!authors', '!year'], best_match: BASE_MATCH }
+  assert.equal(defaultTagOn(res, 'authors'), true)
+  assert.equal(defaultTagOn(res, 'year'), true)
+  assert.equal(defaultTagOn(res, 'title'), false)
+  assert.equal(defaultTagOn(res, 'journal'), false)
+  assert.equal(defaultTagOn(res, 'doi/arXiv'), false)
+})
+
+test('effectiveTagOn respects per-tag overrides', () => {
+  const res = {
+    problem_tags: ['!authors'],
+    best_match: BASE_MATCH,
+    tag_overrides: { authors: false, title: true },
+  }
+  assert.equal(effectiveTagOn(res, 'authors'), false)
+  assert.equal(effectiveTagOn(res, 'title'), true)
+  assert.equal(effectiveTagOn(res, 'journal'), false)
+})
+
+test('classifyDecisionFromTags classifies valid, citation, and fabricated accurately', () => {
+  // No best_match -> fabricated
+  assert.equal(classifyDecisionFromTags(undefined), 'fabricated')
+  assert.equal(classifyDecisionFromTags({ problem_tags: [] }), 'fabricated')
+
+  // Authors + title + journal match -> valid (even if !year is present)
+  assert.equal(
+    classifyDecisionFromTags({ problem_tags: ['!year'], best_match: BASE_MATCH }),
+    'valid',
+  )
+
+  // Title matches, authors/journal disagree -> citation
+  assert.equal(
+    classifyDecisionFromTags({ problem_tags: ['!authors', '!journal'], best_match: BASE_MATCH }),
+    'citation',
+  )
+
+  // Title disagrees, authors match + populated journal -> citation
+  assert.equal(
+    classifyDecisionFromTags({ problem_tags: ['!title'], best_match: BASE_MATCH }),
+    'citation',
+  )
+
+  // Title disagrees, authors match, but both journal & doi are missing -> fabricated
+  assert.equal(
+    classifyDecisionFromTags({
+      problem_tags: ['!title'],
+      best_match: { authors: ['Alice Smith'], year: 2022, journal: '', doi: null },
+    }),
+    'fabricated',
+  )
+
+  // All core fields disagree -> fabricated
+  assert.equal(
+    classifyDecisionFromTags({
+      problem_tags: ['!authors', '!title', '!journal', '!doi/arXiv'],
+      best_match: BASE_MATCH,
+    }),
+    'fabricated',
+  )
+})
+
+test('effectiveDecisionTag prefers manual decision_tag_override over tag-derived decision', () => {
+  const res = {
+    problem_tags: ['!authors', '!title', '!journal'],
+    best_match: BASE_MATCH,
+    decision_tag_override: 'valid',
+  }
+  assert.equal(effectiveDecisionTag(res), 'valid')
+  assert.equal(effectiveDecisionTag({ ...res, decision_tag_override: null }), 'fabricated')
+})
