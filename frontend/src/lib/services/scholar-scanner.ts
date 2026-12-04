@@ -337,6 +337,7 @@ export class ScholarScanner {
   // sleeping in waitForSlot() woke up after a restart (startScan resets
   // cancelRequested) and processed the *new* queue alongside the new loop.
   private scanGeneration = 0
+  private abortActiveLoad: (() => void) | null = null
 
   setWebview(webview: any): void {
     this.webview = webview
@@ -370,10 +371,11 @@ export class ScholarScanner {
   cancel(): void {
     this.cancelRequested = true
     this.scanGeneration++
-    // Bump the generation so any in-flight loadAndExtract closure sees
-    // `isStale() === true` on its next await and bails without touching
-    // the webview or resolving its promise.
+    // Bump the generation and tear down any active loadAndExtract listeners/timer
+    // immediately so a restarted scan never gets duplicate script injections.
     this.loadGeneration++
+    this.abortActiveLoad?.()
+    this.abortActiveLoad = null
     this.setStatus('cancelled')
   }
 
@@ -410,7 +412,16 @@ export class ScholarScanner {
         await sleep(500)
         if (superseded()) return
         const extraction = await executeWithTimeout<any>(overlay, POLL_AND_EXTRACT_SCRIPT, 10_000)
+        if (superseded()) return
         console.log('[Scholar] Overlay extraction:', JSON.stringify(extraction).substring(0, 300))
+        if (extraction?.captcha) {
+          // Overlay is still on a CAPTCHA page — stay in captcha state without
+          // closing the overlay or advancing past this source.
+          this.rateLimiter.onCaptcha()
+          this.setStatus('captcha')
+          this.callbacks?.onCaptcha(buildSearchUrl(item.searchText))
+          return
+        }
         if (extraction && Array.isArray(extraction.results)) {
           candidates = extraction.results
         }
@@ -465,11 +476,14 @@ export class ScholarScanner {
         candidates,
         item.fullSourceText,
       )
+      if (superseded()) return
       updated = response.updated
       if (updated) this.foundCount++
     } catch (err) {
+      if (superseded()) return
       this.callbacks?.onError(item.sourceId, `Scoring error: ${err}`)
     }
+    if (superseded()) return
     this.callbacks?.onSourceDone(item.sourceId, updated)
 
     // Advance to next item
@@ -588,6 +602,7 @@ export class ScholarScanner {
       }
 
       const response = await scorePromise
+      if (superseded()) return
       const updated = response?.updated ?? false
       if (updated) this.foundCount++
       this.callbacks?.onSourceDone(item.sourceId, updated)
@@ -618,6 +633,11 @@ export class ScholarScanner {
   }
 
   private loadAndExtract(url: string): Promise<ScholarCandidate[] | 'captcha'> {
+    // Tear down any still-pending load from a cancelled or superseded call
+    // before attaching fresh listeners to the shared hidden webview.
+    this.abortActiveLoad?.()
+    this.abortActiveLoad = null
+
     // Capture the generation at the start of this call; every async step
     // below re-checks it and bails silently if a newer call has taken over
     // the shared webview. This prevents the old closure from running JS
@@ -633,6 +653,16 @@ export class ScholarScanner {
       }
 
       let settled = false
+      const cleanup = (): void => {
+        if (this.abortActiveLoad === abort) this.abortActiveLoad = null
+        try {
+          view.removeEventListener('did-stop-loading', onLoaded)
+          view.removeEventListener('did-fail-load', onFailed)
+        } catch {
+          // ignore
+        }
+      }
+
       const timeoutId = setTimeout(() => {
         if (!settled) {
           settled = true
@@ -641,14 +671,15 @@ export class ScholarScanner {
         }
       }, 30000)
 
-      const cleanup = (): void => {
-        try {
-          view.removeEventListener('did-stop-loading', onLoaded)
-          view.removeEventListener('did-fail-load', onFailed)
-        } catch {
-          // ignore
+      const abort = (): void => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timeoutId)
+          cleanup()
+          resolve([])
         }
       }
+      this.abortActiveLoad = abort
 
       // A main-frame load failure is not settled here: did-stop-loading always
       // follows, and the page may still be Google's CAPTCHA (served with an
@@ -669,6 +700,10 @@ export class ScholarScanner {
         settled = true
         clearTimeout(timeoutId)
         cleanup()
+        if (isStale()) {
+          resolve([])
+          return
+        }
 
         try {
           // Single async call: polls the DOM up to 2500ms for either a
