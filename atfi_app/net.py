@@ -16,6 +16,7 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 
 from .version import __version__
 
@@ -42,13 +43,60 @@ def ssl_context() -> ssl.SSLContext:
         return _ctx
 
 
-def open_url(url: str, *, headers: dict[str, str] | None = None, timeout: float = 30.0):
+_DEFAULT_ALLOWED_SCHEMES = ("https", "http")
+
+
+def validate_http_url(url: str, *, allowed_schemes: tuple[str, ...] = _DEFAULT_ALLOWED_SCHEMES) -> str:
+    """Validate that ``url`` uses an allowed HTTP(S) scheme and has a hostname.
+
+    Blocks non-HTTP schemes such as ``file://``, ``ftp://``, and ``data:`` that
+    ``urllib.request.urlopen`` would otherwise accept.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("URL must be a non-empty string")
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in allowed_schemes:
+        raise ValueError(f"Refusing URL with disallowed scheme {scheme!r}")
+    if not parsed.hostname:
+        raise ValueError("URL must include a hostname")
+    return url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allowed_schemes: tuple[str, ...]) -> None:
+        super().__init__()
+        self._allowed_schemes = allowed_schemes
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_http_url(newurl, allowed_schemes=self._allowed_schemes)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_url(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30.0,
+    allowed_schemes: tuple[str, ...] = _DEFAULT_ALLOWED_SCHEMES,
+):
+    validate_http_url(url, allowed_schemes=allowed_schemes)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    return urllib.request.urlopen(request, timeout=timeout, context=ssl_context())  # noqa: S310
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl_context()),
+        _SafeRedirectHandler(allowed_schemes),
+    )
+    return opener.open(request, timeout=timeout)
 
 
-def fetch_text(url: str, *, headers: dict[str, str] | None = None, timeout: float = 30.0) -> str:
-    with open_url(url, headers=headers, timeout=timeout) as resp:
+def fetch_text(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30.0,
+    allowed_schemes: tuple[str, ...] = _DEFAULT_ALLOWED_SCHEMES,
+) -> str:
+    with open_url(url, headers=headers, timeout=timeout, allowed_schemes=allowed_schemes) as resp:
         charset = resp.headers.get_content_charset() or "utf-8"
         return resp.read().decode(charset, errors="replace")
 

@@ -30,6 +30,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from . import net
 from .events import HostEvents
@@ -38,6 +39,33 @@ from .version import CHECKSUMS_ASSET, RELEASE_REPO, SETUP_ASSET_TEMPLATE, __vers
 logger = logging.getLogger("atfi.updater")
 
 API_LATEST = "https://api.github.com/repos/{repo}/releases/latest"
+_GITHUB_DOWNLOAD_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+
+
+def _is_allowed_download_url(url: Any, api_url: str) -> bool:
+    """Validate release asset URLs before storing or downloading them.
+
+    In production (default GitHub API), require HTTPS on known GitHub download
+    hosts. When ``api_url`` is overridden (e.g. local HTTP test servers), also
+    allow HTTP(S) URLs on the same origin as ``api_url``.
+    """
+    if not isinstance(url, str) or not url:
+        return False
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if scheme == "https" and (host in _GITHUB_DOWNLOAD_HOSTS or host.endswith(".githubusercontent.com")):
+        return True
+    api_parsed = urlparse(api_url)
+    if api_parsed.hostname and api_parsed.hostname.lower() != "api.github.com":
+        return scheme in ("http", "https") and parsed.netloc.lower() == api_parsed.netloc.lower()
+    return False
 
 
 def parse_version(text: str) -> tuple[int, ...] | None:
@@ -139,6 +167,15 @@ class Updater:
             self._events.publish("update:notAvailable")
             return False
 
+        asset_url = assets[asset_name]
+        checksums_url = assets[CHECKSUMS_ASSET]
+        if not _is_allowed_download_url(asset_url, self._api_url) or not _is_allowed_download_url(
+            checksums_url, self._api_url
+        ):
+            logger.warning("Release %s has disallowed download URL(s); ignoring", tag)
+            self._events.publish("update:notAvailable")
+            return False
+
         with self._lock:
             if self._state.stage in ("downloading", "ready") and self._state.version == version:
                 return True
@@ -146,8 +183,8 @@ class Updater:
                 stage="available",
                 version=version,
                 notes=release.get("body"),
-                asset_url=assets[asset_name],
-                checksums_url=assets[CHECKSUMS_ASSET],
+                asset_url=asset_url,
+                checksums_url=checksums_url,
                 asset_name=asset_name,
             )
         self._events.publish("update:available", {"version": version, "releaseNotes": release.get("body")})

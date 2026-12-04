@@ -173,6 +173,10 @@ class HostServices:
     def fetch_exclusion_list(self, url: str) -> dict[str, Any]:
         if not isinstance(url, str) or not url:
             return {"text": None, "fromCache": False, "error": "No URL provided"}
+        try:
+            net.validate_http_url(url, allowed_schemes=("https", "http"))
+        except ValueError as exc:
+            return {"text": None, "fromCache": False, "error": str(exc)}
         cache_path = paths.output_dir() / "exclusion-cache.txt"
         try:
             text = net.fetch_text(url, headers={"Cache-Control": "no-cache"}, timeout=20)
