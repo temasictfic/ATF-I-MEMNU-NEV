@@ -23,7 +23,6 @@ from services.cache_store import (
     load_sources_for_pdf_async,
     load_verify_cache_async,
     merge_into_verify_cache,
-    save_verify_cache_async,
     snapshot_settled,
 )
 from services.background_tasks import spawn
@@ -104,15 +103,6 @@ async def _verify_batch(job_id: str, pdf_ids: list[str], texts: dict[str, str], 
                 )
             except Exception as e:  # noqa: BLE001
                 await manager.send_log("error", f"Verification failed for {pid}: {e}")
-
-        # Save results to disk cache (best-effort; cache write failure must
-        # not strand the job in `running`).
-        for pdf_id in pdf_ids:
-            if verify_results.get(pdf_id):
-                try:
-                    await save_verify_cache_async(pdf_id, verify_results[pdf_id])
-                except Exception as e:  # noqa: BLE001
-                    await manager.send_log("error", f"Cache write failed for {pdf_id}: {e}")
 
         verify_jobs[job_id]["status"] = "cancelled" if batch_cancelled(job_id) else "done"
         await manager.send_log("success", f"Batch verification {verify_jobs[job_id]['status']}")
