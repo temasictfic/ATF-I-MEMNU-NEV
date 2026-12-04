@@ -31,9 +31,11 @@ async def search(source: ParsedSource) -> MatchResult | None:
     session = get_session()
     # Priority 1: DOI lookup
     if source.doi:
-        result = await _search_query(session, f'DOI:"{source.doi}"', source)
-        if result and result.score >= DOI_MATCH_MIN_SCORE:
-            return result
+        safe_doi = strip_phrase_chars(source.doi)
+        if safe_doi:
+            result = await _search_query(session, f'DOI:"{safe_doi}"', source)
+            if result and result.score >= DOI_MATCH_MIN_SCORE:
+                return result
 
     # Priority 2: Title search. Sanitise the title before wrapping in a
     # quoted Lucene phrase — embedded ``"`` or ``\`` would unbalance it

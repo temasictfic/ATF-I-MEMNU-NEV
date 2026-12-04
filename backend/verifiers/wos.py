@@ -141,10 +141,12 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     headers = {**build_headers(), "X-ApiKey": api_key}
 
     if source.doi:
-        params = {"q": f"DO={source.doi}", "db": "WOS", "limit": "5"}
-        result = await _query(session, params, source, headers)
-        if result and result.score >= DOI_MATCH_MIN_SCORE:
-            return result
+        safe_doi = strip_phrase_chars(source.doi)
+        if safe_doi:
+            params = {"q": f'DO="{safe_doi}"', "db": "WOS", "limit": "5"}
+            result = await _query(session, params, source, headers)
+            if result and result.score >= DOI_MATCH_MIN_SCORE:
+                return result
 
     title = (source.title or "").strip()
     if not title:

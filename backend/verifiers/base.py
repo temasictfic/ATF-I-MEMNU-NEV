@@ -32,6 +32,7 @@ from models.source import ParsedSource
 from models.verification_result import MatchResult
 from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
+from services.scoring_constants import HIGH_PARSE_CONFIDENCE_THRESHOLD
 
 from verifiers._http import (
     UnauthorizedError,
@@ -44,6 +45,7 @@ from verifiers._http import (
     record_unauthorized_cooldown,
     strip_phrase_chars,
 )
+from verifiers.crossref import _extract_family_name
 
 BASE_API = "https://api.base-search.net/cgi-bin/BaseHttpSearchInterface.fcgi"
 _HOST = "api.base-search.net"
@@ -88,19 +90,23 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     if not title:
         return None
 
-    # Solr phrase query on dctitle. Add a dccreator filter when at least one
-    # parsed author is available — keeps the result set targeted on common
-    # titles like "Introduction".
-    query_parts = [f'dctitle:"{title}"']
-    if source.authors:
-        first = strip_phrase_chars((source.authors[0] or "").split(",")[0])
+    # Solr phrase query on dctitle. Add a dccreator surname filter when parse
+    # confidence is high — keeps the result set targeted on common titles like
+    # "Introduction" while still falling back to bare dctitle if no hit.
+    bare_title_query = f'dctitle:"{title}"'
+    if len(bare_title_query) > _MAX_QUERY_CHARS:
+        # Title alone exceeds the spec's 1000-char ceiling. Drop the request
+        # rather than send a query BASE will reject with 400.
+        return None
+
+    query_parts = [bare_title_query]
+    if source.authors and source.parse_confidence >= HIGH_PARSE_CONFIDENCE_THRESHOLD:
+        first = strip_phrase_chars(_extract_family_name(source.authors[0] or ""))
         if first and len(first) > 1:
             query_parts.append(f'dccreator:"{first}"')
     base_query = " AND ".join(query_parts)
     if len(base_query) > _MAX_QUERY_CHARS:
-        # Title alone exceeds the spec's 1000-char ceiling. Drop the request
-        # rather than send a query BASE will reject with 400.
-        return None
+        base_query = bare_title_query
 
     query_with_year = base_query
     if source.year:
@@ -116,14 +122,15 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     }
 
     session = get_session()
-    result = await _fetch_best_match(
-        session, {**base_params, "query": query_with_year}, source
-    )
-    if result is None and query_with_year != base_query:
-        result = await _fetch_best_match(
-            session, {**base_params, "query": base_query}, source
-        )
-    return result
+    tried: list[str] = []
+    for q in (query_with_year, base_query, bare_title_query):
+        if q in tried:
+            continue
+        tried.append(q)
+        result = await _fetch_best_match(session, {**base_params, "query": q}, source)
+        if result is not None:
+            return result
+    return None
 
 
 _UNAUTHORIZED_HINT = (

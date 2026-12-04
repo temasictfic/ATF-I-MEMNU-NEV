@@ -28,6 +28,7 @@ from verifiers._http import (
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
+    strip_phrase_chars,
     strip_pubmed_field_chars,
 )
 
@@ -66,19 +67,25 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     ``db_status: "error"`` instead of silently returning ``not_found``.
     """
     session = get_session()
-    # Priority 1: DOI lookup
+    # Priority 1: DOI lookup (quoted and sanitized for Entrez field syntax)
     if source.doi:
-        result = await _search_query(session, f'{source.doi}[doi]', source, api_key)
-        if result and result.score >= DOI_MATCH_MIN_SCORE:
-            return result
+        safe_doi = strip_phrase_chars(strip_pubmed_field_chars(source.doi))
+        if safe_doi:
+            result = await _search_query(session, f'"{safe_doi}"[doi]', source, api_key)
+            if result and result.score >= DOI_MATCH_MIN_SCORE:
+                return result
 
-    # Priority 2: Title search. Strip ``[`` ``]`` so a title that contains
-    # brackets ("Hidden Markov [Models] ...") cannot inject an unknown
-    # field tag and 400 PubMed's parser.
-    query = strip_pubmed_field_chars(source.title or "")
+    # Priority 2: Title search. Strip ``[`` ``]`` ``"`` ``\`` so brackets or
+    # quotes in the title cannot break Entrez query parsing. Try an exact
+    # scoped phrase first, then fall back to an unquoted title query in case
+    # of minor OCR punctuation/word differences.
+    query = strip_phrase_chars(strip_pubmed_field_chars(source.title or ""))
     if not query:
         return None
 
+    result = await _search_query(session, f'"{query}"[Title]', source, api_key)
+    if result is not None:
+        return result
     return await _search_query(session, f'{query}[Title]', source, api_key)
 
 
