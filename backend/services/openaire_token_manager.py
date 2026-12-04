@@ -27,7 +27,7 @@ from typing import Literal
 import aiohttp
 
 from services.settings_store import get_current_settings, save_settings_async
-from verifiers._http import create_ssl_context
+from verifiers._http import get_session
 
 REFRESH_ENDPOINT = (
     "https://services.openaire.eu/uoa-user-management/api/users/getAccessToken"
@@ -122,13 +122,12 @@ async def exchange_refresh_token(
     """
     params = {"refreshToken": refresh_token}
     try:
-        ssl_ctx = create_ssl_context()
-        connector = aiohttp.TCPConnector(ssl=ssl_ctx)
-        async with aiohttp.ClientSession(
+        session = get_session()
+        async with session.get(
+            REFRESH_ENDPOINT,
+            params=params,
             timeout=aiohttp.ClientTimeout(total=timeout),
-            connector=connector,
-            trust_env=True,
-        ) as session, session.get(REFRESH_ENDPOINT, params=params) as resp:
+        ) as resp:
             if resp.status == 401 or resp.status == 403:
                 raise RuntimeError(
                     "OpenAIRE rejected the refresh token "
@@ -247,12 +246,13 @@ async def get_access_token() -> str | None:
         return None
 
     if not refresh_token:
-        # User disconnected. Clear cached token so a later reconnect with a
-        # different token can't round-trip the previous bearer.
-        invalidate_cache()
-        # Roll the hour-window cap back to anon (60) — the user is no
-        # longer authenticated and must respect the stricter limit.
-        _refresh_window_cap(authenticated=False)
+        # User disconnected. Clear cached token under _cache_lock so this
+        # cannot race with an in-flight _refresh_and_cache().
+        async with _cache_lock:
+            invalidate_cache()
+            # Roll the hour-window cap back to anon (60) — the user is no
+            # longer authenticated and must respect the stricter limit.
+            _refresh_window_cap(authenticated=False)
         return None
 
     fingerprint = _fingerprint_of(refresh_token)
