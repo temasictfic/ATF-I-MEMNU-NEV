@@ -193,5 +193,10 @@ export function selectPdfOverview(
     })
     out[pdfId] = overview
   }
+  for (const key of cache.keys()) {
+    if (!(key in state.resultsByPdf)) {
+      cache.delete(key)
+    }
+  }
   return out
 }

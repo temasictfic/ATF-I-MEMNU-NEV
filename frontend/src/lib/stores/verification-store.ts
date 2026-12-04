@@ -1883,35 +1883,49 @@ export function clearVerificationForPdf(pdfId: string): void {
     const sourceIds = state.sourceOrder[pdfId] ?? []
 
     const resultsByPdf = { ...state.resultsByPdf }
+    const priorResultsByPdf = { ...state.priorResultsByPdf }
     const summaries = { ...state.summaries }
     const sourceOrder = { ...state.sourceOrder }
     const sourceProgress = { ...state.sourceProgress }
     const verifyTexts = { ...state.verifyTexts }
     const sourceOriginalTexts = { ...state.sourceOriginalTexts }
     const enabledSources = { ...state.enabledSources }
+    const activeJobIdByPdf = { ...state.activeJobIdByPdf }
+    const activeJobIdBySource = { ...state.activeJobIdBySource }
+    const cancelledSourceIds = new Set(state.cancelledSourceIds)
 
     delete resultsByPdf[pdfId]
+    delete priorResultsByPdf[pdfId]
     delete summaries[pdfId]
     delete sourceOrder[pdfId]
+    delete activeJobIdByPdf[pdfId]
 
     for (const sourceId of sourceIds) {
       delete sourceProgress[sourceId]
       delete verifyTexts[sourceId]
       delete sourceOriginalTexts[sourceId]
       delete enabledSources[sourceId]
+      delete activeJobIdBySource[sourceId]
+      cancelledSourceIds.delete(sourceId)
     }
 
+    const pdfOrder = state.pdfOrder.filter(id => id !== pdfId)
     const shouldClearSelection =
       state.selectedSourceId !== null && sourceIds.includes(state.selectedSourceId)
 
     return {
       resultsByPdf,
+      priorResultsByPdf,
       summaries,
       sourceOrder,
       sourceProgress,
       verifyTexts,
       sourceOriginalTexts,
       enabledSources,
+      activeJobIdByPdf,
+      activeJobIdBySource,
+      cancelledSourceIds,
+      pdfOrder,
       selectedSourceId: shouldClearSelection ? null : state.selectedSourceId,
     }
   })

@@ -224,7 +224,8 @@ export function removeNote(pdfId: string, noteId: string): void {
 export function clearNotesForPdf(pdfId: string): void {
   useNotesStore.setState(state => {
     const { [pdfId]: _dropped, ...rest } = state.notesByPdf
-    return { notesByPdf: rest }
+    const { [pdfId]: _droppedHistory, ...restHistory } = state.notesHistoryByPdf
+    return { notesByPdf: rest, notesHistoryByPdf: restHistory }
   })
 }
 

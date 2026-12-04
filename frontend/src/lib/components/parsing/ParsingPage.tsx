@@ -37,6 +37,7 @@ import { getOrLoadDocument, pinDocument } from "../../pdf/document-cache";
 import {
   addNote,
   beginNoteEdit,
+  clearNotesForPdf,
   getNotes,
   removeNote,
   resetNotes,
@@ -670,6 +671,7 @@ export default function ParsingPage() {
 
     clearSourcesForPdf(pdfId);
     clearVerificationForPdf(pdfId);
+    clearNotesForPdf(pdfId);
     removePdf(pdfId);
   }
 
