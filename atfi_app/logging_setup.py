@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import logging
 import sys
+import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -24,19 +25,42 @@ class _LogWriter(io.TextIOBase):
         self._logger = logger
         self._level = level
         self._buffer = ""
+        self._lock = threading.Lock()
+        self._local = threading.local()
 
     def write(self, text: str) -> int:  # type: ignore[override]
-        self._buffer += text
-        while "\n" in self._buffer:
-            line, self._buffer = self._buffer.split("\n", 1)
-            if line.strip():
-                self._logger.log(self._level, line.rstrip())
+        if getattr(self._local, "in_write", False):
+            # Guard against recursion when RotatingFileHandler.handleError()
+            # writes a traceback back to sys.stderr on Windows rollover errors.
+            return len(text)
+        lines: list[str] = []
+        with self._lock:
+            self._buffer += text
+            while "\n" in self._buffer:
+                line, self._buffer = self._buffer.split("\n", 1)
+                if line.strip():
+                    lines.append(line.rstrip())
+        if lines:
+            self._local.in_write = True
+            try:
+                for line in lines:
+                    self._logger.log(self._level, line)
+            finally:
+                self._local.in_write = False
         return len(text)
 
     def flush(self) -> None:
-        if self._buffer.strip():
-            self._logger.log(self._level, self._buffer.rstrip())
-        self._buffer = ""
+        if getattr(self._local, "in_write", False):
+            return
+        with self._lock:
+            remaining = self._buffer
+            self._buffer = ""
+        if remaining.strip():
+            self._local.in_write = True
+            try:
+                self._logger.log(self._level, remaining.rstrip())
+            finally:
+                self._local.in_write = False
 
     def isatty(self) -> bool:
         return False
@@ -50,6 +74,10 @@ def configure(log_dir: Path, *, verbose: bool = False) -> Path:
     root.setLevel(logging.DEBUG if verbose else logging.INFO)
     for handler in list(root.handlers):
         root.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     file_handler = RotatingFileHandler(log_file, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     file_handler.setFormatter(logging.Formatter(_FORMAT))
