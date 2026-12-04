@@ -20,7 +20,8 @@ from pathlib import Path
 
 logger = logging.getLogger("atfi.single_instance")
 
-_MESSAGE = "activate"
+_MESSAGE = b"activate"
+_MAX_MESSAGE_BYTES = 64
 
 
 def _endpoint(runtime_dir: Path) -> tuple[str, str]:
@@ -47,7 +48,7 @@ class SingleInstance:
         except (OSError, EOFError):
             return False
         try:
-            conn.send(_MESSAGE)
+            conn.send_bytes(_MESSAGE)
         finally:
             conn.close()
         return True
@@ -56,6 +57,11 @@ class SingleInstance:
         if self._family == "AF_UNIX" and os.path.exists(self._address):
             os.unlink(self._address)  # stale socket from a crashed run
         self._listener = Listener(self._address, family=self._family, authkey=_authkey())
+        if self._family == "AF_UNIX":
+            try:
+                os.chmod(self._address, 0o600)
+            except OSError:
+                pass
 
         def serve() -> None:
             while True:
@@ -66,7 +72,7 @@ class SingleInstance:
                 except Exception:  # noqa: BLE001  (bad authkey etc.)
                     continue
                 try:
-                    if conn.recv() == _MESSAGE:
+                    if conn.recv_bytes(_MAX_MESSAGE_BYTES) == _MESSAGE:
                         on_activate()
                 except Exception:  # noqa: BLE001
                     logger.debug("ignoring malformed activation request", exc_info=True)
