@@ -319,10 +319,9 @@ sadece bir tarafta var           →  matches DEĞİL
 iki taraf da var ve uyuşmuyor   →  matches DEĞİL
 ```
 
-> Not: `iki taraf da yok → matches` durumu
-dergi ve doi için yalnızca predikat/çip seviyesinde
-> "uyuşmazlık yok" anlamına gelir. **Künye/Uydurma** ayrımında tek başına
-> pozitif kanıt sayılmaz; bu durumda alan, karar için **matches** kabul edilmez.
+> Not: `iki taraf da yok → matches` durumu:
+> - **Backend `classify_decision()`** (`backend/services/match_scorer.py`) içinde hem `valid` hem `citation` dallarında doğrudan `matches` olarak kullanılır (`bm_has_ident` hem `best_match.doi` hem `arxiv.org` URL'sini kapsar).
+> - **Frontend `classifyDecisionFromTags()`** (`frontend/src/lib/verification/tagState.ts` — arayüzde ve PDF raporunda çip durumlarından karar türetilirken) içinde ise dergi ve DOI için yalnızca çip seviyesinde "uyuşmazlık yok" anlamına gelir; **Künye/Uydurma** ayrımında `best_match.journal` veya `best_match.doi` dolu değilse tek başına pozitif kanıt sayılmaz.
 
 Title için aynı kural değil — sürekli skoru kullanır:
 
@@ -346,7 +345,7 @@ karşılaştırılmaya devam eder, ancak kararı değiştirmez.
 aksi halde                                        →  "fabricated" →  Uydurma
 ```
 
-Kaynak: [match_scorer.py:208–272](match_scorer.py#L208-L272)
+Kaynak: [match_scorer.py:251–301](backend/services/match_scorer.py#L251-L301), [tagState.ts:44–67](frontend/src/lib/verification/tagState.ts#L44-L67)
 i18n tooltip'leri: [tr.json:320–325](src/renderer/src/lib/i18n/locales/tr.json#L320-L325)
 
 > **Önemli:** Status (Yüksek/Orta/Düşük) **kıyaslama gücüne** bakar; karar (Geçerli/Künye/Uydurma) **alanların tutarlılığına** bakar. İkisi bağımsız boyutlardır — düşük skorlu bir kart `Künye` olabilir, yüksek skorlu bir kart `Künye` olabilir.
