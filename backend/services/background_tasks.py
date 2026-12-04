@@ -11,16 +11,32 @@ app's lifespan shutdown cancel and await everything that is still running.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Coroutine
 from typing import Any
 
+logger = logging.getLogger("atfi.backend")
+
 _tasks: set[asyncio.Task[Any]] = set()
+
+
+def _on_task_done(task: asyncio.Task[Any]) -> None:
+    _tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error(
+            "Unhandled exception in background task %s",
+            task.get_name(),
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
 
 
 def spawn(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task[Any]:
     task = asyncio.create_task(coro, name=name)
     _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    task.add_done_callback(_on_task_done)
     return task
 
 
