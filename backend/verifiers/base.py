@@ -156,6 +156,7 @@ async def _fetch_best_match(
 
     check_parked_url(BASE_API)
     await rate_limiter.acquire(_HOST)
+    check_parked_url(BASE_API)
     async with session.get(BASE_API, params=params) as resp:
         check_rate_limit(resp)
         if resp.status in (401, 403):

@@ -193,6 +193,8 @@ async def _query(
     check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
 
     check_parked_url(WOS_API)
+    await rate_limiter.acquire(_HOST, rate=_wos_pace_seconds())
+    check_parked_url(WOS_API)
     tier = _wos_tier()
     cap = _DAILY_CAPS[tier]
     if not daily_quota.consume(f"wos:{tier}", cap):
@@ -203,7 +205,6 @@ async def _query(
         reset = daily_quota.seconds_until_reset()
         rate_limiter.park(_HOST, min(reset, 3600.0))
         raise RateLimitedError(_HOST, retry_after=reset, status=429)
-    await rate_limiter.acquire(_HOST, rate=_wos_pace_seconds())
     async with session.get(WOS_API, params=params, headers=headers) as resp:
         check_rate_limit(resp)
         if resp.status in (401, 403):

@@ -9,6 +9,7 @@ across calls, and a shutdown hook the FastAPI app can wire into lifespan.
 import asyncio
 import functools
 import hashlib
+import math
 import ssl
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -234,7 +235,10 @@ def _parse_retry_after(value: str | None) -> float | None:
         return None
     value = value.strip()
     try:
-        return max(0.0, float(value))
+        parsed = float(value)
+        if math.isfinite(parsed):
+            return max(0.0, parsed)
+        return None
     except ValueError:
         pass
     try:
@@ -246,7 +250,7 @@ def _parse_retry_after(value: str | None) -> float | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     delta = (dt - datetime.now(timezone.utc)).total_seconds()
-    return max(0.0, delta)
+    return max(0.0, delta) if math.isfinite(delta) else None
 
 
 def check_parked_url(url: str) -> None:
@@ -267,29 +271,21 @@ def check_parked_url(url: str) -> None:
         raise RateLimitedError(host, retry_after=remaining, status=429)
 
 
-def check_rate_limit(resp: aiohttp.ClientResponse) -> None:
+def check_rate_limit(resp: aiohttp.ClientResponse, *, host: str | None = None) -> None:
     """Raise ``RateLimitedError`` if the response is a 429.
 
-    Also parks the response's host in the shared rate limiter so subsequent
-    requests back off for the server-advertised window (or a conservative
-    default of 60s when no Retry-After header is present).
+    Also parks the host in the shared rate limiter so subsequent requests back
+    off for the server-advertised window (or a 10 s default when Retry-After
+    is absent).
     """
     if resp.status != 429:
         return
-    host = resp.url.host or ""
+    effective_host = host or resp.url.host or ""
     retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
-    # Cap the park window so one rude server can't stall the app forever.
-    # Default (no Retry-After header) is 10s — with the new stride-based
-    # rotation that caps concurrent per-DB hits at 2 (down from 3), 429s
-    # without a server-provided Retry-After are almost always transient
-    # contention rather than a sustained quota breach, so a shorter park
-    # lets subsequent sources in the same PDF retry sooner. A real quota
-    # exhaustion still gets respected because the server will send its
-    # own Retry-After value, which we honor verbatim up to the 900s cap.
     park_seconds = min(retry_after if retry_after is not None else 10.0, 900.0)
-    if host:
-        rate_limiter.park(host, park_seconds)
-    raise RateLimitedError(host, retry_after, status=resp.status)
+    if effective_host:
+        rate_limiter.park(effective_host, park_seconds)
+    raise RateLimitedError(effective_host, park_seconds, status=resp.status)
 
 
 def build_headers() -> dict[str, str]:
@@ -319,19 +315,25 @@ async def read_json_dict(host: str, resp: aiohttp.ClientResponse) -> dict[str, A
     return data
 
 
-async def acquire_or_rate_limited(host: str, max_wait: float) -> None:
+async def acquire_or_rate_limited(
+    host: str, max_wait: float, *, rate: float | None = None
+) -> None:
     """Acquire a rate-limit slot or fail fast as ``RateLimitedError``.
 
-    Wraps ``rate_limiter.acquire(host)`` in ``asyncio.wait_for(max_wait)``.
-    When the inter-request pacing queue is so deep that the wait would
-    exceed ``max_wait`` seconds, raise ``RateLimitedError`` so the
-    orchestrator paints a ``rate_limited`` dot instead of burning the
-    full search-timeout asleep and emitting a misleading ``timeout``.
+    Checks for an active park both before and after waiting on the domain
+    lock so coroutines already queued when a sibling hits 429 fail fast
+    instead of firing repeat requests into a parked host.
     """
+    remaining = rate_limiter.parked_remaining(host)
+    if remaining > 0:
+        raise RateLimitedError(host, retry_after=remaining, status=429)
     try:
-        await asyncio.wait_for(rate_limiter.acquire(host), timeout=max_wait)
+        await asyncio.wait_for(rate_limiter.acquire(host, rate=rate), timeout=max_wait)
     except asyncio.TimeoutError:
         raise RateLimitedError(host, retry_after=max_wait, status=429) from None
+    remaining = rate_limiter.parked_remaining(host)
+    if remaining > 0:
+        raise RateLimitedError(host, retry_after=remaining, status=429)
 
 
 _SESSION_BACKSTOP_TIMEOUT = aiohttp.ClientTimeout(total=300)

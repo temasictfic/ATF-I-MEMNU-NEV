@@ -90,6 +90,7 @@ async def _fetch_best_match(
 
     check_parked_url(OPENALEX_API)
     await rate_limiter.acquire(_HOST)
+    check_parked_url(OPENALEX_API)
     async with session.get(OPENALEX_API, params=params) as resp:
         check_rate_limit(resp)
         if has_key and resp.status in (401, 403):

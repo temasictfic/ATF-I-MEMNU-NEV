@@ -167,6 +167,7 @@ async def _fetch_best_match(
     """Execute one Crossref API request and return the highest-scoring match."""
     check_parked_url(CROSSREF_API)
     await rate_limiter.acquire(_HOST, rate=_crossref_pace_seconds())
+    check_parked_url(CROSSREF_API)
     async with session.get(CROSSREF_API, params=params, headers=build_headers()) as resp:
         check_rate_limit(resp)
         raise_for_unexpected_status(_HOST, resp)

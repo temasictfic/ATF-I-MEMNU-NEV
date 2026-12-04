@@ -89,9 +89,10 @@ async def _fetch_best_match(
 
     check_parked_url(API_URL)
     await rate_limiter.acquire(_HOST)
+    check_parked_url(API_URL)
     async with session.get(API_URL, params=params, headers=headers or {}) as resp:
         try:
-            check_rate_limit(resp)
+            check_rate_limit(resp, host=_HOST)
         except RateLimitedError:
             # Anonymous (no x-api-key) means the shared 5k/5min pool —
             # extend the park to 5 min so a rapid retry doesn't re-hit
@@ -100,6 +101,7 @@ async def _fetch_best_match(
             # park behavior for them.
             if not has_key:
                 rate_limiter.park(_HOST, _ANON_PARK_FLOOR_SECONDS)
+                raise RateLimitedError(_HOST, retry_after=_ANON_PARK_FLOOR_SECONDS, status=429)
             raise
         # Only treat 401/403 as an auth error when a key was supplied; an
         # anonymous 401 would be a server-side anomaly, not something the

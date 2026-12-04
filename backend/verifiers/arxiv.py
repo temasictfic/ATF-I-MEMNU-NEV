@@ -68,9 +68,9 @@ async def search(source: ParsedSource) -> MatchResult | None:
     # the scored URL will also be version-free.
     base_id = re.sub(r"v\d+$", "", arxiv_id)
 
-    # Pacing happens here, only on the path that actually issues a
-    # request, and bounded so a deep queue surfaces as ``rate_limited``
-    # instead of swallowing the search timeout.
+    # Check park before waiting on pacing so a parked host fails fast without
+    # burning a pacing slot.
+    check_parked_url(ARXIV_API)
     await acquire_or_rate_limited(ARXIV_HOST, _PACING_MAX_WAIT_SECONDS)
 
     session = get_session()
