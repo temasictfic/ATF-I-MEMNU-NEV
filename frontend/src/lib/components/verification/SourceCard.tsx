@@ -5,7 +5,7 @@
 // them. Props are the card's own data plus a stable `actions` object, so a
 // card re-renders only when something it shows changes.
 
-import { memo } from 'react'
+import { memo, useCallback } from 'react'
 import type React from 'react'
 import { useTranslation } from 'react-i18next'
 import i18n from '../../i18n'
@@ -86,9 +86,14 @@ export const SourceCard = memo(function SourceCard({
     : decision === 'fabricated' ? 'rgba(232, 121, 249, 0.35)'
     : undefined
 
+  const setCardRef = useCallback(
+    (el: HTMLDivElement | null) => actions.registerRef(source.id, el),
+    [actions, source.id],
+  )
+
   return (
     <div
-      ref={(el) => actions.registerRef(source.id, el)}
+      ref={setCardRef}
       className={cardClass}
       style={decisionBorderColor ? {
         ['--card-decision-border' as string]: decisionBorderColor,
