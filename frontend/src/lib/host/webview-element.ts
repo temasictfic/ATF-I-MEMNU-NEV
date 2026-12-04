@@ -76,7 +76,7 @@ function intersect(a: Rect, b: Rect): Rect | null {
 const BOUNDS_POLL_MS = 120
 
 export class AtfiWebviewElement extends HTMLElement {
-  private readonly viewId = (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`).toString()
+  private viewId = ''
   private created: Promise<void> | null = null
   private destroyed = false
   private pendingSrc: string | null = null
@@ -99,12 +99,14 @@ export class AtfiWebviewElement extends HTMLElement {
       return
     }
     hookHostEvents()
-    registry.set(this.viewId, this)
+    const id = (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`).toString()
+    this.viewId = id
+    registry.set(id, this)
     const src = this.pendingSrc ?? this.getAttribute('src') ?? 'about:blank'
     this.pendingSrc = null
     this.state.url = src
     this.created = nativeViews
-      .create(this.viewId, {
+      .create(id, {
         src,
         partition: this.getAttribute('partition') ?? '',
         allowPopups: this.hasAttribute('allowpopups') && this.getAttribute('allowpopups') !== 'false',
@@ -120,12 +122,15 @@ export class AtfiWebviewElement extends HTMLElement {
   disconnectedCallback(): void {
     this.stopTracking()
     if (!this.native) return
-    registry.delete(this.viewId)
+    const id = this.viewId
+    if (id) registry.delete(id)
     this.destroyed = true
     const created = this.created
     this.created = null
     this.lastSent = ''
-    void created?.finally(() => nativeViews.destroy(this.viewId)).catch(() => {})
+    if (id) {
+      void created?.finally(() => nativeViews.destroy(id)).catch(() => {})
+    }
   }
 
   // `src` mirrors Electron: assigning it navigates.
@@ -286,7 +291,14 @@ export class AtfiWebviewElement extends HTMLElement {
     const key = JSON.stringify(payload)
     if (key === this.lastSent) return
     this.lastSent = key
-    void this.created?.then(() => nativeViews.setBounds(this.viewId, payload)).catch(() => {})
+    const id = this.viewId
+    void this.created
+      ?.then(() => {
+        if (!this.destroyed && this.viewId === id) {
+          return nativeViews.setBounds(id, payload)
+        }
+      })
+      .catch(() => {})
   }
 
   private mountIframeFallback(): void {
