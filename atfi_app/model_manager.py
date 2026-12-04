@@ -155,25 +155,28 @@ class ModelManager:
             logger.exception("Model download failed")
             self._set_status({"state": "error", "message": str(exc)})
             return
-        self._set_status({"state": "ready"})
         self._cleanup_old_versions()
         if self._on_ready is not None:
             try:
                 self._on_ready(self.model_dir)
             except Exception:  # noqa: BLE001
                 logger.exception("Model hot-reload failed")
+        self._set_status({"state": "ready"})
 
     def _adopt_legacy_copy(self) -> bool:
         for src in self._legacy_dirs:
-            if not self._has_files(src, check_hash=False):
-                continue
-            logger.info("Adopting NER model from previous install: %s", src)
-            self._set_status({"state": "verifying"})
-            for f in self._manifest["files"]:
-                shutil.copy2(src / f["name"], self.model_dir / f["name"])
-            if self._has_files(self.model_dir, check_hash=True):
-                return True
-            logger.warning("Legacy model copy failed verification; downloading instead")
+            try:
+                if not self._has_files(src, check_hash=False):
+                    continue
+                logger.info("Adopting NER model from previous install: %s", src)
+                self._set_status({"state": "verifying"})
+                for f in self._manifest["files"]:
+                    shutil.copy2(src / f["name"], self.model_dir / f["name"])
+                if self._has_files(self.model_dir, check_hash=True):
+                    return True
+                logger.warning("Legacy model copy failed verification; downloading instead")
+            except OSError as exc:
+                logger.warning("Could not adopt legacy model copy from %s: %s", src, exc)
         return False
 
     def _download_all(self) -> None:
@@ -199,11 +202,16 @@ class ModelManager:
         self._set_status({"state": "downloading", "percent": 0.0, "receivedBytes": 0, "totalBytes": total})
         for f in files:
             dest = self.model_dir / f["name"]
-            if dest.is_file() and dest.stat().st_size == f["size"] and net.sha256_file(dest) == f["sha256"]:
+            if (
+                dest.is_file()
+                and dest.stat().st_size == f["size"]
+                and net.sha256_file(dest).lower() == f["sha256"].lower()
+            ):
                 done_before[f["name"]] = f["size"]
                 continue
             errors: list[str] = []
             for url in f["urls"]:
+                schemes = ("https",) if url.lower().startswith("https://") else ("https", "http")
                 try:
                     net.download_file(
                         url,
@@ -211,11 +219,14 @@ class ModelManager:
                         expected_sha256=f["sha256"],
                         expected_size=f["size"],
                         on_progress=make_progress(f["name"]),
+                        allowed_schemes=schemes,
                     )
                     break
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Download of %s from %s failed: %s", f["name"], url, exc)
                     errors.append(f"{url}: {exc}")
+                    done_before[f["name"]] = 0
+                    last_percent = -1.0
                     # A partial file from a different mirror must not be resumed.
                     dest.with_name(dest.name + ".part").unlink(missing_ok=True)
             else:

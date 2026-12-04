@@ -69,6 +69,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         self._allowed_schemes = allowed_schemes
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlparse(req.full_url).scheme.lower() == "https" and urlparse(newurl).scheme.lower() != "https":
+            raise ValueError(f"Refusing HTTPS redirect downgrade to {newurl!r}")
         validate_http_url(newurl, allowed_schemes=self._allowed_schemes)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -95,10 +97,14 @@ def fetch_text(
     headers: dict[str, str] | None = None,
     timeout: float = 30.0,
     allowed_schemes: tuple[str, ...] = _DEFAULT_ALLOWED_SCHEMES,
+    max_bytes: int = 10 * 1024 * 1024,
 ) -> str:
     with open_url(url, headers=headers, timeout=timeout, allowed_schemes=allowed_schemes) as resp:
         charset = resp.headers.get_content_charset() or "utf-8"
-        return resp.read().decode(charset, errors="replace")
+        raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError(f"Response from {url} exceeded {max_bytes} bytes")
+        return raw.decode(charset, errors="replace")
 
 
 class DownloadCancelled(Exception):
@@ -114,6 +120,7 @@ def download_file(
     on_progress: Callable[[int, int], None] | None = None,
     cancel: threading.Event | None = None,
     timeout: float = 60.0,
+    allowed_schemes: tuple[str, ...] = _DEFAULT_ALLOWED_SCHEMES,
 ) -> Path:
     """Download ``url`` to ``dest`` via ``dest.part`` with resume and hash check.
 
@@ -129,23 +136,44 @@ def download_file(
         part.unlink()
         offset = 0
 
+    # If the .part file already has all expected bytes (e.g. process exited
+    # before rename), verify its hash directly instead of sending an invalid
+    # Range request that triggers HTTP 416 and re-downloads from scratch.
+    if expected_size is not None and offset == expected_size:
+        if cancel is not None and cancel.is_set():
+            raise DownloadCancelled()
+        if not expected_sha256 or sha256_file(part).lower() == expected_sha256.lower():
+            if on_progress:
+                on_progress(expected_size, expected_size)
+            part.replace(dest)
+            return dest
+        part.unlink(missing_ok=True)
+        offset = 0
+
     headers = {"Range": f"bytes={offset}-"} if offset else {}
     try:
-        resp = open_url(url, headers=headers, timeout=timeout)
+        resp = open_url(url, headers=headers, timeout=timeout, allowed_schemes=allowed_schemes)
     except HTTPError as e:
         if e.code == 416 and offset:  # range not satisfiable: restart cleanly
             part.unlink(missing_ok=True)
             return download_file(
                 url, dest, expected_sha256=expected_sha256, expected_size=expected_size,
                 on_progress=on_progress, cancel=cancel, timeout=timeout,
+                allowed_schemes=allowed_schemes,
             )
         raise
 
     with resp:
-        if offset and resp.status != 206:
-            offset = 0  # server ignored Range: start over
+        if offset:
+            content_range = resp.headers.get("Content-Range") or ""
+            if resp.status != 206 or (content_range and not content_range.startswith(f"bytes {offset}-")):
+                offset = 0  # server ignored Range or returned wrong range: start over
         total_header = resp.headers.get("Content-Length")
-        total = expected_size or ((int(total_header) + offset) if total_header else 0)
+        try:
+            header_total = (int(total_header) + offset) if total_header else 0
+        except ValueError:
+            header_total = 0
+        total = expected_size or header_total
         mode = "ab" if offset else "wb"
         received = offset
         with open(part, mode) as fh:
@@ -160,6 +188,8 @@ def download_file(
                 if on_progress:
                     on_progress(received, total)
 
+    if cancel is not None and cancel.is_set():
+        raise DownloadCancelled()
     if expected_size is not None and part.stat().st_size != expected_size:
         raise OSError(f"Incomplete download of {dest.name}: {part.stat().st_size} of {expected_size} bytes")
     if expected_sha256:
@@ -167,6 +197,8 @@ def download_file(
         if digest.lower() != expected_sha256.lower():
             part.unlink(missing_ok=True)
             raise OSError(f"Checksum mismatch for {dest.name}")
+    if cancel is not None and cancel.is_set():
+        raise DownloadCancelled()
     part.replace(dest)
     return dest
 

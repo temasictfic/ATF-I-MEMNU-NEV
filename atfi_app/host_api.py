@@ -201,8 +201,7 @@ class HostServices:
         return {"ok": True}
 
     def install_update(self) -> None:
-        if self.updater.launch_installer(relaunch=True):
-            self.updater.install_on_quit = False
+        if self.updater.schedule_install_on_quit(relaunch=True):
             self.platform.request_quit()
 
 

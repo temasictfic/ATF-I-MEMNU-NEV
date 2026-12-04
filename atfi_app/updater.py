@@ -69,7 +69,7 @@ def _is_allowed_download_url(url: Any, api_url: str) -> bool:
 
 
 def parse_version(text: str) -> tuple[int, ...] | None:
-    m = re.match(r"^\s*v?(\d+(?:\.\d+)*)", text or "")
+    m = re.fullmatch(r"\s*v?(\d+(?:\.\d+)*)\s*", text or "")
     if not m:
         return None
     return tuple(int(p) for p in m.group(1).split("."))
@@ -120,6 +120,13 @@ class Updater:
         self._download_thread: threading.Thread | None = None
         self._startup_check_done = False
         self.install_on_quit = True
+        self._relaunch_on_quit = False
+        self._launched = False
+
+    def _allowed_schemes(self) -> tuple[str, ...]:
+        if urlparse(self._api_url).scheme.lower() == "https":
+            return ("https",)
+        return ("https", "http")
 
     # ---- state -------------------------------------------------------------
 
@@ -151,12 +158,15 @@ class Updater:
     def check(self) -> bool:
         """Query the latest release. Returns True when an update is available."""
         raw = net.fetch_text(
-            self._api_url, headers={"Accept": "application/vnd.github+json"}, timeout=20
+            self._api_url,
+            headers={"Accept": "application/vnd.github+json"},
+            timeout=20,
+            allowed_schemes=self._allowed_schemes(),
         )
         release = json.loads(raw)
-        tag = str(release.get("tag_name") or "")
+        tag = str(release.get("tag_name") or "").strip()
         version = tag.lstrip("vV")
-        if not is_newer(version, self._current):
+        if not re.fullmatch(r"\d+(?:\.\d+)*", version) or not is_newer(version, self._current):
             self._events.publish("update:notAvailable")
             return False
 
@@ -226,16 +236,26 @@ class Updater:
                 self._events.publish("update:progress", {"percent": percent})
 
         try:
-            sums = net.fetch_text(state.checksums_url, timeout=30)
+            schemes = self._allowed_schemes()
+            sums = net.fetch_text(state.checksums_url, timeout=30, allowed_schemes=schemes)
+            if self._cancel.is_set():
+                raise net.DownloadCancelled()
             expected = _checksum_for(sums, state.asset_name)
             if not expected:
                 raise RuntimeError(f"{CHECKSUMS_ASSET} has no entry for {state.asset_name}")
-            target = self._dir / state.asset_name
+            target = (self._dir / state.asset_name).resolve()
+            if target.parent != self._dir.resolve():
+                raise RuntimeError(f"Refusing unsafe installer path: {state.asset_name}")
             if target.exists() and net.sha256_file(target).lower() == expected.lower():
                 pass  # already downloaded earlier
             else:
                 net.download_file(
-                    state.asset_url, target, expected_sha256=expected, on_progress=progress, cancel=self._cancel
+                    state.asset_url,
+                    target,
+                    expected_sha256=expected,
+                    on_progress=progress,
+                    cancel=self._cancel,
+                    allowed_schemes=schemes,
                 )
         except net.DownloadCancelled:
             logger.info("Update download cancelled")
@@ -252,6 +272,9 @@ class Updater:
             return
 
         with self._lock:
+            if self._cancel.is_set():
+                self._state.stage = "available"
+                return
             self._state.stage = "ready"
             self._state.percent = 100.0
             self._state.installer = target
@@ -261,7 +284,9 @@ class Updater:
         self._cancel.set()
         # Mirrors Electron: also prevent an already-downloaded update from
         # installing on quit.
-        self.install_on_quit = False
+        with self._lock:
+            self.install_on_quit = False
+            self._relaunch_on_quit = False
 
     # ---- install -----------------------------------------------------------
 
@@ -269,10 +294,24 @@ class Updater:
         with self._lock:
             return self._state.installer if self._state.stage == "ready" else None
 
+    def schedule_install_on_quit(self, *, relaunch: bool = True) -> bool:
+        """Mark a ready update to install after the app finishes shutting down."""
+        with self._lock:
+            installer = self._state.installer if self._state.stage == "ready" else None
+            if installer is None or not installer.exists():
+                return False
+            self.install_on_quit = True
+            self._relaunch_on_quit = relaunch
+            return True
+
     def launch_installer(self, *, relaunch: bool) -> bool:
-        installer = self.installer_path()
-        if installer is None or not installer.exists():
-            return False
+        with self._lock:
+            if self._launched:
+                return False
+            installer = self._state.installer if self._state.stage == "ready" else None
+            if installer is None or not installer.exists():
+                return False
+            self._launched = True
         args = [str(installer), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]
         if relaunch:
             args.append("/RELAUNCH")  # handled by packaging/installer.iss
@@ -280,13 +319,22 @@ class Updater:
             args[1] = "/VERYSILENT"
         logger.info("Launching installer: %s", args)
         creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        subprocess.Popen(args, close_fds=True, creationflags=creationflags)  # noqa: S603
-        return True
+        try:
+            subprocess.Popen(args, close_fds=True, creationflags=creationflags)  # noqa: S603
+            return True
+        except OSError:
+            logger.exception("Failed to launch installer")
+            with self._lock:
+                self._launched = False
+            return False
 
     def install_pending_on_quit(self) -> bool:
         """Start a downloaded update's installer; True if one was launched."""
-        if self.enabled and self.install_on_quit and self.installer_path() is not None:
-            return self.launch_installer(relaunch=False)
+        with self._lock:
+            should_install = self.enabled and self.install_on_quit
+            relaunch = self._relaunch_on_quit
+        if should_install and self.installer_path() is not None:
+            return self.launch_installer(relaunch=relaunch)
         return False
 
 

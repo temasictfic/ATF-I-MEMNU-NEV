@@ -25,16 +25,28 @@ def main() -> int:
     manifest = load_manifest()
     for f in manifest["files"]:
         dest = target / f["name"]
-        if dest.exists() and dest.stat().st_size == f["size"] and net.sha256_file(dest) == f["sha256"]:
+        if (
+            dest.exists()
+            and dest.stat().st_size == f["size"]
+            and net.sha256_file(dest).lower() == f["sha256"].lower()
+        ):
             print(f"up to date  {f['name']}")
             continue
         for url in f["urls"]:
+            schemes = ("https",) if url.lower().startswith("https://") else ("https", "http")
             try:
                 print(f"downloading {f['name']} from {url}")
-                net.download_file(url, dest, expected_sha256=f["sha256"], expected_size=f["size"])
+                net.download_file(
+                    url,
+                    dest,
+                    expected_sha256=f["sha256"],
+                    expected_size=f["size"],
+                    allowed_schemes=schemes,
+                )
                 break
             except Exception as exc:  # noqa: BLE001
                 print(f"  failed: {exc}")
+                dest.with_name(dest.name + ".part").unlink(missing_ok=True)
         else:
             print(f"could not download {f['name']}", file=sys.stderr)
             return 1
