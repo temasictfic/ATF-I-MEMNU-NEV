@@ -117,6 +117,10 @@ class RateLimiter:
         if expiry > current:
             self._parked_until[domain] = expiry
 
+    def unpark(self, domain: str) -> None:
+        """Clear any active park window for ``domain`` (e.g. after credential upgrade)."""
+        self._parked_until.pop(domain, None)
+
     def rate_for(self, domain: str) -> float:
         """Return the configured inter-request gap (seconds) for a domain.
 

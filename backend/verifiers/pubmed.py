@@ -9,7 +9,6 @@ do so can result in the IP being blocked.
 https://www.ncbi.nlm.nih.gov/books/NBK25497/
 """
 
-import time
 from urllib.parse import quote
 
 import aiohttp
@@ -24,9 +23,11 @@ from verifiers._http import (
     UnauthorizedError,
     check_parked_url,
     check_rate_limit,
+    check_unauthorized_cooldown,
     get_session,
     raise_for_unexpected_status,
     read_json_dict,
+    record_unauthorized_cooldown,
     strip_pubmed_field_chars,
 )
 
@@ -39,7 +40,6 @@ _HOST = "eutils.ncbi.nlm.nih.gov"
 # Cooldown after NCBI rejects the supplied key — avoids hammering eutils
 # with denied requests for every reference in a batch.
 _UNAUTHORIZED_COOLDOWN_SEC = 3600.0
-_unauthorized_until: float = 0.0
 _UNAUTHORIZED_HINT = (
     "NCBI rejected the API key. Update it in Settings → API Keys "
     "(generate one at https://www.ncbi.nlm.nih.gov/account/settings/)."
@@ -89,11 +89,9 @@ async def _search_query(
     api_key: str | None = None,
 ) -> MatchResult | None:
     """Execute an ESearch + ESummary and return the best match."""
-    global _unauthorized_until
     has_key = bool(api_key)
-    now = time.monotonic()
-    if has_key and now < _unauthorized_until:
-        raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT)
+    if has_key:
+        check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
 
     # Per NCBI policy, every request includes ``tool`` (app id) and
     # ``email`` (contact). Without them, NCBI may block the IP after the
@@ -119,7 +117,7 @@ async def _search_query(
     async with session.get(ESEARCH_URL, params=params) as resp:
         check_rate_limit(resp)
         if has_key and resp.status in (401, 403):
-            _unauthorized_until = now + _UNAUTHORIZED_COOLDOWN_SEC
+            record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
             raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
@@ -144,7 +142,7 @@ async def _search_query(
     async with session.get(ESUMMARY_URL, params=summary_params) as resp:
         check_rate_limit(resp)
         if has_key and resp.status in (401, 403):
-            _unauthorized_until = now + _UNAUTHORIZED_COOLDOWN_SEC
+            record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
             raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:

@@ -4,6 +4,7 @@ from typing import Any
 from fastapi import APIRouter
 from models.settings import AppSettings
 from pydantic import BaseModel
+from scrapers.rate_limiter import rate_limiter
 from services.openaire_token_manager import (
     exchange_refresh_token,
     get_runtime_status,
@@ -69,14 +70,24 @@ async def update_settings(patch: dict[str, Any]):
 
     new_settings = previous.model_copy(update=updates)
 
-    # OpenAIRE cache invalidation: only fires when api_keys was in the
-    # patch and the openaire entry actually changed.
+    # OpenAIRE cache invalidation and rate-limiter unparking when credentials
+    # or tiers change so users don't stay locked out behind an old anon/free park.
     if "api_keys" in updates:
+        old_keys = previous.api_keys
+        new_keys = new_settings.api_keys
         try:
-            if previous.api_keys.get("openaire", "") != new_settings.api_keys.get(
-                "openaire", ""
-            ):
+            if old_keys.get("openaire", "") != new_keys.get("openaire", ""):
                 invalidate_cache()
+                if (new_keys.get("openaire", "") or "").strip():
+                    rate_limiter.unpark("api.openaire.eu")
+            if old_keys.get("semantic_scholar", "") != new_keys.get("semantic_scholar", ""):
+                if (new_keys.get("semantic_scholar", "") or "").strip():
+                    rate_limiter.unpark("api.semanticscholar.org")
+            if (
+                old_keys.get("wos", "") != new_keys.get("wos", "")
+                or old_keys.get("wos_tier", "") != new_keys.get("wos_tier", "")
+            ):
+                rate_limiter.unpark("api.clarivate.com")
         except Exception:  # noqa: BLE001, S110
             pass
 
@@ -187,6 +198,7 @@ async def validate_openaire_token(payload: OpenaireValidateRequest):
     })
     await save_settings_async(updated)
     invalidate_cache()
+    rate_limiter.unpark("api.openaire.eu")
 
     return {"valid": True, "settings": updated.model_dump()}
 

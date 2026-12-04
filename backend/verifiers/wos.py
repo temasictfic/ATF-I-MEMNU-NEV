@@ -11,7 +11,6 @@ under an institutional Web of Science Core Collection subscription. Apply
 at https://developer.clarivate.com/.
 """
 
-import time
 from typing import Any
 from services.search_urls import build_search_url
 
@@ -31,8 +30,10 @@ from verifiers._http import (
     build_headers,
     check_parked_url,
     check_rate_limit,
+    check_unauthorized_cooldown,
     get_session,
     raise_for_unexpected_status,
+    record_unauthorized_cooldown,
     strip_phrase_chars,
 )
 
@@ -51,7 +52,6 @@ _HOST = "api.clarivate.com"
 # quota and don't get the key flagged. UnauthorizedError still surfaces per
 # source so the UI stays consistent.
 _UNAUTHORIZED_COOLDOWN_SEC = 3600.0
-_unauthorized_until: float = 0.0
 _UNAUTHORIZED_HINT = (
     "Invalid or expired Clarivate API key. Update it in Settings → API Keys."
 )
@@ -186,10 +186,8 @@ async def _query(
     headers: dict[str, str],
 ) -> MatchResult | None:
     """Execute one WoS request and return the highest-scoring hit."""
-    global _unauthorized_until
-    now = time.monotonic()
-    if now < _unauthorized_until:
-        raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT)
+    api_key = headers.get("X-ApiKey")
+    check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
 
     check_parked_url(WOS_API)
     tier = _wos_tier()
@@ -206,7 +204,7 @@ async def _query(
     async with session.get(WOS_API, params=params, headers=headers) as resp:
         check_rate_limit(resp)
         if resp.status in (401, 403):
-            _unauthorized_until = now + _UNAUTHORIZED_COOLDOWN_SEC
+            record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
             wos_detail = await _read_wos_error_detail(resp)
             raise UnauthorizedError(
                 _HOST,

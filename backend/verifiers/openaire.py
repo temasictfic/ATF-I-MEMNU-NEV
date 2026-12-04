@@ -5,7 +5,6 @@ open-access journals, and data sources (OpenAlex-like coverage with a European
 and green-OA bias). No API key required.
 """
 
-import time
 from typing import Any
 from urllib.parse import quote
 
@@ -14,7 +13,7 @@ from models.source import ParsedSource
 from models.verification_result import MatchResult
 from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
-from services.openaire_token_manager import get_access_token
+from services.openaire_token_manager import get_access_token, invalidate_cache
 from services.scoring_constants import DOI_MATCH_MIN_SCORE
 
 from verifiers._http import (
@@ -22,10 +21,12 @@ from verifiers._http import (
     UnauthorizedError,
     check_parked_url,
     check_rate_limit,
+    check_unauthorized_cooldown,
     fetch_with_year_fallback,
     get_session,
     raise_for_unexpected_status,
     read_json_dict,
+    record_unauthorized_cooldown,
     strip_lucene_special,
 )
 
@@ -55,7 +56,6 @@ rate_limiter.register_window(_HOST, _ANON_HOURLY_CAP, _HOUR_SECONDS)
 # surfaced through openaire_token_manager._runtime_status, so this only
 # fires for the in-flight authenticated request path.
 _UNAUTHORIZED_COOLDOWN_SEC = 3600.0
-_unauthorized_until: float = 0.0
 _UNAUTHORIZED_HINT = (
     "OpenAIRE rejected the access token. Reconnect your OpenAIRE refresh "
     "token in Settings → API Keys."
@@ -72,23 +72,8 @@ def update_window_for_auth_state(*, authenticated: bool) -> None:
     """
     cap = _AUTHED_HOURLY_CAP if authenticated else _ANON_HOURLY_CAP
     rate_limiter.register_window(_HOST, cap, _HOUR_SECONDS)
-
-
-def _openaire_pace_seconds() -> float | None:
-    """Return a per-request pace override when the user is authenticated.
-
-    Mirrors the Crossref polite-pool pattern: when a refresh token is
-    configured in settings, the verifier's request will carry a Bearer
-    header and qualify for the authenticated rate tier, so we can cadence
-    almost 2× faster than the limiter's anonymous-safe default.
-    """
-    try:
-        from services.settings_store import get_current_settings
-        if (get_current_settings().api_keys.get("openaire", "") or "").strip():
-            return _AUTHENTICATED_PACE_SECONDS
-    except Exception:  # noqa: BLE001, S110
-        pass
-    return None
+    if authenticated:
+        rate_limiter.unpark(_HOST)
 
 
 async def search(source: ParsedSource) -> MatchResult | None:
@@ -140,10 +125,14 @@ async def _fetch_best_match(
     (anonymous) to 7,200 req/hour. A missing or broken token silently falls
     back to anonymous so a bad paste never breaks verification.
     """
-    global _unauthorized_until
-    now = time.monotonic()
+    access_token = await get_access_token()
+    has_bearer = access_token is not None
+    if has_bearer:
+        check_unauthorized_cooldown(_HOST, access_token, _UNAUTHORIZED_HINT)
 
     check_parked_url(OPENAIRE_API)
+    pace = _AUTHENTICATED_PACE_SECONDS if has_bearer else None
+    await rate_limiter.acquire(_HOST, rate=pace)
     if not rate_limiter.consume_window(_HOST):
         wait = rate_limiter.window_seconds_until_slot(_HOST)
         # Park the host so sibling sources fail-fast via check_parked_url
@@ -151,18 +140,14 @@ async def _fetch_best_match(
         # slots queueing for pacing only to be refused by the window.
         rate_limiter.park(_HOST, wait)
         raise RateLimitedError(_HOST, retry_after=wait, status=429)
-    await rate_limiter.acquire(_HOST, rate=_openaire_pace_seconds())
-    access_token = await get_access_token()
     headers = (
         {"Authorization": f"Bearer {access_token}"} if access_token else None
     )
-    has_bearer = access_token is not None
-    if has_bearer and now < _unauthorized_until:
-        raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT)
     async with session.get(OPENAIRE_API, params=params, headers=headers) as resp:
         check_rate_limit(resp)
         if has_bearer and resp.status in (401, 403):
-            _unauthorized_until = now + _UNAUTHORIZED_COOLDOWN_SEC
+            record_unauthorized_cooldown(_HOST, access_token, _UNAUTHORIZED_COOLDOWN_SEC)
+            invalidate_cache()
             raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:

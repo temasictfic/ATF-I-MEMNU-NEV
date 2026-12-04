@@ -24,7 +24,6 @@ The year filter goes inside the ``query`` (e.g. ``dcyear:[2020 TO 2024]``)
 because the spec lists no separate ``filter=`` parameter for PerformSearch.
 """
 
-import time
 from typing import Any
 from urllib.parse import quote
 
@@ -39,8 +38,10 @@ from verifiers._http import (
     UpstreamError,
     check_parked_url,
     check_rate_limit,
+    check_unauthorized_cooldown,
     get_session,
     raise_for_unexpected_status,
+    record_unauthorized_cooldown,
     strip_phrase_chars,
 )
 
@@ -52,7 +53,6 @@ _MAX_QUERY_CHARS = 1000  # spec limit on the ``query`` parameter
 # requests for an hour so we don't hammer their API on every source.
 # Surfaces UnauthorizedError immediately during the cooldown.
 _UNAUTHORIZED_COOLDOWN_SEC = 3600.0
-_unauthorized_until: float = 0.0
 
 
 def _coerce_str(value: Any) -> str:
@@ -139,17 +139,15 @@ async def _fetch_best_match(
     source: ParsedSource,
 ) -> MatchResult | None:
     """Execute one BASE request and return the highest-scoring hit."""
-    global _unauthorized_until
-    now = time.monotonic()
-    if now < _unauthorized_until:
-        raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT)
+    api_key = params.get("apikey")
+    check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
 
     check_parked_url(BASE_API)
     await rate_limiter.acquire(_HOST)
     async with session.get(BASE_API, params=params) as resp:
         check_rate_limit(resp)
         if resp.status in (401, 403):
-            _unauthorized_until = now + _UNAUTHORIZED_COOLDOWN_SEC
+            record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
             raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
@@ -169,7 +167,7 @@ async def _fetch_best_match(
             err = str(data.get("error", "")).strip()
             err_lower = err.lower()
             if "access denied" in err_lower or "ip address" in err_lower:
-                _unauthorized_until = now + _UNAUTHORIZED_COOLDOWN_SEC
+                record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
                 raise UnauthorizedError(_HOST, detail=err or _UNAUTHORIZED_HINT, status=200)
             raise UpstreamError(_HOST, 200, err or "BASE returned an error body")
 

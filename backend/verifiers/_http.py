@@ -8,7 +8,9 @@ across calls, and a shutdown hook the FastAPI app can wire into lifespan.
 
 import asyncio
 import functools
+import hashlib
 import ssl
+import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -87,6 +89,46 @@ class UnauthorizedError(Exception):
         if detail:
             msg += f": {detail}"
         super().__init__(msg)
+
+
+_unauthorized_cooldowns: dict[str, tuple[str, float]] = {}
+
+
+def _credential_fingerprint(credential: str) -> str:
+    return hashlib.sha256(credential.encode("utf-8")).hexdigest()[:16]
+
+
+def check_unauthorized_cooldown(
+    host: str, credential: str | None, detail: str
+) -> None:
+    """Fail fast if ``credential`` was recently rejected by ``host``.
+
+    Bound to a fingerprint of ``credential`` so updating the API key or
+    rotating an access token in Settings heals immediately instead of
+    staying locked out for the full cooldown window.
+    """
+    if not credential:
+        return
+    entry = _unauthorized_cooldowns.get(host)
+    if entry is None:
+        return
+    fp, until = entry
+    if fp != _credential_fingerprint(credential) or time.monotonic() >= until:
+        _unauthorized_cooldowns.pop(host, None)
+        return
+    raise UnauthorizedError(host, detail=detail)
+
+
+def record_unauthorized_cooldown(
+    host: str, credential: str | None, cooldown_seconds: float = 3600.0
+) -> None:
+    """Suppress repeat outbound requests for ``host`` using ``credential``."""
+    if not credential or cooldown_seconds <= 0:
+        return
+    _unauthorized_cooldowns[host] = (
+        _credential_fingerprint(credential),
+        time.monotonic() + cooldown_seconds,
+    )
 
 
 class UpstreamError(Exception):

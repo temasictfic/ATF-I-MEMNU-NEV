@@ -1,6 +1,5 @@
 """Semantic Scholar API verifier."""
 
-import time
 from typing import Any
 from urllib.parse import quote
 
@@ -15,10 +14,12 @@ from verifiers._http import (
     UnauthorizedError,
     check_parked_url,
     check_rate_limit,
+    check_unauthorized_cooldown,
     fetch_with_year_fallback,
     get_session,
     raise_for_unexpected_status,
     read_json_dict,
+    record_unauthorized_cooldown,
 )
 
 API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
@@ -35,7 +36,6 @@ _ANON_PARK_FLOOR_SECONDS = 300.0
 # Cooldown after S2 rejects the supplied x-api-key so we don't spam denied
 # requests at their auth endpoint.
 _UNAUTHORIZED_COOLDOWN_SEC = 3600.0
-_unauthorized_until: float = 0.0
 _UNAUTHORIZED_HINT = (
     "Semantic Scholar rejected the API key. Update it in Settings → API Keys."
 )
@@ -82,11 +82,10 @@ async def _fetch_best_match(
     headers: dict[str, str] | None = None,
 ) -> MatchResult | None:
     """Execute one S2 request and return the highest-scoring match."""
-    global _unauthorized_until
-    has_key = bool(headers and headers.get("x-api-key"))
-    now = time.monotonic()
-    if has_key and now < _unauthorized_until:
-        raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT)
+    api_key = headers.get("x-api-key") if headers else None
+    has_key = bool(api_key)
+    if has_key:
+        check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
 
     check_parked_url(API_URL)
     await rate_limiter.acquire(_HOST)
@@ -106,7 +105,7 @@ async def _fetch_best_match(
         # anonymous 401 would be a server-side anomaly, not something the
         # user can fix by updating settings.
         if has_key and resp.status in (401, 403):
-            _unauthorized_until = now + _UNAUTHORIZED_COOLDOWN_SEC
+            record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
             raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
