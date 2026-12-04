@@ -227,18 +227,17 @@ def _db_park_cleared(db_id: str) -> bool:
 
 
 def _db_pacing_fits_retry(db_id: str) -> bool:
-    """Return True if the DB's inter-request gap fits in the retry window.
+    """Return True if the DB's worst-case paced queue fits in the retry window.
 
-    A DB whose pacing is already wider than ``_RETRY_SEARCH_TIMEOUT_SECONDS``
-    (e.g. arXiv at 3 s pacing under a deep queue) will deterministically
-    time out again inside the 5 s retry budget — the rate-limiter alone
-    consumes the slot. Excluding such DBs keeps the retry log quiet and
-    avoids re-emitting the same misleading ``timeout`` dot.
+    A DB whose inter-request gap times active source concurrency already
+    exceeds ``_RETRY_SEARCH_TIMEOUT_SECONDS`` (e.g. arXiv at 3 s × 2+ sources)
+    will deterministically time out again inside the 5 s retry budget.
     """
     host = _DB_ID_TO_HOST.get(db_id)
     if host is None:
         return True
-    return rate_limiter.rate_for(host) < _RETRY_SEARCH_TIMEOUT_SECONDS
+    concurrency = max(1, get_max_concurrent_sources_per_pdf())
+    return rate_limiter.rate_for(host) * concurrency <= _RETRY_SEARCH_TIMEOUT_SECONDS
 
 
 def _is_strong_match(result: MatchResult | None) -> bool:
@@ -523,9 +522,7 @@ async def _verify_source(
         }
         retry_set = retriable_timeouts | retriable_rate_limited
 
-        if retry_set and not _is_strong_match(
-            max(all_matches, key=lambda m: m.score, default=None)
-        ):
+        if retry_set and not any(_is_strong_match(m) for m in all_matches):
             await manager.send_log(
                 "info",
                 (
@@ -573,55 +570,56 @@ async def _verify_source(
                               pdf_id=pdf_id, source_id=source_id)
     finally:
         # Cancel the fire-and-forget URL liveness check so it stops making
-        # HTTP requests as soon as the source-level task is cancelled. Without
-        # this, `check_urls` runs to its ~10s timeout in the background even
-        # after the user has clicked Stop.
-        if url_check_task is not None and not url_check_task.done():
-            url_check_task.cancel()
-            try:
-                await url_check_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001, S110
-                pass
-
-        # A replacement run may already own this source. Never let the older
-        # task overwrite its in-progress or settled result.
-        if source_key in _retired_sources:
-            # The source was deleted mid-run: leave no result behind.
-            _retired_sources.discard(source_key)
-            results_store.get(pdf_id, {}).pop(source_id, None)
-            if _active_source_jobs.get(source_key) == job_id:
-                _active_source_jobs.pop(source_key, None)
-        elif _active_source_jobs.get(source_key) == job_id:
-            if cancelled or failure is not None:
-                # Neither a cancellation nor an internal error is a
-                # bibliographic judgment. Restore the prior settled row, or
-                # remove a first-run placeholder, instead of finalizing
-                # partial work as Low/Fabricated and caching it.
-                restored = (
-                    previous_result
-                    if previous_result is not None and previous_result.status != "in_progress"
-                    else None
-                )
-                if restored is not None:
-                    results_store[pdf_id][source_id] = restored
-                else:
-                    results_store[pdf_id].pop(source_id, None)
-                _active_source_jobs.pop(source_key, None)
-                if failure is not None:
-                    await manager.broadcast("verify_source_failed", {
-                        "pdf_id": pdf_id,
-                        "source_id": source_id,
-                        "error": failure,
-                        "restored": restored.model_dump() if restored is not None else None,
-                        "job_id": job_id,
-                    })
-            else:
-                await _finalize_result(
-                    results_store, pdf_id, source_id, parsed, all_matches,
-                    databases_searched, url_liveness, job_id=job_id,
-                )
+        # HTTP requests as soon as the source-level task is cancelled. Run
+        # state cleanup inside an inner finally so even a second cancellation
+        # arriving during `await url_check_task` cannot strand `in_progress`.
+        try:
+            if url_check_task is not None and not url_check_task.done():
+                url_check_task.cancel()
+                try:
+                    await url_check_task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001, S110
+                    pass
+        finally:
+            # A replacement run may already own this source. Never let the older
+            # task overwrite its in-progress or settled result.
+            if source_key in _retired_sources:
+                # The source was deleted mid-run: leave no result behind.
+                _retired_sources.discard(source_key)
+                results_store.get(pdf_id, {}).pop(source_id, None)
                 if _active_source_jobs.get(source_key) == job_id:
                     _active_source_jobs.pop(source_key, None)
+            elif _active_source_jobs.get(source_key) == job_id:
+                if cancelled or failure is not None:
+                    # Neither a cancellation nor an internal error is a
+                    # bibliographic judgment. Restore the prior settled row, or
+                    # remove a first-run placeholder, instead of finalizing
+                    # partial work as Low/Fabricated and caching it.
+                    restored = (
+                        previous_result
+                        if previous_result is not None and previous_result.status != "in_progress"
+                        else None
+                    )
+                    if restored is not None:
+                        results_store[pdf_id][source_id] = restored
+                    else:
+                        results_store[pdf_id].pop(source_id, None)
+                    _active_source_jobs.pop(source_key, None)
+                    if failure is not None:
+                        await manager.broadcast("verify_source_failed", {
+                            "pdf_id": pdf_id,
+                            "source_id": source_id,
+                            "error": failure,
+                            "restored": restored.model_dump() if restored is not None else None,
+                            "job_id": job_id,
+                        })
+                else:
+                    await _finalize_result(
+                        results_store, pdf_id, source_id, parsed, all_matches,
+                        databases_searched, url_liveness, job_id=job_id,
+                    )
+                    if _active_source_jobs.get(source_key) == job_id:
+                        _active_source_jobs.pop(source_key, None)
 
 
 async def _run_tier1_apis(
@@ -794,14 +792,9 @@ async def _run_tier1_apis(
                         "job_id": job_id,
                     })
         except asyncio.CancelledError:
-            # Short-circuit cancel: a sibling verifier landed a strong
-            # DOI-exact match. Emit a "skipped" event so the UI gets a
-            # terminal dot for this db. Handled at the outer level so
-            # cancellations while queued on api_semaphore (before the
-            # body runs) are covered too — otherwise those tasks would
-            # leave empty dots. Shielded so the broadcast completes even
-            # as the task is torn down.
-            if name not in searched:
+            # Only emit a "skipped" dot when cancelled by a strong-match
+            # short-circuit, not when the user clicked Stop or deleted the source.
+            if short_circuited and name not in searched:
                 searched.append(name)
                 try:
                     await asyncio.shield(manager.broadcast("verify_db_checked", {
@@ -824,6 +817,7 @@ async def _run_tier1_apis(
     # the finally block gathers them so cleanup completes before we
     # return. On ambiguous sources no verifier crosses the threshold
     # and every task runs to normal completion, exactly like before.
+    short_circuited = False
     tasks = [
         asyncio.create_task(run_verifier(db_id, name, fn))
         for db_id, name, fn in verifiers
@@ -846,6 +840,7 @@ async def _run_tier1_apis(
                 pass
 
             if any(_is_strong_match(m) for m in matches):
+                short_circuited = True
                 for t in tasks:
                     if not t.done():
                         t.cancel()
