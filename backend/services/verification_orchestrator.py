@@ -365,8 +365,6 @@ async def verify_single_source(
 
     try:
         await _verify_source(pdf_id, temp_source, results_store, 0, job_id, text_is_clean=text_is_clean)
-    except asyncio.CancelledError:
-        pass
     finally:
         current_task = asyncio.current_task()
         if current_task is not None:
@@ -559,6 +557,7 @@ async def _verify_source(
         cancelled = True
         await manager.send_log("info", f"Source {source_id} verification cancelled",
                               pdf_id=pdf_id, source_id=source_id)
+        raise
     except Exception as e:  # noqa: BLE001
         failure = f"{type(e).__name__}: {e}"[:300]
         logger.exception("Source %s verification crashed", source_id)
@@ -821,15 +820,17 @@ async def _run_tier1_apis(
         asyncio.create_task(run_verifier(db_id, name, fn))
         for db_id, name, fn in verifiers
     ]
+    current = asyncio.current_task()
     try:
         for fut in asyncio.as_completed(tasks):
             try:
                 await fut
             except asyncio.CancelledError:
-                # Re-raised from run_verifier's cancel handler after it
-                # emitted the "skipped" event. Swallow here so the
-                # as_completed loop keeps progressing.
-                pass
+                # Propagate external cancellation of the outer source task
+                # immediately; only swallow CancelledError from a cancelled
+                # child task (short-circuit).
+                if current is not None and current.cancelling() > 0:
+                    raise
             except Exception:  # noqa: BLE001, S110
                 # Other exceptions are already handled inside run_verifier
                 # (they broadcast their own error/timeout/rate_limited
@@ -842,9 +843,11 @@ async def _run_tier1_apis(
                         t.cancel()
                 break
     finally:
-        # Wait for any still-running tasks (either cancelled short-circuit
-        # tasks finishing their cleanup, or the normal-path case where we
-        # broke out after the last task) to fully settle.
+        # Cancel any still-running verifier tasks (e.g. on outer cancellation)
+        # and wait for them to finish cleanup before returning.
+        for t in tasks:
+            if not t.done():
+                t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
     return {
