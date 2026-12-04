@@ -1049,7 +1049,7 @@ export async function generateVerificationReport(data: ReportData): Promise<Uint
         w.skip(4)
         for (const lines of card.extraLines) {
           for (const line of lines) {
-            w.text(line, ccx, TINY_SIZE, rf, COLOR_SOURCE)
+            w.text(line, ccx, TINY_SIZE, rf, COLOR_SOURCE, true)
           }
         }
       }
