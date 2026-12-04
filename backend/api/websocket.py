@@ -31,6 +31,9 @@ def redact_secrets(text: str) -> str:
     return _SECRET_QUERY_RE.sub(r"\1***", text)
 
 
+_SEND_TIMEOUT_SECONDS = 2.0
+
+
 class ConnectionManager:
     def __init__(self):
         self.connections: list[WebSocket] = []
@@ -52,7 +55,7 @@ class ConnectionManager:
             # we await a send, which made the loop skip a client.
             for ws in list(self.connections):
                 try:
-                    await ws.send_text(message)
+                    await asyncio.wait_for(ws.send_text(message), timeout=_SEND_TIMEOUT_SECONDS)
                 except Exception:  # noqa: BLE001
                     disconnected.append(ws)
         for ws in disconnected:

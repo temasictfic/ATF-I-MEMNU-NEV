@@ -14,7 +14,10 @@ from scrapers.rate_limiter import rate_limiter
 from utils.text_cleaning import strip_source_noise
 from verifiers._http import RateLimitedError, UnauthorizedError
 
-from services.cache_store import save_verify_cache_async
+from services.cache_store import (
+    merge_into_verify_cache,
+    snapshot_settled,
+)
 from services.match_scorer import (
     classify_decision,
     determine_verification_status,
@@ -334,9 +337,12 @@ async def verify_pdf_sources(
             "job_id": job_id,
         })
 
-        # Persist results to disk cache
+        # Persist settled results to disk cache without writing transient
+        # in_progress rows from concurrent runs.
         try:
-            await save_verify_cache_async(pdf_id, results)
+            settled = snapshot_settled(results)
+            if settled:
+                await merge_into_verify_cache(pdf_id, settled)
         except Exception:  # noqa: BLE001, S110
             pass
 
@@ -384,9 +390,11 @@ async def verify_single_source(
         "job_id": job_id,
     })
 
-    # Persist updated results to disk cache
+    # Persist updated settled results to disk cache
     try:
-        await save_verify_cache_async(pdf_id, results)
+        settled = snapshot_settled(results)
+        if settled:
+            await merge_into_verify_cache(pdf_id, settled)
     except Exception:  # noqa: BLE001, S110
         pass
 

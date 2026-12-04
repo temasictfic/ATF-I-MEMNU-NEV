@@ -45,7 +45,7 @@ def events(monkeypatch):
     async def no_save(*a, **k):
         pass
 
-    monkeypatch.setattr(orch, "save_verify_cache_async", no_save)
+    monkeypatch.setattr(orch, "merge_into_verify_cache", no_save)
     return sent
 
 

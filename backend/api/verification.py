@@ -312,8 +312,10 @@ async def override_status(pdf_id: str, source_id: str, request: OverrideRequest)
         source_id=source_id,
     )
 
-    # Persist updated results to disk cache
-    await save_verify_cache_async(pdf_id, verify_results[pdf_id])
+    # Persist updated settled results to disk cache
+    settled = snapshot_settled(verify_results[pdf_id])
+    if settled:
+        await merge_into_verify_cache(pdf_id, settled)
 
     return {"success": True}
 
@@ -341,7 +343,9 @@ async def set_tag_override(pdf_id: str, source_id: str, request: TagOverrideRequ
         existing.tag_overrides[request.tag] = request.state
     existing.decision_tag_override = None
 
-    await save_verify_cache_async(pdf_id, verify_results[pdf_id])
+    settled = snapshot_settled(verify_results[pdf_id])
+    if settled:
+        await merge_into_verify_cache(pdf_id, settled)
 
     await manager.broadcast("verify_source_done", {
         "pdf_id": pdf_id,
@@ -376,7 +380,9 @@ async def set_decision_override(pdf_id: str, source_id: str, request: DecisionOv
 
     existing = verify_results[pdf_id][source_id]
     existing.decision_tag_override = request.decision
-    await save_verify_cache_async(pdf_id, verify_results[pdf_id])
+    settled = snapshot_settled(verify_results[pdf_id])
+    if settled:
+        await merge_into_verify_cache(pdf_id, settled)
 
     await manager.broadcast("verify_source_done", {
         "pdf_id": pdf_id,
@@ -549,7 +555,9 @@ async def score_scholar(request: ScoreScholarRequest):
     existing.decision_tag = decision_tag
 
     # Persist and broadcast
-    await save_verify_cache_async(request.pdf_id, verify_results[request.pdf_id])
+    settled = snapshot_settled(verify_results[request.pdf_id])
+    if settled:
+        await merge_into_verify_cache(request.pdf_id, settled)
 
     await manager.broadcast("verify_source_done", {
         "pdf_id": request.pdf_id,
