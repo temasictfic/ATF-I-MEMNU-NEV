@@ -1,4 +1,4 @@
-import type { ExclusionEntry } from '../utils/exclusion-list'
+import { foldExclusionText, type ExclusionEntry } from '../utils/exclusion-list'
 
 export type ExclusionInfo =
   | { excluded: true; reason: string; kind: 'user' | 'word' | 'non-doi-url' | 'year-before' }
@@ -91,7 +91,7 @@ export function computeExclusion(
 ): ExclusionInfo {
   if (override === true) return { excluded: false }
 
-  const lower = sourceText.toLowerCase()
+  const lower = foldExclusionText(sourceText)
   let nonDoiUrlEntry: ExclusionEntry | null = null
   let yearBeforeEntry: ExclusionEntry | null = null
   const allowedDomains: string[] = []

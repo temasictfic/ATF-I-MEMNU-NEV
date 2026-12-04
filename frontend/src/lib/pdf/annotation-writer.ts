@@ -27,6 +27,7 @@
 
 import {
   PDFDocument,
+  PDFHexString,
   PDFName,
   degrees,
   rgb,
@@ -207,7 +208,7 @@ function buildHighlightAnnotation(
     QuadPoints: quadPoints,
     C: [color.red, color.green, color.blue],
     F: 4,
-    Contents: note.text || '',
+    Contents: PDFHexString.fromText(note.text || ''),
     CA: 0.4,
   })
   return context.register(dict)

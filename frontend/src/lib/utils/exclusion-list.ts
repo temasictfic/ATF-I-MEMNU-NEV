@@ -22,6 +22,13 @@ function bareDomain(value: string): string | null {
   return BARE_DOMAIN_RE.test(domain) ? domain : null
 }
 
+export function foldExclusionText(text: string): string {
+  // Fold Turkish dotted/dotless I variants ('İ' -> 'i\u0307', 'ı' -> 'i')
+  // alongside ASCII case-folding so both Turkish all-caps ('TÜİK',
+  // 'BAKANLIĞI') and English terms ('ISBN', 'International') match reliably.
+  return text.toLowerCase().replace(/\u0307/g, '').replace(/ı/g, 'i')
+}
+
 /**
  * Parse a Google-Sheets-published TSV into ExclusionEntry[]. 
  * 
@@ -63,7 +70,7 @@ export function parseExclusionList(tsv: string): ExclusionEntry[] {
       // A bare hostname is an allowlist entry, never a text exclusion.
       out.push({ word: domain!, reason: '', kind: 'non-doi-domain', domain: domain! })
     } else {
-      out.push({ word: word.toLowerCase(), reason })
+      out.push({ word: foldExclusionText(word), reason })
     }
   }
   return out
