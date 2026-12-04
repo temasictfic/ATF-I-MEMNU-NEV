@@ -289,13 +289,33 @@ def shutdown_inference_executor() -> None:
         _inference_executor = None
 
 
+async def _load_pipeline_locked() -> Any | None:
+    """Load the NER pipeline while ``_pipeline_lock`` is held."""
+    global _pipeline, _loading, _load_error
+    if _pipeline is not None:
+        return _pipeline
+    if _load_failed:
+        return None
+
+    _loading = True
+    _load_error = None
+    try:
+        loop = asyncio.get_running_loop()
+        _pipeline = await loop.run_in_executor(None, _load_pipeline_sync)
+        return _pipeline
+    except Exception as e:  # noqa: BLE001
+        _load_error = str(e)
+        logger.error("Failed to load NER pipeline: %s", e)
+        return None
+    finally:
+        _loading = False
+
+
 async def get_pipeline() -> Any | None:
     """Get the loaded NER pipeline, loading it on first call.
 
     Returns None if NER is disabled or the pipeline fails to load.
     """
-    global _pipeline, _loading, _load_error
-
     if not settings.ner_enabled:
         return None
 
@@ -306,21 +326,7 @@ async def get_pipeline() -> Any | None:
         return None
 
     async with _pipeline_lock:
-        if _pipeline is not None:
-            return _pipeline
-
-        _loading = True
-        _load_error = None
-        try:
-            loop = asyncio.get_running_loop()
-            _pipeline = await loop.run_in_executor(None, _load_pipeline_sync)
-            return _pipeline
-        except Exception as e:  # noqa: BLE001
-            _load_error = str(e)
-            logger.error("Failed to load NER pipeline: %s", e)
-            return None
-        finally:
-            _loading = False
+        return await _load_pipeline_locked()
 
 
 async def preload_pipeline() -> None:
@@ -382,13 +388,15 @@ async def reload_pipeline(model_path: str | None = None) -> bool:
     pipeline is loaded afterwards.
     """
     global _pipeline, _load_failed, _load_error
-    if model_path:
-        settings.ner_local_model_path = model_path
+    if not settings.ner_enabled:
+        return False
     async with _pipeline_lock:
+        if model_path:
+            settings.ner_local_model_path = model_path
         _pipeline = None
         _load_failed = False
         _load_error = None
-    result = await get_pipeline()
-    if result is None:
-        _mark_failed()
-    return result is not None
+        result = await _load_pipeline_locked()
+        if result is None:
+            _mark_failed()
+        return result is not None
