@@ -38,10 +38,16 @@ def _make_lifespan(on_loop_ready: LoopCallback | None):
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         from services.background_tasks import spawn
+        from services.daily_quota import daily_quota
         from services.ner_model_manager import preload_pipeline
+        from services.settings_store import get_current_settings
 
         logger.info("Atf-ı Memnu backend starting on port %s", settings.port)
         Path(settings.output_dir).mkdir(parents=True, exist_ok=True)
+        # Preload settings off the event loop so first-load disk I/O (and any
+        # schema migration fsync) never blocks async route handlers.
+        await asyncio.to_thread(get_current_settings)
+        daily_quota.start_background_flush()
         if on_loop_ready is not None:
             on_loop_ready(asyncio.get_running_loop())
 
@@ -55,7 +61,6 @@ def _make_lifespan(on_loop_ready: LoopCallback | None):
         # down, then close the session, the NER executor and the quota file.
         logger.info("Atf-ı Memnu backend shutting down")
         from services.background_tasks import cancel_all
-        from services.daily_quota import daily_quota
         from services.ner_model_manager import shutdown_inference_executor
         from services.verification_orchestrator import cancel_all_active
         from verifiers._http import close_session

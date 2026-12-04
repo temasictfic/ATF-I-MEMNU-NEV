@@ -15,12 +15,12 @@ collapsed into ~280 actual writes.
 """
 
 import json
-import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from config import settings as app_config
+from utils.atomic_io import atomic_write_text
 
 _STATE_FILENAME = "quota_state.json"
 _FLUSH_INTERVAL_SECONDS = 5.0
@@ -108,12 +108,9 @@ class DailyQuota:
             payload = {"date": self._date, "counters": dict(self._counters)}
             self._dirty = False
         try:
-            self._state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
-            tmp.write_text(
-                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            atomic_write_text(
+                self._state_path, json.dumps(payload, ensure_ascii=False)
             )
-            os.replace(tmp, self._state_path)
         except OSError:
             with self._lock:
                 self._dirty = True
@@ -149,4 +146,3 @@ def _state_path() -> Path:
 
 
 daily_quota = DailyQuota(_state_path())
-daily_quota.start_background_flush()
