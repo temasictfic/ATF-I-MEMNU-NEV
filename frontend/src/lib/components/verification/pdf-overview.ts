@@ -53,10 +53,27 @@ interface CacheEntry {
   verifyTexts: Record<string, string>
   enabledSources: Record<string, boolean>
   exclusionEntries: readonly ExclusionEntry[]
+  excludedIds: Set<string> | null
   overview: PdfOverview
 }
 
 const cache = new Map<string, CacheEntry>()
+
+function computeExcludedIds(
+  sources: readonly SourceLike[],
+  verifyTexts: Record<string, string>,
+  enabledSources: Record<string, boolean>,
+  exclusionEntries: ExclusionEntry[],
+): Set<string> {
+  const excluded = new Set<string>()
+  for (const source of sources) {
+    const text = verifyTexts[source.id] ?? source.text ?? ''
+    if (computeExclusion(text, enabledSources[source.id], exclusionEntries, EMPTY_REASONS).excluded) {
+      excluded.add(source.id)
+    }
+  }
+  return excluded
+}
 
 function computeOverview(
   pdfResults: ResultMap,
@@ -65,6 +82,7 @@ function computeOverview(
   verifyTexts: Record<string, string>,
   enabledSources: Record<string, boolean>,
   exclusionEntries: ExclusionEntry[],
+  excludedIds: Set<string> | null,
 ): PdfOverview {
   let high = 0, medium = 0, low = 0
   let valid = 0, citation = 0, fabricated = 0
@@ -108,10 +126,7 @@ function computeOverview(
     for (const source of sources) {
       const r = pdfResults[source.id]
       if (!r) continue
-      const text = verifyTexts[source.id] ?? source.text ?? ''
-      if (computeExclusion(text, enabledSources[source.id], exclusionEntries, EMPTY_REASONS).excluded) {
-        continue
-      }
+      if (excludedIds?.has(source.id)) continue
       tally(source.id, r)
     }
   } else {
@@ -173,6 +188,21 @@ export function selectPdfOverview(
       out[pdfId] = cached.overview
       continue
     }
+    // Reuse cached per-PDF exclusion set whenever only results/prior changed
+    // (e.g. on every verify_db_checked / verify_source_done tick).
+    const excludedIds = sources === undefined
+      ? null
+      : (
+          cached
+          && cached.excludedIds !== null
+          && cached.sources === sources
+          && cached.verifyTexts === verifyTexts
+          && cached.enabledSources === enabledSources
+          && cached.exclusionEntries === exclusionEntries
+        )
+          ? cached.excludedIds
+          : computeExcludedIds(sources, verifyTexts, enabledSources, exclusionEntries)
+
     const next = computeOverview(
       results ?? EMPTY,
       prior ?? EMPTY,
@@ -180,6 +210,7 @@ export function selectPdfOverview(
       verifyTexts,
       enabledSources,
       exclusionEntries,
+      excludedIds,
     )
     const overview = cached && sameOverview(cached.overview, next) ? cached.overview : next
     cache.set(pdfId, {
@@ -189,6 +220,7 @@ export function selectPdfOverview(
       verifyTexts,
       enabledSources,
       exclusionEntries,
+      excludedIds,
       overview,
     })
     out[pdfId] = overview

@@ -9,7 +9,7 @@ import { selectPdfOverview } from './pdf-overview'
 import { useSettingsStore } from '../../stores/settings-store'
 import { useScholarScanStore } from '../../stores/scholar-scan-store'
 import { scholarScanner, PROBE_PAGE_STATE_SCRIPT, buildSearchUrl } from '../../services/scholar-scanner'
-import type { VerificationResult, SourceVerifyProgress } from '../../api/types'
+import type { VerificationResult } from '../../api/types'
 import { api } from '../../api/rest-client'
 import { effectiveDecisionTag } from '../../verification/tagState'
 import { computeExclusion } from '../../verification/exclusion'
@@ -121,7 +121,19 @@ export default function VerificationPage() {
   const pdfOverview = useVerificationStore(
     useShallow(state => selectPdfOverview(state, sourcesByPdf, exclusionEntries)),
   )
-  const summaries = useVerificationStore(s => s.summaries)
+  // Coarse per-PDF summary state (only changes on start/finish, not per-source count ticks).
+  const summaryStateByPdf = useVerificationStore(
+    useShallow(s => {
+      const out: Record<string, 'running' | 'partial' | 'completed'> = {}
+      for (const [id, sum] of Object.entries(s.summaries)) {
+        if (!sum) continue
+        if (sum.in_progress > 0) out[id] = 'running'
+        else if (sum.completed) out[id] = 'completed'
+        else out[id] = 'partial'
+      }
+      return out
+    }),
+  )
   const selectedSourceId = useVerificationStore(s => s.selectedSourceId)
   const verifyTexts = useVerificationStore(s => s.verifyTexts)
   const sourceOriginalTexts = useVerificationStore(s => s.sourceOriginalTexts)
@@ -152,12 +164,6 @@ export default function VerificationPage() {
   const pdfResults = useVerificationStore(s => (effectivePdfId ? s.resultsByPdf[effectivePdfId] : undefined))
   const results = pdfResults ?? EMPTY_RESULTS
   const sources = useMemo(() => (effectivePdfId ? (sourcesByPdf[effectivePdfId] ?? []) : []), [sourcesByPdf, effectivePdfId])
-  // Progress of this PDF's sources only (stable while other PDFs run).
-  const sourceProgress = useVerificationStore(useShallow(s => {
-    const out: Record<string, SourceVerifyProgress | undefined> = {}
-    for (const src of sources) out[src.id] = s.sourceProgress[src.id]
-    return out
-  }))
   const currentResult = useMemo(() => (selectedSourceId ? results[selectedSourceId] : undefined), [results, selectedSourceId])
   const currentSource = useMemo(() => (selectedSourceId ? sources.find(s => s.id === selectedSourceId) : undefined), [sources, selectedSourceId])
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({})
@@ -167,7 +173,7 @@ export default function VerificationPage() {
   // Cross-PDF right-click jump: remembers the target source to select+scroll
   // after selectPdf swaps the card list.
   const pendingJumpRef = useRef<{ pdfId: string; sourceId: string } | null>(null)
-  const currentSummary = useMemo(() => (effectivePdfId ? summaries[effectivePdfId] : undefined), [summaries, effectivePdfId])
+  const currentSummary = useVerificationStore(s => (effectivePdfId ? s.summaries[effectivePdfId] : undefined))
   // Selected-PDF running state for the top export button. Summary completion
   // flips immediately on start, and the live results scan catches any PDF that
   // is already showing in_progress rows.
@@ -268,8 +274,7 @@ export default function VerificationPage() {
   // and the edge is not observable in a single summaries snapshot.
   useEffect(() => {
     for (const pdfId of Array.from(pendingVerifyPdfIdsRef.current)) {
-      const summary = summaries[pdfId]
-      if (!summary || !summary.completed || summary.in_progress > 0) continue
+      if (summaryStateByPdf[pdfId] !== 'completed') continue
       pendingVerifyPdfIdsRef.current.delete(pdfId)
 
       const pdf = allPdfs.find(p => p.id === pdfId)
@@ -304,7 +309,7 @@ export default function VerificationPage() {
         void processNextInQueueRef.current?.()
       }
     }
-  }, [summaries, allPdfs])
+  }, [summaryStateByPdf, allPdfs])
 
   // Sequential queue runner. Stored in a ref so the completion useEffect can
   // call it without becoming a dependency cycle.
@@ -421,7 +426,6 @@ export default function VerificationPage() {
       return {
         source,
         result: results[source.id] as VerificationResult | undefined,
-        progress: sourceProgress[source.id],
         // `enabled` here means "effectively enabled" — false for any Muaf
         // card, regardless of whether the cause is auto (word/URL) or a
         // user disable. The X/Y count and the sort-by-enabled key both
@@ -430,7 +434,7 @@ export default function VerificationPage() {
         exclusion,
       }
     }),
-    [orderedSources, results, sourceProgress, enabledSources, verifyTexts, exclusionEntries, muafReasons],
+    [orderedSources, results, enabledSources, verifyTexts, exclusionEntries, muafReasons],
   )
 
   const enabledCount = useMemo(
@@ -478,8 +482,8 @@ export default function VerificationPage() {
       return displayCountsByPdf[pdfId] ?? { high: 0, medium: 0, low: 0, valid: 0, citation: 0, fabricated: 0 }
     }
     list.sort((a, b) => {
-      const sa = summaries[a.id]
-      const sb = summaries[b.id]
+      const sa = summaryStateByPdf[a.id]
+      const sb = summaryStateByPdf[b.id]
       if (pdfSortKey === 'name') return dir * a.name.localeCompare(b.name)
       if (pdfSortKey === 'status') {
         // Tiers ordered so the default first-click direction (desc) puts
@@ -490,10 +494,10 @@ export default function VerificationPage() {
           const overview = pdfOverview[pdfId]
           const running = overview
             ? overview.running
-            : (s?.in_progress ?? 0) > 0
+            : s === 'running'
           if (running) return 3
           if (!s) return 2
-          if (!s.completed) return 1
+          if (s !== 'completed') return 1
           return 0
         }
         return dir * (tier(a.id, sa) - tier(b.id, sb))
@@ -509,7 +513,7 @@ export default function VerificationPage() {
       return 0
     })
     return list
-  }, [pdfs, pdfSortKey, pdfSortAsc, pdfOrder, summaries, displayCountsByPdf, pdfOverview])
+  }, [pdfs, pdfSortKey, pdfSortAsc, pdfOrder, summaryStateByPdf, displayCountsByPdf, pdfOverview])
 
   // --- Center panel sorting (persisted in store) ---
   const { toggleCardSort } = useVerificationStore.getState()
@@ -1242,7 +1246,7 @@ export default function VerificationPage() {
   const { selectSource, setVerifyText, resetVerifyText, toggleSourceEnabled, setAllEnabled, clearEnabledOverrides } = useVerificationStore.getState()
 
   // Get progress for selected source (used in right panel for DB links)
-  const selectedProgress = selectedSourceId ? sourceProgress[selectedSourceId] : undefined
+  const selectedProgress = useVerificationStore(s => (selectedSourceId ? s.sourceProgress[selectedSourceId] : undefined))
 
   const [browserOverlayOpen, setBrowserOverlayOpen] = useState(false)
   const [browserOverlayUrl, setBrowserOverlayUrl] = useState('https://www.google.com/')
@@ -2387,7 +2391,7 @@ export default function VerificationPage() {
             const nodes: React.ReactNode[] = []
             sortedPdfs.forEach((pdf, i) => {
               if (i === effectiveCutoff) nodes.push(renderDivider())
-              const summary = summaries[pdf.id]
+              const summaryState = summaryStateByPdf[pdf.id]
               const pdfVerifying = isPdfVerifying(pdf.id)
               const hasPdfResults = pdfOverview[pdf.id]?.hasResults ?? false
               // displayCountsByPdf folds in priorResultsByPdf snapshots so
@@ -2452,7 +2456,7 @@ export default function VerificationPage() {
                       title={isPdfVerifying(pdf.id) ? t('verification.stopVerification') : t('verification.verifyThisPdf')}
                     >{isPdfVerifying(pdf.id) ? '\u25A0' : '\u25B6'}</button>
                   </div>
-                  {(summary || hasPdfResults) && (
+                  {(summaryState !== undefined || hasPdfResults) && (
                     <div className={styles['verify-counts']}>
                       <span className={`${styles['vc']} ${styles['vc-high']}`}>{dispHigh}</span>
                       <span className={`${styles['vc']} ${styles['vc-medium']}`}>{dispMedium}</span>

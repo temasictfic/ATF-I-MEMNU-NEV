@@ -9,7 +9,8 @@ import { memo } from 'react'
 import type React from 'react'
 import { useTranslation } from 'react-i18next'
 import i18n from '../../i18n'
-import type { DbCheckEntry, SourceRectangle, SourceVerifyProgress, TagKey, VerificationResult } from '../../api/types'
+import type { DbCheckEntry, SourceRectangle, TagKey, VerificationResult } from '../../api/types'
+import { useVerificationStore } from '../../stores/verification-store'
 import { TAG_ORDER, effectiveTagOn, effectiveDecisionTag } from '../../verification/tagState'
 import { verifyStatusColor as statusColor } from '../../utils/status-helpers'
 import { STATUS_HEX, DECISION_HEX } from '../../constants/colors'
@@ -34,7 +35,6 @@ export interface SourceCardActions {
 export interface SourceCardProps {
   source: SourceRectangle
   result: VerificationResult | undefined
-  progress: SourceVerifyProgress | undefined
   idx: number
   isSelected: boolean
   isMuaf: boolean
@@ -52,7 +52,6 @@ export interface SourceCardProps {
 export const SourceCard = memo(function SourceCard({
   source,
   result,
-  progress,
   idx,
   isSelected,
   isMuaf,
@@ -66,6 +65,7 @@ export const SourceCard = memo(function SourceCard({
   actions,
 }: SourceCardProps) {
   const { t } = useTranslation()
+  const progress = useVerificationStore(s => s.sourceProgress[source.id])
   const cardClass = [
     styles['source-card'],
     isSelected ? styles['card-selected'] : '',

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type React from 'react'
-import type { DbCheckEntry, SourceRectangle, VerificationResult } from '../../api/types'
+import type { SourceRectangle, VerificationResult } from '../../api/types'
 import type { ExclusionInfo } from '../../verification/exclusion'
 import { sanitizeSourceText } from '../../utils/source-text'
 import { SourceCard, type SourceCardActions } from './SourceCard'
@@ -9,7 +9,6 @@ import styles from './VerificationPage.module.css'
 export interface DisplayedSourceCardItem {
   source: SourceRectangle
   result: VerificationResult | undefined
-  progress: { currentDb: string | null; checkedDbs: DbCheckEntry[] } | undefined
   enabled: boolean
   exclusion: ExclusionInfo
 }
@@ -179,7 +178,6 @@ export function VirtualizedSourceList({
             key={id}
             source={card.source}
             result={card.result}
-            progress={card.progress}
             idx={idx}
             isSelected={selectedSourceId === id}
             isMuaf={card.exclusion.excluded}
