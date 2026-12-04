@@ -11,7 +11,11 @@ from utils.url_cleaner import clean_extracted_url, find_best_url
 
 logger = logging.getLogger(__name__)
 
-YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+YEAR_RE = re.compile(r"\b((?:19|20)\d{2})(?=[a-z]?\b)", re.IGNORECASE)
+_AUTHOR_GAP_RE = re.compile(
+    r"^[\s,;&.·•\-]*(?:(?:and|ve)\b[\s,;&.·•\-]*)?$",
+    re.IGNORECASE,
+)
 
 
 async def extract_fields_ner(raw_text: str) -> ParsedSource | None:
@@ -172,11 +176,23 @@ def _parse_authors_from_raw(raw_text: str, entities: list[dict]) -> list[str]:
     if not valid:
         return []
 
-    # Reconstruct full author text from the raw_text using the span
-    # from the first entity's start to the last entity's end
+    # Reconstruct the primary author block from raw_text, bridging consecutive
+    # AUTHORS spans only across pure author separators (',', ';', '&', 'and',
+    # 've', whitespace). Stopping at the first non-separator gap prevents a
+    # later AUTHORS entity (e.g. book editors) from pulling the year and title
+    # into the author list.
     valid.sort(key=lambda e: e["start"])
     span_start = valid[0]["start"]
-    span_end = valid[-1]["end"]
+    span_end = valid[0]["end"]
+    for ent in valid[1:]:
+        if ent["start"] <= span_end:
+            span_end = max(span_end, ent["end"])
+            continue
+        gap = raw_text[span_end:ent["start"]]
+        if _AUTHOR_GAP_RE.match(gap):
+            span_end = max(span_end, ent["end"])
+        else:
+            break
     full_text = raw_text[span_start:span_end].strip().rstrip(".(")
 
     if not full_text:
@@ -187,8 +203,13 @@ def _parse_authors_from_raw(raw_text: str, entities: list[dict]) -> list[str]:
     full_text = re.sub(r"\s+and\s+", ", ", full_text, flags=re.IGNORECASE)
     full_text = re.sub(r"\s+ve\s+", ", ", full_text)  # Turkish "and"
 
-    # Remove "et al."
-    full_text = re.sub(r",?\s*et\s+al\.?\s*$", "", full_text, flags=re.IGNORECASE).strip()
+    # Remove "et al." and Turkish equivalents ("vd.", "diğerleri")
+    full_text = re.sub(
+        r",?\s*(?:et\s+al|vd|diğerleri)\.?\s*$",
+        "",
+        full_text,
+        flags=re.IGNORECASE,
+    ).strip()
 
     # Try splitting by semicolons first (some formats)
     if ";" in full_text:
