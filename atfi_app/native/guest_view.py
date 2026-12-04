@@ -371,6 +371,7 @@ class GuestView:
             self.ctrl.Bounds = Rectangle(x, y, w, h)
             self._last_bounds = (x, y, w, h)
         holes = bounds.get("holes") or []
+        old_region = self.ctrl.Region
         if holes:
             region = Region(Rectangle(0, 0, w, h))
             for hole in holes:
@@ -381,8 +382,11 @@ class GuestView:
                     )
                 )
             self.ctrl.Region = region
-        elif self.ctrl.Region is not None:
+            if old_region is not None:
+                old_region.Dispose()
+        elif old_region is not None:
             self.ctrl.Region = None
+            old_region.Dispose()
         if not self.ctrl.Visible:
             self.ctrl.Visible = True
             self.ctrl.BringToFront()
@@ -490,6 +494,7 @@ class GuestViewManager:
         self.events = events
         self.ui = ui
         self.views: dict[str, GuestView] = {}
+        self._views_lock = threading.Lock()
         self.closing: set[GuestView] = set()  # hidden, waiting to be disposed
 
     @property
@@ -525,17 +530,21 @@ class GuestViewManager:
 
     def create(self, view_id: str, options: dict[str, Any]) -> None:
         def make() -> None:
-            old = self.views.pop(view_id, None)
+            with self._views_lock:
+                old = self.views.pop(view_id, None)
             if old is not None:
                 self.closing.add(old)
                 old.destroy()
-            self.views[view_id] = GuestView(self, view_id, options or {})
+            view = GuestView(self, view_id, options or {})
+            with self._views_lock:
+                self.views[view_id] = view
 
         self.ui.invoke(make)
 
     def destroy(self, view_id: str) -> None:
         def drop() -> None:
-            view = self.views.pop(view_id, None)
+            with self._views_lock:
+                view = self.views.pop(view_id, None)
             if view is not None:
                 self.closing.add(view)
                 view.destroy()
@@ -544,14 +553,16 @@ class GuestViewManager:
 
     def set_bounds(self, view_id: str, bounds: dict[str, Any]) -> None:
         def apply() -> None:
-            view = self.views.get(view_id)
+            with self._views_lock:
+                view = self.views.get(view_id)
             if view is not None:
                 view.set_bounds(bounds or {})
 
         self.ui.post(apply)
 
     def call(self, view_id: str, method: str, args: list[Any]) -> Any:
-        view = self.views.get(view_id)
+        with self._views_lock:
+            view = self.views.get(view_id)
         if view is None:
             raise KeyError(f"unknown webview {view_id}")
         if not view.ready.wait(30):
@@ -569,7 +580,13 @@ class GuestViewManager:
                 "userGesture": True,
             }
         )
-        task = self.ui.invoke(lambda: view.core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", params))
+
+        def start_eval() -> Any:
+            if view.closed or view.core is None:
+                raise RuntimeError(view.failed or "webview is not ready")
+            return view.core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", params)
+
+        task = self.ui.invoke(start_eval)
         reply = json.loads(str(wait_task(task, timeout)))
         if reply.get("exceptionDetails"):
             details = reply["exceptionDetails"]
@@ -578,8 +595,16 @@ class GuestViewManager:
         return (reply.get("result") or {}).get("value")
 
     def clear_scholar_session(self) -> None:
-        view = next((v for v in self.views.values() if v.profile == SCHOLAR_PROFILE and v.core), None)
+        with self._views_lock:
+            views = list(self.views.values())
+        view = next((v for v in views if v.profile == SCHOLAR_PROFILE and v.core and not v.closed), None)
         if view is None:
             raise RuntimeError("Scholar browser profile is not loaded yet")
-        task = self.ui.invoke(lambda: view.core.Profile.ClearBrowsingDataAsync())
+
+        def start_clear() -> Any:
+            if view.closed or view.core is None:
+                raise RuntimeError("Scholar browser profile is not loaded yet")
+            return view.core.Profile.ClearBrowsingDataAsync()
+
+        task = self.ui.invoke(start_clear)
         wait_task(task, 60)

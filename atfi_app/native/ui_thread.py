@@ -24,6 +24,8 @@ class UiThread:
         self._control = control  # any WinForms control owned by the UI thread
 
     def invoke(self, fn: Callable[[], T]) -> T:
+        if self._control.IsDisposed or not self._control.IsHandleCreated:
+            raise RuntimeError("UI is shutting down")
         if not self._control.InvokeRequired:
             return fn()
         box: dict[str, Any] = {}
@@ -34,7 +36,12 @@ class UiThread:
             except BaseException as exc:  # noqa: BLE001
                 box["error"] = exc
 
-        self._control.Invoke(Action(run))
+        try:
+            self._control.Invoke(Action(run))
+        except Exception as exc:  # noqa: BLE001
+            if self._control.IsDisposed or not self._control.IsHandleCreated:
+                raise RuntimeError("UI is shutting down") from exc
+            raise
         if "error" in box:
             raise box["error"]
         return box.get("result")  # type: ignore[return-value]
@@ -46,9 +53,12 @@ class UiThread:
             except Exception:  # noqa: BLE001
                 logger.exception("UI task failed")
 
-        if self._control.IsDisposed:
+        if self._control.IsDisposed or not self._control.IsHandleCreated:
             return
-        self._control.BeginInvoke(Action(run))
+        try:
+            self._control.BeginInvoke(Action(run))
+        except Exception:  # noqa: BLE001
+            logger.debug("UI post dropped during shutdown", exc_info=True)
 
 
 def wait_task(task: Any, timeout: float) -> Any:
