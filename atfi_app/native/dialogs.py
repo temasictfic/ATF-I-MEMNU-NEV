@@ -32,32 +32,38 @@ def select_directory(owner: Any, default_path: str | None, title: str) -> str | 
 
 def select_pdfs(owner: Any, title: str) -> list[str]:
     dialog = WinForms.OpenFileDialog()
-    dialog.Title = title
-    dialog.Filter = "PDF Files (*.pdf)|*.pdf"
-    dialog.Multiselect = True
-    dialog.RestoreDirectory = True
-    if dialog.ShowDialog(owner) == WinForms.DialogResult.OK:
-        return list(dialog.FileNames)
-    return []
+    try:
+        dialog.Title = title
+        dialog.Filter = "PDF Files (*.pdf)|*.pdf"
+        dialog.Multiselect = True
+        dialog.RestoreDirectory = True
+        if dialog.ShowDialog(owner) == WinForms.DialogResult.OK:
+            return list(dialog.FileNames)
+        return []
+    finally:
+        dialog.Dispose()
 
 
 def save_as(owner: Any, title: str, default_path: str | None, filters: list[dict[str, Any]]) -> str | None:
     # Electron's `buttonLabel` has no WinForms equivalent; the dialog keeps
     # its standard "Save" button (see PORTING_REPORT.md).
     dialog = WinForms.SaveFileDialog()
-    dialog.Title = title
-    dialog.Filter = _filter_string(filters)
-    dialog.OverwritePrompt = True
-    dialog.AddExtension = True
-    exts = (filters[0].get("extensions") if filters else None) or []
-    if exts:
-        dialog.DefaultExt = str(exts[0]).lstrip(".")
-    if default_path:
-        directory, name = os.path.split(default_path)
-        dialog.FileName = name
-        if directory and os.path.isdir(directory):
-            dialog.InitialDirectory = directory
-    dialog.RestoreDirectory = True
-    if dialog.ShowDialog(owner) == WinForms.DialogResult.OK:
-        return str(dialog.FileName)
-    return None
+    try:
+        dialog.Title = title
+        dialog.Filter = _filter_string(filters)
+        dialog.OverwritePrompt = True
+        dialog.AddExtension = True
+        exts = (filters[0].get("extensions") if filters else None) or []
+        if exts:
+            dialog.DefaultExt = str(exts[0]).lstrip(".")
+        if default_path:
+            directory, name = os.path.split(default_path)
+            dialog.FileName = name
+            if directory and os.path.isdir(directory):
+                dialog.InitialDirectory = directory
+        dialog.RestoreDirectory = True
+        if dialog.ShowDialog(owner) == WinForms.DialogResult.OK:
+            return str(dialog.FileName)
+        return None
+    finally:
+        dialog.Dispose()
