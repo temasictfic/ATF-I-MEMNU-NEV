@@ -1,0 +1,319 @@
+import type React from 'react'
+import { useTranslation } from 'react-i18next'
+import type { DbCheckEntry, DecisionTag, MatchResult, SourceRectangle, VerificationResult } from '../../api/types'
+import { STATUS_HEX } from '../../constants/colors'
+import { dbScoreColor, dbScoreIcon } from '../../utils/status-helpers'
+import { effectiveDecisionTag } from '../../verification/tagState'
+import styles from './VerificationPage.module.css'
+
+interface VerificationDetailPanelProps {
+  effectivePdfId: string | null
+  selectedSourceId: string | null
+  currentSource: SourceRectangle | undefined
+  currentResult: VerificationResult | undefined
+  selectedProgress: { currentDb: string | null; checkedDbs: DbCheckEntry[] } | undefined
+  selectedTitleOrText: string
+  selectedParsedTitle: string | undefined
+  verifyTextForSelected: string | undefined
+  enabledDatabases: string[]
+  selectedMatchDb: string | null
+  matchExpanded: boolean
+  browserOverlayOpen: boolean
+  buildDbSearchUrl: (db: string, query: string) => string
+  onCloseOverlay: () => void
+  onScrollToSelectedCard: () => void
+  onReverifyOrCancelSource: () => void
+  onOverrideStatus: (next: 'high' | 'medium' | 'low') => void
+  onSetDecisionTag: (decision: DecisionTag) => void
+  onOpenScholarOverlay: () => void
+  onOpenGoogleOverlay: () => void
+  onSelectMatchDb: (db: string) => void
+  onToggleMatchExpanded: () => void
+  onOpenOverlayWithUrl: (url: string) => void
+}
+
+export function VerificationDetailPanel({
+  selectedSourceId,
+  currentSource,
+  currentResult,
+  selectedProgress,
+  selectedTitleOrText,
+  selectedParsedTitle,
+  verifyTextForSelected,
+  enabledDatabases,
+  selectedMatchDb,
+  matchExpanded,
+  browserOverlayOpen,
+  buildDbSearchUrl,
+  onCloseOverlay,
+  onScrollToSelectedCard,
+  onReverifyOrCancelSource,
+  onOverrideStatus,
+  onSetDecisionTag,
+  onOpenScholarOverlay,
+  onOpenGoogleOverlay,
+  onSelectMatchDb,
+  onToggleMatchExpanded,
+  onOpenOverlayWithUrl,
+}: VerificationDetailPanelProps) {
+  const { t } = useTranslation()
+
+  return (
+    <aside className={styles['verify-right']} onMouseDownCapture={() => browserOverlayOpen && onCloseOverlay()}>
+      {selectedSourceId && (
+        <div className={styles['detail-top-row']}>
+          <button
+            className={styles['detail-ref-badge']}
+            onClick={onScrollToSelectedCard}
+            title={t('verification.scrollToCard')}
+          >[{currentSource?.ref_number ?? '?'}]</button>
+          <div className={styles['detail-top-center']}>
+            <button
+              className={`${styles['action-btn']} ${styles['action-btn-accent']}`}
+              onClick={onReverifyOrCancelSource}
+              title={currentResult?.status === 'in_progress' ? t('verification.stopVerification') : t('verification.verifyThisSource')}
+            >
+              {currentResult?.status === 'in_progress'
+                ? <><span>&#x25A0;</span> {t('verification.stop')}</>
+                : <><span>&#x21BB;</span> {t('verification.verify')}</>}
+            </button>
+          </div>
+          <div className={styles['detail-top-match']}>
+            {(() => {
+              const status = currentResult?.status
+              const isMarked = status === 'high' || status === 'medium' || status === 'low'
+              const shown = isMarked ? status : 'high'
+              const next: 'high' | 'medium' | 'low' = status === 'high' ? 'medium' : status === 'medium' ? 'low' : 'high'
+              const symbol = shown === 'high' ? '✓' : shown === 'medium' ? '~' : 'X'
+              const nextTitle = next === 'high'
+                ? t('verification.markAsHigh')
+                : next === 'medium'
+                  ? t('verification.markAsMedium')
+                  : t('verification.markAsLow')
+              return (
+                <button
+                  className={`${styles['override-btn']} ${styles[`override-${shown}`]} ${isMarked ? styles[`override-${shown}-active`] : ''}`}
+                  disabled={!currentResult || status === 'in_progress'}
+                  onClick={() => onOverrideStatus(next)}
+                  title={nextTitle}
+                  aria-label={nextTitle}
+                >{symbol}</button>
+              )
+            })()}
+          </div>
+        </div>
+      )}
+      <div className={styles['detail-body']}>
+        {selectedSourceId ? (() => {
+          const r = currentResult
+          const hasCompletedResult = Boolean(r && r.status !== 'in_progress')
+          return (
+            <>
+              <div className={styles['detail-action-row']}>
+                {currentResult && (() => {
+                  const decision = effectiveDecisionTag(currentResult)
+                  const DECISIONS = [
+                    { key: 'valid', cls: styles['valid-tag'], label: t('verification.validTag'), tip: t('verification.validTagTooltip') },
+                    { key: 'citation', cls: styles['citation-tag'], label: t('verification.citationTag'), tip: t('verification.citationTagTooltip') },
+                    { key: 'fabricated', cls: styles['fabricated-tag'], label: t('verification.fabricatedTag'), tip: t('verification.fabricatedTagTooltip') },
+                  ] as const
+                  return DECISIONS.map(d => (
+                    <button
+                      key={d.key}
+                      type="button"
+                      className={`${d.cls} ${styles['detail-decision-pill']} ${decision !== d.key ? styles['detail-decision-inactive'] : ''}`}
+                      title={d.tip}
+                      aria-pressed={decision === d.key}
+                      onClick={() => {
+                        if (decision !== d.key) onSetDecisionTag(d.key)
+                      }}
+                    >{d.label}</button>
+                  ))
+                })()}
+              </div>
+
+              <div className={styles['detail-search-actions']}>
+                <button
+                  className={`${styles['action-btn']} ${styles['detail-search-btn']}`}
+                  onClick={onOpenScholarOverlay}
+                  disabled={!selectedTitleOrText}
+                  title={t('verification.openGoogleScholar')}
+                >{t('verification.googleScholar')}</button>
+                <button
+                  className={`${styles['action-btn']} ${styles['detail-search-btn']}`}
+                  onClick={onOpenGoogleOverlay}
+                  disabled={!selectedTitleOrText}
+                  title={t('verification.openGoogleSearch')}
+                >{t('verification.googleSearch')}</button>
+              </div>
+              <div className={styles['section-title']}>{t('verification.databaseResults')}</div>
+
+              {hasCompletedResult && r && (
+                <>
+                  {r.all_results.length > 0 ? (
+                    (() => {
+                      const bestDb = r.all_results[0].database
+                      const activeDb = selectedMatchDb ?? bestDb
+                      const bm = r.all_results.find(m => m.database === activeDb) ?? r.all_results[0]
+                      const isBestVisible = bm.database === bestDb
+                      const extras: { key: string; label: string; value: string }[] = []
+                      if (bm.volume) extras.push({ key: 'volume', label: t('verification.volume'), value: bm.volume })
+                      if (bm.issue) extras.push({ key: 'issue', label: t('verification.issue'), value: bm.issue })
+                      if (bm.pages) extras.push({ key: 'pages', label: t('verification.pages'), value: bm.pages })
+                      if (bm.publisher) extras.push({ key: 'publisher', label: t('verification.publisher'), value: bm.publisher })
+                      if (bm.editor && bm.editor.length > 0) extras.push({ key: 'editor', label: t('verification.editor'), value: bm.editor.join(', ') })
+                      if (bm.document_type) extras.push({ key: 'documentType', label: t('verification.documentType'), value: bm.document_type })
+                      if (bm.language) extras.push({ key: 'language', label: t('verification.language'), value: bm.language })
+                      if (bm.issn && bm.issn.length > 0) extras.push({ key: 'issn', label: t('verification.issn'), value: bm.issn.join(', ') })
+                      if (bm.isbn && bm.isbn.length > 0) extras.push({ key: 'isbn', label: t('verification.isbn'), value: bm.isbn.join(', ') })
+                      const hasExtras = extras.length > 0
+                      return (
+                        <div className={styles['match-card-carousel']}>
+                          {r.all_results.length > 1 && (
+                            <div className={styles['match-card-dots']} role="tablist">
+                              {r.all_results.map(m => {
+                                const isActive = m.database === bm.database
+                                const isBest = m.database === bestDb
+                                const dotStyle = { '--dot-color': dbScoreColor(m.score) } as React.CSSProperties
+                                return (
+                                  <button
+                                    key={m.database}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={isActive}
+                                    title={t('verification.selectDbResult', { db: m.database })}
+                                    className={`${styles['match-card-dot']} ${isActive ? styles['match-card-dot-active'] : ''} ${isBest ? styles['match-card-dot-best'] : ''}`}
+                                    style={dotStyle}
+                                    onClick={() => onSelectMatchDb(m.database)}
+                                  />
+                                )
+                              })}
+                            </div>
+                          )}
+                          <div className={`${styles['match-card']} ${isBestVisible ? styles['match-card-with-ribbon'] : ''}`}>
+                            {isBestVisible && (
+                              <span className={styles['match-card-ribbon']} aria-label={t('verification.bestRibbon')}>
+                                {t('verification.bestRibbon')}
+                              </span>
+                            )}
+                            <div className={styles['match-title']}>{bm.title}</div>
+                            {bm.authors.length > 0 && (
+                              <div className={styles['match-meta']}>{bm.authors.join(', ')}</div>
+                            )}
+                            {bm.journal && (
+                              <div className={styles['match-source']}>{bm.journal}</div>
+                            )}
+                            <div className={styles['match-meta-row']}>
+                              {bm.year && <span>{bm.year}</span>}
+                              {bm.doi && <span className={styles['match-doi']}>DOI: {bm.doi}</span>}
+                            </div>
+                            <div className={`${styles['match-meta-row']} ${styles['match-meta-row-actions']}`}>
+                              {bm.url ? (
+                                <button
+                                  type="button"
+                                  className={styles['match-pill']}
+                                  onClick={() => onOpenOverlayWithUrl(bm.url)}
+                                  title={bm.url}
+                                >
+                                  <span className={styles['match-db']}>{bm.database}</span>
+                                  <span className={styles['match-score']} style={{ color: dbScoreColor(bm.score) }}>
+                                    {Math.round(bm.score * 100)}%
+                                  </span>
+                                  <span className={styles['match-pill-arrow']}>&#x2197;</span>
+                                </button>
+                              ) : (
+                                <>
+                                  <span className={styles['match-db']}>{bm.database}</span>
+                                  <span className={styles['match-score']} style={{ color: dbScoreColor(bm.score) }}>
+                                    {Math.round(bm.score * 100)}%
+                                  </span>
+                                </>
+                              )}
+                              {hasExtras && (
+                                <button
+                                  type="button"
+                                  className={styles['match-toggle']}
+                                  onClick={onToggleMatchExpanded}
+                                  aria-expanded={matchExpanded}
+                                >
+                                  {matchExpanded ? `${t('verification.lessDetails')} ▾` : `${t('verification.moreDetails')} ◂`}
+                                </button>
+                              )}
+                            </div>
+                            {hasExtras && matchExpanded && (
+                              <div className={styles['match-extras']}>
+                                {extras.map(ex => (
+                                  <div key={ex.key} className={styles['match-extra-row']}>
+                                    <span className={styles['match-extra-label']}>{ex.label}:</span>
+                                    <span className={styles['match-extra-value']}>{ex.value}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })()
+                  ) : (
+                    <div className={styles['match-empty']}>{t('verification.noMatchFound')}</div>
+                  )}
+
+                  <div className={styles['detail-db-list']}>
+                    {[...enabledDatabases, ...(r.databases_searched.includes('Google Scholar') ? ['Google Scholar'] : [])].map(db => {
+                      const match = r.all_results.find((m: MatchResult) => m.database === db)
+                      const searched = r.databases_searched.includes(db)
+                      const dbCheck = selectedProgress?.checkedDbs.find(d => d.name === db)
+                      const searchText = selectedParsedTitle || verifyTextForSelected || currentSource?.text || ''
+                      const linkUrl = match?.search_url || dbCheck?.searchUrl || buildDbSearchUrl(db, searchText)
+                      return (
+                        <div key={db} className={styles['db-row']}>
+                          <span className={`${styles['db-icon']} ${match && dbScoreIcon(match.score) === '~' ? styles['db-icon-mediocre'] : ''} ${!match && searched ? styles['db-icon-empty'] : ''}`} style={{ color: match ? dbScoreColor(match.score) : searched ? STATUS_HEX.neutral : '#d6d3d1' }}>
+                            {match ? dbScoreIcon(match.score) : searched ? '\u2013' : '\u25CB'}
+                          </span>
+                          {linkUrl ? (
+                            <button className={`${styles['db-name']} ${styles['db-link']} ${!searched && !match ? styles['db-link-unsearched'] : ''}`} onClick={() => onOpenOverlayWithUrl(linkUrl)}>{db}</button>
+                          ) : (
+                            <span className={styles['db-name']}>{db}</span>
+                          )}
+                          {match ? (
+                            <span className={styles['db-score']} style={{ color: dbScoreColor(match.score) }}>{Math.round(match.score * 100)}%</span>
+                          ) : !searched ? (
+                            <span className={`${styles['db-score']} ${styles['db-pending']}`}>--</span>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  {r.url_liveness && Object.keys(r.url_liveness).length > 0 && (
+                    <div className={styles['detail-urls']}>
+                      <div className={styles['section-title']}>{t('verification.urlStatus')}</div>
+                      <ul className={styles['url-list']}>
+                        {Object.entries(r.url_liveness).map(([url, alive]) => (
+                          <li key={url} className={styles['url-item']}>
+                            <span
+                              className={styles['url-dot']}
+                              style={{ background: alive ? STATUS_HEX.high : STATUS_HEX.low }}
+                              title={alive ? t('verification.urlReachable') : t('verification.urlDead')}
+                            />
+                            <button className={styles['url-link']} onClick={() => onOpenOverlayWithUrl(url)} title={url}>
+                              {url.length > 50 ? url.slice(0, 50) + '\u2026' : url}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )
+        })() : (
+          <div className={styles['detail-empty']}>
+            <p>{t('verification.selectSource')}</p>
+          </div>
+        )}
+      </div>
+    </aside>
+  )
+}
