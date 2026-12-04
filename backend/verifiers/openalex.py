@@ -11,16 +11,23 @@ from services.match_scorer import score_match
 from services.search_settings import get_polite_pool_email
 
 from verifiers._http import (
+    UnauthorizedError,
     check_parked_url,
     check_rate_limit,
+    check_unauthorized_cooldown,
     fetch_with_year_fallback,
     get_session,
     raise_for_unexpected_status,
     read_json_dict,
+    record_unauthorized_cooldown,
 )
 
 OPENALEX_API = "https://api.openalex.org/works"
 _HOST = "api.openalex.org"
+_UNAUTHORIZED_COOLDOWN_SEC = 3600.0
+_UNAUTHORIZED_HINT = (
+    "OpenAlex rejected the API key. Update it in Settings → API Keys."
+)
 
 
 async def search(source: ParsedSource, api_key: str | None = None) -> MatchResult | None:
@@ -76,10 +83,18 @@ async def _fetch_best_match(
     source: ParsedSource,
 ) -> MatchResult | None:
     """Execute one OpenAlex request and return the highest-scoring match."""
+    api_key = params.get("api_key")
+    has_key = bool(api_key)
+    if has_key:
+        check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
+
     check_parked_url(OPENALEX_API)
     await rate_limiter.acquire(_HOST)
     async with session.get(OPENALEX_API, params=params) as resp:
         check_rate_limit(resp)
+        if has_key and resp.status in (401, 403):
+            record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
+            raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None

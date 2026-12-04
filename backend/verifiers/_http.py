@@ -157,18 +157,23 @@ class UpstreamError(Exception):
 def raise_for_unexpected_status(host: str, resp: aiohttp.ClientResponse) -> None:
     """Raise ``UpstreamError`` for 5xx and unexpected 4xx responses.
 
-    Skips 401/403 (handled by per-verifier ``UnauthorizedError`` raises),
-    404 (legitimate "not found" → silent ``no_match``), and 429 (already
+    Skips 404 (legitimate "not found" → silent ``no_match``) and 429 (already
     raised as ``RateLimitedError`` by ``check_rate_limit`` upstream).
-    Call this immediately after ``check_rate_limit`` and any auth-status
-    check, before the verifier's ``if resp.status != 200: return None``
-    fallthrough — only 404 should reach the silent path now.
+    Call this immediately after ``check_rate_limit`` and any keyed
+    ``UnauthorizedError`` check, before the verifier's
+    ``if resp.status != 200: return None`` fallthrough — only 404 should
+    reach the silent path now, while anonymous/WAF 401/403 surface as
+    ``UpstreamError`` instead of silently returning ``no_match``.
     """
     status = resp.status
-    if status in (200, 401, 403, 404, 429):
+    if status in (200, 404, 429):
         return
     if 500 <= status < 600:
         raise UpstreamError(host, status, "server error")
+    if status == 401:
+        raise UpstreamError(host, status, "unauthorized")
+    if status == 403:
+        raise UpstreamError(host, status, "forbidden")
     if 400 <= status < 500:
         raise UpstreamError(host, status, "bad request")
 
