@@ -75,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     instance: SingleInstance | None = None
     if not dev_browser and args.smoke_test is None:
         instance = SingleInstance(paths.local_data_dir())
-        if instance.notify_existing():
+        if not instance.acquire_or_notify():
             logger.info("Another instance is running; asked it to come to the front")
             return 0
 
@@ -141,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         host.wait_started(timeout=90)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Backend startup failed")
+        if instance is not None:
+            instance.close()
         platform.show_error(
             "Backend Startup Failed",
             f"The backend service failed to start.\n\n{exc}\n\nPlease reinstall or run the installer again.",
@@ -156,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = _run_dev_browser(host, platform, open_browser=not args.no_open)
         else:
             if instance is not None:
-                instance.listen(platform.activate_window)
+                instance.set_on_activate(platform.activate_window)
             exit_code = platform.run(
                 url=host.url,
                 title=WINDOW_TITLE,
