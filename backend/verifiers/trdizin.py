@@ -10,6 +10,7 @@ from services.match_scorer import score_match
 
 from verifiers._http import (
     UpstreamError,
+    acquire_or_rate_limited,
     build_headers,
     check_parked_url,
     check_rate_limit,
@@ -19,6 +20,7 @@ from verifiers._http import (
 
 TRDIZIN_API = "https://search.trdizin.gov.tr/api/defaultSearch/publication/"
 _HOST = "search.trdizin.gov.tr"
+_PACING_MAX_WAIT_SECONDS = 4.0
 
 
 async def search(source: ParsedSource) -> MatchResult | None:
@@ -38,6 +40,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
 
     session = get_session()
     check_parked_url(TRDIZIN_API)
+    await acquire_or_rate_limited(_HOST, _PACING_MAX_WAIT_SECONDS)
     async with session.get(TRDIZIN_API, params=params, headers=build_headers()) as resp:
         check_rate_limit(resp)
         raise_for_unexpected_status(_HOST, resp)

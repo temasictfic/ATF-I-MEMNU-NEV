@@ -95,6 +95,9 @@ class RateLimiter:
             # Open Library documents ~100 req/min. 0.6 s ≈ 1.6 req/s keeps
             # us under that with headroom for bursts.
             "openlibrary.org": 0.6,
+            # TRDizin (TÜBİTAK ULAKBİM): pace polite requests to 2 req/s to
+            # avoid unpaced concurrent bursts against search.trdizin.gov.tr.
+            "search.trdizin.gov.tr": 0.5,
         }
         self._default_rate = 2.0
 
