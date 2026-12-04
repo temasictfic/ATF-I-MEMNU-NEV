@@ -1421,23 +1421,33 @@ export default function ParsingPage() {
       return;
     }
 
+    let cancelled = false;
     setParsedFieldsLoading(true);
     const timer = setTimeout(() => {
       api
         .extractFields(text)
         .then((result) => {
           parsedFieldsCache.current[text] = result;
-          setParsedFields(result);
+          if (!cancelled) {
+            setParsedFields(result);
+          }
         })
         .catch(() => {
-          setParsedFields(null);
+          if (!cancelled) {
+            setParsedFields(null);
+          }
         })
         .finally(() => {
-          setParsedFieldsLoading(false);
+          if (!cancelled) {
+            setParsedFieldsLoading(false);
+          }
         });
     }, PARSE_FIELD_DEBOUNCE_MS);
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [selectedSource?.id, selectedSource?.text]);
 
   const HANDLES = ["n", "s", "w", "e", "nw", "ne", "sw", "se"] as const;

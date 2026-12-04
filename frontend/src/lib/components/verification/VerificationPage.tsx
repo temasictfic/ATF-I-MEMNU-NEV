@@ -623,15 +623,10 @@ export default function VerificationPage() {
   // Toolbar funnel toggle: show only Fabricated/Citation cards.
   const [hideValid, setHideValid] = useState(false)
 
-  // Best-match card "More" toggle. Reset to collapsed whenever the user
-  // selects a different source so each card opens with the same compact
-  // layout the rest of the app uses today.
+  // Best-match card "More" toggle and DB carousel selection. Both reset
+  // whenever the user selects a different source so each card opens on its
+  // best result in compact layout.
   const [matchExpanded, setMatchExpanded] = useState(false)
-  useEffect(() => { setMatchExpanded(false) }, [selectedSourceId])
-
-  // Carousel: which DB result card is currently shown. ``null`` = default
-  // to the best match (highest raw_score, kept first in all_results).
-  // Resets on source change so each card opens on its best result.
   const [selectedMatchDb, setSelectedMatchDb] = useState<string | null>(null)
   useEffect(() => { setSelectedMatchDb(null); setMatchExpanded(false) }, [selectedSourceId])
 
@@ -1411,7 +1406,7 @@ export default function VerificationPage() {
     if (browserWebviewRef.current) {
       scholarScanner.setOverlayWebview(browserWebviewRef.current)
     }
-  })
+  }, [browserOverlayOpen, browserOverlayUrl])
 
   // Register close-overlay function for auto-close after CAPTCHA
   useEffect(() => {
