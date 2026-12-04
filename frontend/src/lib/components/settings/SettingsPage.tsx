@@ -161,6 +161,11 @@ export default function SettingsPage() {
   const [dragOverDbId, setDragOverDbId] = useState<string | null>(null)
   const [exclusionMessage, setExclusionMessage] = useState<string | null>(null)
   const exclusionMessageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (exclusionMessageTimerRef.current) clearTimeout(exclusionMessageTimerRef.current)
+    }
+  }, [])
   const [exclusionModalOpen, setExclusionModalOpen] = useState(false)
   const [modalListUrl, setModalListUrl] = useState('')
   const [modalEditUrl, setModalEditUrl] = useState('')

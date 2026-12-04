@@ -206,6 +206,11 @@ export default function VerificationPage() {
   // Toast for verification completion – only for actual runs, not cached loads
   const [verifyToast, setVerifyToast] = useState<string | null>(null)
   const verifyToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (verifyToastTimerRef.current) clearTimeout(verifyToastTimerRef.current)
+    }
+  }, [])
   // PDFs whose verification run we kicked off in this session and are still
   // waiting to see complete. Adding a pdfId here arms the completion handler.
   const pendingVerifyPdfIdsRef = useRef<Set<string>>(new Set())

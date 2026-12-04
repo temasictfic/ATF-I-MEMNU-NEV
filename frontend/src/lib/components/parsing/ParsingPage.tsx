@@ -579,7 +579,9 @@ export default function ParsingPage() {
         setPdfDoc(null);
         // Surface the error to the user instead of a silent blank viewer.
         window.alert(
-          `Failed to open PDF: ${e instanceof Error ? e.message : String(e)}`,
+          t("parsing.openPdfFailed", {
+            error: e instanceof Error ? e.message : String(e),
+          }),
         );
       }
     } finally {
@@ -595,7 +597,7 @@ export default function ParsingPage() {
         recordSessionImport(files);
       }
     } catch {
-      const dir = prompt("Enter PDF directory path:");
+      const dir = prompt(t("parsing.enterPdfDirPrompt"));
       if (dir) await usePdfStore.getState().loadDirectory(dir);
     }
   }
@@ -1007,6 +1009,15 @@ export default function ParsingPage() {
       ? selectedNote.opacity ?? DEFAULT_CALLOUT_OPACITY
       : calloutOpacity;
 
+  const exportSuccessTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (exportSuccessTimerRef.current) {
+        clearTimeout(exportSuccessTimerRef.current);
+      }
+    };
+  }, []);
+
   async function handleExportAnnotatedPdf() {
     if (!selectedPdfId) return;
     const localPath = pdfPathsById[selectedPdfId];
@@ -1019,7 +1030,7 @@ export default function ParsingPage() {
     }
     const pdfNotes = getNotes(selectedPdfId);
     if (pdfNotes.length === 0) {
-      window.alert("No notes to export.");
+      window.alert(t("parsing.noNotesToExport"));
       return;
     }
     setExportingPdf(true);
@@ -1035,7 +1046,7 @@ export default function ParsingPage() {
         target = buildDefaultSavePath(configuredDir, defaultName);
       } else {
         target = await hostAPI.showSaveAs({
-          title: "Save annotated PDF",
+          title: t("parsing.saveAnnotatedPdfTitle"),
           defaultPath: defaultName,
           filters: [{ name: "PDF Files", extensions: ["pdf"] }],
         });
@@ -1048,11 +1059,19 @@ export default function ParsingPage() {
       await hostAPI.writePdfFile(target, annotated);
       // Flash a success state on the Export button for ~1.8 s.
       setExportSuccess(true);
-      window.setTimeout(() => setExportSuccess(false), 1800);
+      if (exportSuccessTimerRef.current) {
+        clearTimeout(exportSuccessTimerRef.current);
+      }
+      exportSuccessTimerRef.current = setTimeout(() => {
+        exportSuccessTimerRef.current = null;
+        setExportSuccess(false);
+      }, 1800);
     } catch (err) {
       console.error("[ParsingPage] annotated PDF export failed:", err);
       window.alert(
-        `Export failed: ${err instanceof Error ? err.message : String(err)}`,
+        t("parsing.exportFailed", {
+          error: err instanceof Error ? err.message : String(err),
+        }),
       );
     } finally {
       setExportingPdf(false);
