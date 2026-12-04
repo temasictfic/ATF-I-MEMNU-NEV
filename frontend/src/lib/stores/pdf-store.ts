@@ -21,7 +21,13 @@ interface PdfState {
   selectPdf: (id: string | null) => void
   toggleParsingSort: (key: ParsingSortKey) => void
   removePdf: (pdfId: string) => void
-  updatePdfStatus: (pdfId: string, status: PdfDocument['status'], sourceCount?: number, numbered?: boolean) => void
+  updatePdfStatus: (
+    pdfId: string,
+    status: PdfDocument['status'],
+    sourceCount?: number,
+    numbered?: boolean,
+    error?: string,
+  ) => void
   updateSourceCount: (pdfId: string, count: number) => void
   loadDirectory: (directory: string) => Promise<void>
   loadFiles: (filePaths: string[]) => Promise<void>
@@ -31,7 +37,10 @@ function nameFromPath(filePath: string): string {
   return filePath.split(/[/\\]/).pop() ?? filePath
 }
 
+let activeBatches = 0
+
 async function processPdfBatch(filePaths: string[]): Promise<void> {
+  activeBatches++
   // Seed the store with "parsing" placeholders so the list updates immediately
   // and the user sees progress.
   usePdfStore.setState(state => {
@@ -50,7 +59,7 @@ async function processPdfBatch(filePaths: string[]): Promise<void> {
           numbered: false,
         })
       } else {
-        existing.set(id, { ...existing.get(id)!, status: 'parsing' })
+        existing.set(id, { ...existing.get(id)!, status: 'parsing', error: undefined })
       }
     }
     return {
@@ -60,29 +69,40 @@ async function processPdfBatch(filePaths: string[]): Promise<void> {
     }
   })
 
-  // Process files sequentially so pdfjs-dist's single worker isn't swamped
-  // and the UI stays responsive. Each file reads → parses → detects → saves.
-  for (const filePath of filePaths) {
-    const outcome = await parseAndDetect(filePath)
+  try {
+    // Process files sequentially so pdfjs-dist's single worker isn't swamped
+    // and the UI stays responsive. Each file reads → parses → detects → saves.
+    for (const filePath of filePaths) {
+      const outcome = await parseAndDetect(filePath)
 
-    if (outcome.error) {
-      usePdfStore.getState().updatePdfStatus(outcome.pdfId, 'error')
-      continue
+      // Skip if the user removed this PDF while it was parsing so we don't
+      // insert orphaned sources into useSourcesStore.
+      if (!usePdfStore.getState().pdfs.some(p => p.id === outcome.pdfId)) {
+        continue
+      }
+
+      if (outcome.error) {
+        usePdfStore.getState().updatePdfStatus(outcome.pdfId, 'error', undefined, undefined, outcome.error)
+        continue
+      }
+
+      // Seed the client-side sources store so the parsing page picks them up
+      // without needing a second GET /api/parse/sources roundtrip.
+      setSources(outcome.pdfId, outcome.sources)
+
+      usePdfStore.getState().updatePdfStatus(
+        outcome.pdfId,
+        outcome.approved ? 'approved' : 'parsed',
+        outcome.sources.length,
+        outcome.numbered,
+      )
     }
-
-    // Seed the client-side sources store so the parsing page picks them up
-    // without needing a second GET /api/parse/sources roundtrip.
-    setSources(outcome.pdfId, outcome.sources)
-
-    usePdfStore.getState().updatePdfStatus(
-      outcome.pdfId,
-      outcome.approved ? 'approved' : 'parsed',
-      outcome.sources.length,
-      outcome.numbered,
-    )
+  } finally {
+    activeBatches = Math.max(0, activeBatches - 1)
+    if (activeBatches === 0) {
+      usePdfStore.setState({ loading: false })
+    }
   }
-
-  usePdfStore.setState({ loading: false })
 }
 
 export const usePdfStore = create<PdfState>()((set, _get) => ({
@@ -129,7 +149,7 @@ export const usePdfStore = create<PdfState>()((set, _get) => ({
       }
     }),
 
-  updatePdfStatus: (pdfId, status, sourceCount, numbered) =>
+  updatePdfStatus: (pdfId, status, sourceCount, numbered, error) =>
     set(state => ({
       pdfs: state.pdfs.map(p =>
         p.id === pdfId ? {
@@ -137,6 +157,7 @@ export const usePdfStore = create<PdfState>()((set, _get) => ({
           status,
           source_count: sourceCount ?? p.source_count,
           numbered: numbered ?? p.numbered,
+          error: status === 'error' ? (error ?? p.error) : undefined,
         } : p
       ),
     })),
@@ -156,7 +177,7 @@ export const usePdfStore = create<PdfState>()((set, _get) => ({
       await processPdfBatch(paths)
     } catch (e) {
       console.error('Failed to load directory:', e)
-      set({ loading: false })
+      set({ loading: activeBatches > 0 })
     }
   },
 
