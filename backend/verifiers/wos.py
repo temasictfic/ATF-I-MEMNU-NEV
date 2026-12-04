@@ -33,6 +33,7 @@ from verifiers._http import (
     check_unauthorized_cooldown,
     get_session,
     raise_for_unexpected_status,
+    read_json_dict,
     record_unauthorized_cooldown,
     strip_phrase_chars,
 )
@@ -222,10 +223,7 @@ async def _query(
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        try:
-            data = await resp.json(content_type=None)
-        except (aiohttp.ContentTypeError, ValueError) as e:
-            raise UpstreamError(_HOST, 200, f"invalid JSON: {e}") from e
+        data = await read_json_dict(_HOST, resp)
 
         hits = data.get("hits") or []
         if not isinstance(hits, list):
@@ -233,6 +231,8 @@ async def _query(
 
         best: MatchResult | None = None
         for hit in hits[:5]:
+            if not isinstance(hit, dict):
+                continue
             match = _hit_to_match(hit, source)
             if match and (best is None or match.raw_score > best.raw_score):
                 best = match
@@ -278,15 +278,16 @@ def _hit_to_match(hit: dict[str, Any], source: ParsedSource) -> MatchResult | No
     pages: str | None = None
     pages_obj = src_obj.get("pages")
     if isinstance(pages_obj, dict):
-        pages = pages_obj.get("range") or None
+        raw_range = pages_obj.get("range")
+        pages = str(raw_range).strip() if raw_range not in (None, "") else None
         if not pages:
             begin, end = pages_obj.get("begin"), pages_obj.get("end")
-            if begin and end:
+            if begin not in (None, "") and end not in (None, ""):
                 pages = f"{begin}-{end}"
-            elif begin:
-                pages = str(begin)
-    elif isinstance(pages_obj, str) and pages_obj:
-        pages = pages_obj
+            elif begin not in (None, ""):
+                pages = str(begin).strip()
+    elif pages_obj not in (None, ""):
+        pages = str(pages_obj).strip()
 
     identifiers = hit.get("identifiers") or {}
     if not isinstance(identifiers, dict):

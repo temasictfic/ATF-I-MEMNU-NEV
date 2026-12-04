@@ -197,22 +197,28 @@ def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | 
     container = item.get("container") or {}
     journal = container.get("name", "") if isinstance(container, dict) else ""
 
-    # Prefer DOI URL, then the first instance URL.
+    # Prefer DOI URL, then the first non-empty instance URL.
     url = f"https://doi.org/{doi}" if doi else ""
     if not url:
-        for instance in item.get("instances", []) or []:
+        for instance in item.get("instances") or []:
             urls = instance.get("urls") if isinstance(instance, dict) else None
-            if isinstance(urls, list) and urls:
-                url = urls[0]
-                break
+            if isinstance(urls, list):
+                first_url = next((u for u in urls if isinstance(u, str) and u.strip()), "")
+                if first_url:
+                    url = first_url.strip()
+                    break
 
     # Bibliographic extras from container.{vol, iss, sp, ep, issnPrinted, issnOnline}
-    volume = (container.get("vol") if isinstance(container, dict) else None) or None
-    issue = (container.get("iss") if isinstance(container, dict) else None) or None
-    sp = container.get("sp") if isinstance(container, dict) else ""
-    ep = container.get("ep") if isinstance(container, dict) else ""
+    vol_raw = container.get("vol") if isinstance(container, dict) else None
+    iss_raw = container.get("iss") if isinstance(container, dict) else None
+    volume = str(vol_raw).strip() if vol_raw not in (None, "") else None
+    issue = str(iss_raw).strip() if iss_raw not in (None, "") else None
+    sp_raw = container.get("sp") if isinstance(container, dict) else None
+    ep_raw = container.get("ep") if isinstance(container, dict) else None
+    sp = str(sp_raw).strip() if sp_raw not in (None, "") else ""
+    ep = str(ep_raw).strip() if ep_raw not in (None, "") else ""
     if sp and ep:
-        pages = f"{sp}-{ep}"
+        pages: str | None = f"{sp}-{ep}"
     else:
         pages = sp or ep or None
 

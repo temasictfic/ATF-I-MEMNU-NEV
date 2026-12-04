@@ -99,10 +99,12 @@ async def _fetch_best_match(
         if resp.status != 200:
             return None
         data = await read_json_dict(_HOST, resp)
-        results = data.get("results", [])
+        results = data.get("results") or []
 
         best: MatchResult | None = None
         for item in results[:5]:
+            if not isinstance(item, dict):
+                continue
             match = _item_to_match(item, source)
             if match and (best is None or match.raw_score > best.raw_score):
                 best = match
@@ -110,28 +112,36 @@ async def _fetch_best_match(
 
 
 def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | None:
-    title = item.get("display_name", "") or item.get("title", "")
+    title = item.get("display_name") or item.get("title") or ""
 
     authors = []
-    for authorship in item.get("authorships", []):
-        author = authorship.get("author", {})
-        name = author.get("display_name", "")
+    for authorship in item.get("authorships") or []:
+        if not isinstance(authorship, dict):
+            continue
+        author = authorship.get("author") or {}
+        if not isinstance(author, dict):
+            continue
+        name = author.get("display_name") or ""
         if name:
             authors.append(name)
 
     year = item.get("publication_year")
     doi = (item.get("doi") or "").replace("https://doi.org/", "")
 
-    journal = ""
-    primary_location = item.get("primary_location", {}) or {}
-    source_info = primary_location.get("source", {}) or {}
-    journal = source_info.get("display_name", "")
+    primary_location = item.get("primary_location") or {}
+    if not isinstance(primary_location, dict):
+        primary_location = {}
+    source_info = primary_location.get("source") or {}
+    if not isinstance(source_info, dict):
+        source_info = {}
+    journal = source_info.get("display_name") or ""
 
     # Prefer the publisher landing page over the opaque OpenAlex work ID.
+    work_id = item.get("id")
     url = (
-        primary_location.get("landing_page_url", "")
+        primary_location.get("landing_page_url")
         or (f"https://doi.org/{doi}" if doi else "")
-        or str(item.get("id", ""))
+        or (str(work_id) if work_id else "")
     )
 
     biblio = item.get("biblio", {}) or {}

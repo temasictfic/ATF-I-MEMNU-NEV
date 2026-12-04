@@ -63,10 +63,12 @@ async def _search_query(
         if resp.status != 200:
             return None
         data = await read_json_dict(_HOST, resp)
-        docs = data.get("docs", [])
+        docs = data.get("docs") or []
 
         best: MatchResult | None = None
         for item in docs[:5]:
+            if not isinstance(item, dict):
+                continue
             match = _item_to_match(item, source)
             if match and (best is None or match.raw_score > best.raw_score):
                 best = match
@@ -74,11 +76,13 @@ async def _search_query(
 
 
 def _item_to_match(item: dict, source: ParsedSource) -> MatchResult | None:
-    title = item.get("title", "")
+    title = item.get("title") or ""
 
-    authors = item.get("author_name", [])
+    authors = item.get("author_name") or []
     if not isinstance(authors, list):
         authors = []
+    else:
+        authors = [str(a) for a in authors if a]
 
     year = None
     pub_year = item.get("first_publish_year")
@@ -92,13 +96,13 @@ def _item_to_match(item: dict, source: ParsedSource) -> MatchResult | None:
     doi = ""
 
     # Build URL from the work key
-    key = item.get("key", "")
+    key = item.get("key") or ""
     url = f"https://openlibrary.org{key}" if key else ""
 
-    publishers = item.get("publisher", [])
+    publishers = item.get("publisher") or []
     if not isinstance(publishers, list):
         publishers = []
-    publisher = publishers[0] if publishers else ""
+    publisher = next((str(p) for p in publishers if p), "")
     # journal is a no-op for books; keep field present so scoring sees ""
     journal = ""
 

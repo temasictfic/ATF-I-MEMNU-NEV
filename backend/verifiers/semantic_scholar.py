@@ -111,10 +111,12 @@ async def _fetch_best_match(
         if resp.status != 200:
             return None
         data = await read_json_dict(_HOST, resp)
-        papers = data.get("data", [])
+        papers = data.get("data") or []
 
         best: MatchResult | None = None
         for paper in papers[:5]:
+            if not isinstance(paper, dict):
+                continue
             match = _paper_to_match(paper, source)
             if match and (best is None or match.raw_score > best.raw_score):
                 best = match
@@ -122,21 +124,30 @@ async def _fetch_best_match(
 
 
 def _paper_to_match(paper: dict[str, Any], source: ParsedSource) -> MatchResult | None:
-    title = paper.get("title", "")
-    authors = [a.get("name", "") for a in paper.get("authors", []) if a.get("name")]
+    title = paper.get("title") or ""
+    authors = [
+        a.get("name", "")
+        for a in (paper.get("authors") or [])
+        if isinstance(a, dict) and a.get("name")
+    ]
     year = paper.get("year")
 
-    ext_ids = paper.get("externalIds", {}) or {}
-    doi = ext_ids.get("DOI", "")
+    ext_ids = paper.get("externalIds") or {}
+    if not isinstance(ext_ids, dict):
+        ext_ids = {}
+    doi = ext_ids.get("DOI") or ""
 
     # Prefer a DOI-based URL (direct paper link) over the S2 paper page.
-    url = f"https://doi.org/{doi}" if doi else paper.get("url", "")
+    url = f"https://doi.org/{doi}" if doi else (paper.get("url") or "")
 
     journal_obj = paper.get("journal") or {}
     if not isinstance(journal_obj, dict):
         journal_obj = {}
-    volume = journal_obj.get("volume") or None
-    pages = journal_obj.get("pages") or None
+    journal_name = paper.get("venue") or journal_obj.get("name") or ""
+    volume_raw = journal_obj.get("volume")
+    pages_raw = journal_obj.get("pages")
+    volume = str(volume_raw) if volume_raw not in (None, "") else None
+    pages = str(pages_raw) if pages_raw not in (None, "") else None
 
     pub_types = paper.get("publicationTypes") or []
     document_type = ""
@@ -150,7 +161,7 @@ def _paper_to_match(paper: dict[str, Any], source: ParsedSource) -> MatchResult 
         "authors": authors,
         "year": year,
         "doi": doi,
-        "journal": paper.get("venue", ""),
+        "journal": journal_name,
         "url": url,
         "search_url": f"https://www.semanticscholar.org/search?q={quote(search_query)}",
         "volume": volume,

@@ -130,7 +130,7 @@ async def _search_query(
         if resp.status != 200:
             return None
         data = await read_json_dict(_HOST, resp)
-        id_list = data.get("esearchresult", {}).get("idlist", [])
+        id_list = (data.get("esearchresult") or {}).get("idlist") or []
         if not id_list:
             return None
 
@@ -155,12 +155,14 @@ async def _search_query(
         if resp.status != 200:
             return None
         data = await read_json_dict(_HOST, resp)
-        results = data.get("result", {})
+        results = data.get("result") or {}
+        if not isinstance(results, dict):
+            return None
 
         best: MatchResult | None = None
         for pmid in id_list:
             item = results.get(pmid)
-            if not item or isinstance(item, str):
+            if not isinstance(item, dict):
                 continue
             match = _item_to_match(item, pmid, source)
             if match and (best is None or match.raw_score > best.raw_score):
@@ -169,28 +171,28 @@ async def _search_query(
 
 
 def _item_to_match(item: dict, pmid: str, source: ParsedSource) -> MatchResult | None:
-    title = item.get("title", "")
+    title = item.get("title") or ""
 
     # Authors come as list of dicts with "name" key
-    author_list = item.get("authors", [])
+    author_list = item.get("authors") or []
     authors = [a.get("name", "") for a in author_list if isinstance(a, dict) and a.get("name")]
 
     year = None
-    pub_date = item.get("pubdate", "")
+    pub_date = item.get("pubdate") or ""
     if pub_date:
         try:
-            year = int(pub_date[:4])
+            year = int(str(pub_date)[:4])
         except (ValueError, TypeError):
             pass
 
     doi = ""
-    article_ids = item.get("articleids", [])
+    article_ids = item.get("articleids") or []
     for aid in article_ids:
         if isinstance(aid, dict) and aid.get("idtype") == "doi":
-            doi = aid.get("value", "")
+            doi = aid.get("value") or ""
             break
 
-    journal = item.get("fulljournalname", "") or item.get("source", "")
+    journal = item.get("fulljournalname") or item.get("source") or ""
     url = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
 
     issn_list = [

@@ -64,10 +64,12 @@ async def _search_query(
         if resp.status != 200:
             return None
         data = await read_json_dict(_HOST, resp)
-        results = data.get("resultList", {}).get("result", [])
+        results = (data.get("resultList") or {}).get("result") or []
 
         best: MatchResult | None = None
         for item in results[:5]:
+            if not isinstance(item, dict):
+                continue
             match = _item_to_match(item, source)
             if match and (best is None or match.raw_score > best.raw_score):
                 best = match
@@ -75,11 +77,11 @@ async def _search_query(
 
 
 def _item_to_match(item: dict, source: ParsedSource) -> MatchResult | None:
-    title = item.get("title", "")
+    title = item.get("title") or ""
 
     # Authors come as a single string: "Author A, Author B, Author C"
-    author_string = item.get("authorString", "")
-    authors = [a.strip() for a in author_string.split(",") if a.strip()] if author_string else []
+    author_string = item.get("authorString") or ""
+    authors = [a.strip() for a in author_string.split(",") if a.strip()] if isinstance(author_string, str) and author_string else []
 
     year = None
     pub_year = item.get("pubYear")
@@ -89,8 +91,8 @@ def _item_to_match(item: dict, source: ParsedSource) -> MatchResult | None:
         except (ValueError, TypeError):
             pass
 
-    doi = item.get("doi", "")
-    journal = item.get("journalTitle", "")
+    doi = item.get("doi") or ""
+    journal = item.get("journalTitle") or ""
 
     # Build article URL
     source_type = item.get("source", "")

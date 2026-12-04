@@ -108,18 +108,18 @@ def _parse_atom_response(xml_text: str, source: ParsedSource) -> MatchResult | N
     for entry in entries[:5]:
         title_el = entry.find("atom:title", NS)
         title = (
-            (title_el.text or "").strip().replace("\n", " ")
+            " ".join((title_el.text or "").split())
             if title_el is not None
             else ""
         )
 
         # arXiv signals errors (e.g. malformed id) as a 200-OK feed with a
-        # single entry whose title is "Error" and id under /api/errors.
-        # See arXiv user manual section "Errors". Skip those so they don't
-        # get scored as a low-quality match.
+        # single entry whose title is "Error" and id under /api/errors, or
+        # tombstone entries with an empty title. Skip those so they don't get
+        # scored as a low-quality match.
         id_el = entry.find("atom:id", NS)
         entry_id = (id_el.text or "") if id_el is not None else ""
-        if title == "Error" or "/api/errors" in entry_id:
+        if not title or title == "Error" or "/api/errors" in entry_id:
             continue
 
         authors = []

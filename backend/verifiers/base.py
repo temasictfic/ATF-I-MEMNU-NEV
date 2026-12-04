@@ -42,10 +42,12 @@ from verifiers._http import (
     check_unauthorized_cooldown,
     get_session,
     raise_for_unexpected_status,
+    read_json_dict,
     record_unauthorized_cooldown,
     strip_phrase_chars,
 )
 from verifiers.crossref import _extract_family_name
+from utils.doi_extractor import normalize_doi
 
 BASE_API = "https://api.base-search.net/cgi-bin/BaseHttpSearchInterface.fcgi"
 _HOST = "api.base-search.net"
@@ -58,10 +60,13 @@ _UNAUTHORIZED_COOLDOWN_SEC = 3600.0
 
 
 def _coerce_str(value: Any) -> str:
-    """Return the first string in a list, or the value itself when string."""
+    """Return the first non-empty string in a list, or the value itself."""
     if isinstance(value, list):
-        return str(value[0]) if value else ""
-    return str(value) if value else ""
+        for item in value:
+            if item not in (None, ""):
+                return str(item)
+        return ""
+    return str(value) if value not in (None, "") else ""
 
 
 def _coerce_list(value: Any) -> list[str]:
@@ -159,10 +164,7 @@ async def _fetch_best_match(
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        try:
-            data = await resp.json(content_type=None)
-        except (aiohttp.ContentTypeError, ValueError) as e:
-            raise UpstreamError(_HOST, 200, f"invalid JSON: {e}") from e
+        data = await read_json_dict(_HOST, resp)
 
         # BASE returns 200 with a top-level ``error`` key (and no ``response``)
         # for any spec-listed error — see the table on page 13 of the
@@ -170,7 +172,7 @@ async def _fetch_best_match(
         # rest (malformed query, missing func, repository not found, system
         # maintenance, ...) get UpstreamError so the user sees the real
         # cause instead of a misleading no_match.
-        if isinstance(data, dict) and "response" not in data and data.get("error"):
+        if "response" not in data and data.get("error"):
             err = str(data.get("error", "")).strip()
             err_lower = err.lower()
             if "access denied" in err_lower or "ip address" in err_lower:
@@ -181,6 +183,8 @@ async def _fetch_best_match(
         docs = (data.get("response") or {}).get("docs") or []
         best: MatchResult | None = None
         for doc in docs[:5]:
+            if not isinstance(doc, dict):
+                continue
             match = _doc_to_match(doc, source)
             if match and (best is None or match.raw_score > best.raw_score):
                 best = match
@@ -202,17 +206,24 @@ def _doc_to_match(doc: dict[str, Any], source: ParsedSource) -> MatchResult | No
         except ValueError:
             year = None
 
-    doi = _coerce_str(doc.get("dcdoi"))
+    raw_doi = _coerce_str(doc.get("dcdoi"))
+    doi = normalize_doi(raw_doi) if raw_doi else ""
     journal = _coerce_str(doc.get("dcsource"))
 
     # dclink can be a string (sometimes ;-separated) or a list of URLs.
-    link_raw = doc.get("dclink") or doc.get("dcidentifier") or ""
-    if isinstance(link_raw, list) and link_raw:
-        url = str(link_raw[0])
-    elif isinstance(link_raw, str):
-        url = link_raw.split(";")[0].strip()
-    else:
-        url = ""
+    # Only accept actual http(s) URLs from dcidentifier so opaque URNs/OAI IDs
+    # don't suppress the https://doi.org/{doi} fallback.
+    url = ""
+    for candidate_field in (doc.get("dclink"), doc.get("dcidentifier")):
+        candidates = candidate_field if isinstance(candidate_field, list) else (
+            [p.strip() for p in candidate_field.split(";")] if isinstance(candidate_field, str) else []
+        )
+        for item in candidates:
+            if isinstance(item, str) and item.lower().startswith(("http://", "https://")):
+                url = item.strip()
+                break
+        if url:
+            break
     if not url and doi:
         url = f"https://doi.org/{doi}"
 

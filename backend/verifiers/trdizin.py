@@ -3,19 +3,18 @@
 from typing import Any
 from urllib.parse import quote
 
-import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
 from services.match_scorer import score_match
 
 from verifiers._http import (
-    UpstreamError,
     acquire_or_rate_limited,
     build_headers,
     check_parked_url,
     check_rate_limit,
     get_session,
     raise_for_unexpected_status,
+    read_json_dict,
 )
 
 TRDIZIN_API = "https://search.trdizin.gov.tr/api/defaultSearch/publication/"
@@ -46,22 +45,16 @@ async def search(source: ParsedSource) -> MatchResult | None:
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        # search.trdizin.gov.tr intermittently returns HTML error pages or
-        # text/plain payloads on transient backend hiccups. Surface those
-        # as ``error`` (red dot with detail) so users can tell an upstream
-        # blip from a real "not in TRDizin" miss — matches the policy in
-        # the rest of the verifiers since the JSON-error promotion.
-        try:
-            data = await resp.json(content_type=None)
-        except (aiohttp.ContentTypeError, ValueError) as e:
-            raise UpstreamError(_HOST, 200, f"invalid JSON: {e}") from e
+        data = await read_json_dict(_HOST, resp)
 
-        hits = data.get("hits", {}).get("hits", [])
+        hits = (data.get("hits") or {}).get("hits") or []
         if not hits:
             return None
 
         best: MatchResult | None = None
         for hit in hits[:5]:
+            if not isinstance(hit, dict):
+                continue
             match = _hit_to_match(hit, source, search_url)
             if match and (best is None or match.raw_score > best.raw_score):
                 best = match
@@ -91,8 +84,10 @@ def _hit_to_match(hit: dict[str, Any], source: ParsedSource, search_url: str) ->
 
     # Authors
     authors = []
-    for author in src.get("authors", []):
-        name = author.get("name", "")
+    for author in src.get("authors") or []:
+        if not isinstance(author, dict):
+            continue
+        name = author.get("name") or ""
         if name:
             authors.append(name)
 
@@ -102,13 +97,13 @@ def _hit_to_match(hit: dict[str, Any], source: ParsedSource, search_url: str) ->
     year = _coerce_year(src.get("publicationYear"))
 
     # DOI
-    doi = src.get("doi", "") or ""
+    doi = src.get("doi") or ""
 
     # Journal
     journal = ""
-    journal_info = src.get("journal", {})
-    if journal_info:
-        journal = journal_info.get("name", "")
+    journal_info = src.get("journal") or {}
+    if isinstance(journal_info, dict):
+        journal = journal_info.get("name") or ""
 
     # URL: construct from the record ID
     record_id = hit.get("_id", "")
@@ -117,10 +112,13 @@ def _hit_to_match(hit: dict[str, Any], source: ParsedSource, search_url: str) ->
         url = f"https://doi.org/{doi}"
 
     # Pages: prefer "page" if present, otherwise build from start/end.
-    pages: str | None = src.get("page") or None
+    raw_page = src.get("page")
+    pages: str | None = str(raw_page).strip() if raw_page not in (None, "") else None
     if not pages:
-        sp = src.get("startPage") or ""
-        ep = src.get("endPage") or ""
+        sp_raw = src.get("startPage")
+        ep_raw = src.get("endPage")
+        sp = str(sp_raw).strip() if sp_raw not in (None, "") else ""
+        ep = str(ep_raw).strip() if ep_raw not in (None, "") else ""
         if sp and ep:
             pages = f"{sp}-{ep}"
         else:

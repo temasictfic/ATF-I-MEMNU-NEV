@@ -173,10 +173,12 @@ async def _fetch_best_match(
         if resp.status != 200:
             return None
         data = await read_json_dict(_HOST, resp)
-        items = data.get("message", {}).get("items", [])
+        items = (data.get("message") or {}).get("items") or []
 
         best: MatchResult | None = None
         for item in items[:5]:
+            if not isinstance(item, dict):
+                continue
             match = _item_to_match(item, source)
             if match and (best is None or match.raw_score > best.raw_score):
                 best = match
@@ -185,37 +187,49 @@ async def _fetch_best_match(
 
 def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | None:
     """Convert a Crossref work item to a MatchResult."""
-    title_parts = item.get("title", [])
-    title = title_parts[0] if title_parts else ""
+    title_parts = item.get("title") or []
+    title = (title_parts[0] or "") if isinstance(title_parts, list) and title_parts else ""
 
     authors = []
-    for author in item.get("author", []):
-        name = f"{author.get('family', '')}, {author.get('given', '')}".strip(", ")
+    for author in item.get("author") or []:
+        if not isinstance(author, dict):
+            continue
+        family = (author.get("family") or "").strip()
+        given = (author.get("given") or "").strip()
+        if family or given:
+            name = f"{family}, {given}".strip(", ")
+        else:
+            name = (author.get("name") or "").strip()
         if name:
             authors.append(name)
 
     # Year-extraction fallback chain: print → online → published → issued.
-    # Many records — particularly books, datasets, and preprints — only
-    # populate ``issued`` (the canonical Crossref date) and not the
-    # print/online split, so we'd lose the year and miss the year-bonus
-    # in scoring. ``published`` is the Crossref-computed best-of date.
-    year = None
+    # Crossref frequently emits ``{"date-parts": [[null]]}`` on published-print,
+    # so only stop when the year element is actually a non-null integer.
+    year: int | None = None
     for key in ("published-print", "published-online", "published", "issued"):
-        date_parts = (item.get(key) or {}).get("date-parts") or [[]]
-        if date_parts and date_parts[0]:
-            year = date_parts[0][0]
-            break
+        date_parts = (item.get(key) or {}).get("date-parts") or []
+        if date_parts and isinstance(date_parts[0], list) and date_parts[0]:
+            raw_year = date_parts[0][0]
+            if raw_year is not None and not isinstance(raw_year, bool):
+                try:
+                    year = int(raw_year)
+                    break
+                except (ValueError, TypeError):
+                    pass
 
-    doi = item.get("DOI", "")
+    doi = item.get("DOI") or ""
 
-    journal_parts = item.get("container-title", [])
-    journal = journal_parts[0] if journal_parts else ""
+    journal_parts = item.get("container-title") or []
+    journal = (journal_parts[0] or "") if isinstance(journal_parts, list) and journal_parts else ""
 
     editors: list[str] = []
-    for ed in item.get("editor", []) or []:
+    for ed in item.get("editor") or []:
         if not isinstance(ed, dict):
             continue
-        name = f"{ed.get('family', '')}, {ed.get('given', '')}".strip(", ")
+        family = (ed.get("family") or "").strip()
+        given = (ed.get("given") or "").strip()
+        name = f"{family}, {given}".strip(", ") if (family or given) else (ed.get("name") or "").strip()
         if name:
             editors.append(name)
 
