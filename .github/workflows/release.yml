@@ -86,6 +86,7 @@ jobs:
         run: ./scripts/build.ps1
 
       - name: Smoke test
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $p = Start-Process -FilePath "packaging/dist/KaynakcaKontrolSistemi/KaynakcaKontrolSistemi.exe" -ArgumentList "--smoke-test", "`"$PWD/smoke.png`"" -PassThru -Wait

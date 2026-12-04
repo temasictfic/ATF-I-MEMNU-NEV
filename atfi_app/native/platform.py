@@ -24,6 +24,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import sys
 import threading
 import time
 import webbrowser
@@ -235,6 +236,9 @@ class WebView2Platform:
                 f"{args.InitializationException}\n\n"
                 "Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and restart the app.",
             )
+            if self._smoke_path:
+                self._exit_code = 1
+                self.request_quit()
             return
         from Microsoft.Web.WebView2.Core import CoreWebView2WebResourceContext  # type: ignore[import-not-found]
 
@@ -413,6 +417,11 @@ class WebView2Platform:
         self._ui.post(bring_to_front)
 
     def show_error(self, title: str, message: str) -> None:
+        if self._smoke_path:
+            # Never block headless CI on a modal Win32 dialog.
+            logger.error("%s: %s", title, message)
+            print(f"{title}: {message}", file=sys.stderr)
+            return
         # Plain Win32 message box: works before pywebview/CLR are loaded.
         MB_ICONERROR = 0x10
         ctypes.windll.user32.MessageBoxW(None, message, title, MB_ICONERROR)
