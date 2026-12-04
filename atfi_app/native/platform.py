@@ -83,8 +83,9 @@ class WebView2Platform:
         self._main_ctrl: Any = None
         self._ui: Any = None
         self._guests: Any = None
-        self._origin = ""
+        self._origin_parts: tuple[str, str] = ("", "")
         self._core_ready = threading.Event()
+        self._core_error: str | None = None
         self._drops = _DropQueue()
         self._exit_code = 0
         self._on_shown: Callable[[], None] | None = None
@@ -107,11 +108,15 @@ class WebView2Platform:
     ) -> int:
         import webview  # pywebview
 
-        self._origin = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
+        parsed_origin = urlparse(url)
+        self._origin_parts = (parsed_origin.scheme.lower(), parsed_origin.netloc.lower())
         self._on_shown = on_shown
         self._window_store = WindowStateStore(window_state_path) if window_state_path else None
         storage_path.mkdir(parents=True, exist_ok=True)
-        webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+        # We handle external links ourselves in NewWindowRequested /
+        # NavigationStarting with a strict scheme allowlist instead of letting
+        # pywebview pass arbitrary URIs (e.g. file://) to webbrowser.open().
+        webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
         webview.settings["ALLOW_DOWNLOADS"] = False
 
         window = webview.create_window(
@@ -214,10 +219,11 @@ class WebView2Platform:
             form = self._form
             state = form.WindowState
             r = form.Bounds if state == WinForms.FormWindowState.Normal else form.RestoreBounds
-            self._window_store.save(
-                Rect(int(r.X), int(r.Y), int(r.Width), int(r.Height)),
-                maximized=state == WinForms.FormWindowState.Maximized,
-            )
+            if int(r.Width) > 0 and int(r.Height) > 0:
+                self._window_store.save(
+                    Rect(int(r.X), int(r.Y), int(r.Width), int(r.Height)),
+                    maximized=state == WinForms.FormWindowState.Maximized,
+                )
         except Exception:  # noqa: BLE001
             logger.exception("could not save the window position")
 
@@ -229,16 +235,18 @@ class WebView2Platform:
 
     def _on_main_core_ready(self, sender: Any, args: Any) -> None:
         if not args.IsSuccess:
-            logger.error("WebView2 failed to initialize: %s", args.InitializationException)
+            err = str(args.InitializationException)
+            logger.error("WebView2 failed to initialize: %s", err)
+            self._core_error = f"WebView2 initialization failed: {err}"
+            self._core_ready.set()
+            self._exit_code = 1
             self.show_error(
                 "WebView2",
                 "The Microsoft Edge WebView2 Runtime could not be started.\n\n"
-                f"{args.InitializationException}\n\n"
+                f"{err}\n\n"
                 "Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and restart the app.",
             )
-            if self._smoke_path:
-                self._exit_code = 1
-                self.request_quit()
+            self.request_quit()
             return
         from Microsoft.Web.WebView2.Core import CoreWebView2WebResourceContext  # type: ignore[import-not-found]
 
@@ -262,16 +270,33 @@ class WebView2Platform:
             except Exception:  # noqa: BLE001  (older runtimes lack some settings)
                 logger.debug("WebView2 setting %s unavailable", name)
 
-        # pywebview routes *every* request of the main view through Python
-        # (a '*' WebResourceRequested filter, for its request/response
-        # events). Nothing here uses those events, so drop the filter; each
-        # REST call no longer round-trips through the UI thread.
+        # pywebview routes *every* request and response of the main view through
+        # Python on the WinForms UI thread. Nothing here uses those events, so
+        # drop the filter and detach pywebview's request/response/new-window
+        # callbacks so REST/RPC traffic stays off the UI thread and external
+        # popups go through our scheme-checked handler below.
         try:
             core.RemoveWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All)
         except Exception:  # noqa: BLE001
             logger.debug("could not remove pywebview resource filter", exc_info=True)
+        browser = getattr(self._form, "browser", None)
+        if browser is not None:
+            for event_name, handler_name in (
+                ("WebResourceRequested", "on_web_resource_request"),
+                ("WebResourceResponseReceived", "on_web_resource_response"),
+                ("NewWindowRequested", "on_new_window_request"),
+            ):
+                handler = getattr(browser, handler_name, None)
+                if handler is None:
+                    continue
+                try:
+                    event = getattr(core, event_name)
+                    event -= handler
+                except Exception:  # noqa: BLE001
+                    logger.debug("could not detach pywebview %s", event_name, exc_info=True)
 
         core.NavigationStarting += self._on_main_navigation_starting
+        core.NewWindowRequested += self._on_main_new_window_requested
         core.DocumentTitleChanged += self._on_title_changed
         core.WebMessageReceived += self._on_main_web_message
         core.ProcessFailed += self._on_process_failed
@@ -281,12 +306,40 @@ class WebView2Platform:
 
     # ---- main view event handlers (UI thread) --------------------------------
 
+    @staticmethod
+    def _is_safe_external_uri(uri: str) -> bool:
+        try:
+            parsed = urlparse(uri)
+        except ValueError:
+            return False
+        scheme = parsed.scheme.lower()
+        if scheme in ("http", "https"):
+            return bool(parsed.hostname)
+        if scheme == "mailto":
+            return bool(parsed.path or parsed.netloc)
+        return False
+
+    def _is_same_origin(self, uri: str) -> bool:
+        if uri == "about:blank":
+            return True
+        try:
+            parsed = urlparse(uri)
+        except ValueError:
+            return False
+        return (parsed.scheme.lower(), parsed.netloc.lower()) == self._origin_parts
+
     def _on_main_navigation_starting(self, sender: Any, args: Any) -> None:
         uri = str(args.Uri)
-        if uri.startswith(self._origin) or uri.startswith(("about:", "data:")):
+        if self._is_same_origin(uri):
             return
         args.Cancel = True
-        if uri.startswith(("http://", "https://", "mailto:")):
+        if self._is_safe_external_uri(uri):
+            webbrowser.open(uri)
+
+    def _on_main_new_window_requested(self, sender: Any, args: Any) -> None:
+        uri = str(args.Uri)
+        args.Handled = True
+        if self._is_safe_external_uri(uri):
             webbrowser.open(uri)
 
     def _on_title_changed(self, sender: Any, args: Any) -> None:
@@ -348,6 +401,8 @@ class WebView2Platform:
     def _wait_ready(self) -> None:
         if not self._core_ready.wait(60):
             raise RuntimeError("WebView2 is not ready")
+        if self._core_error:
+            raise RuntimeError(self._core_error)
 
     def select_directory(self, default_path: str | None, title: str) -> str | None:
         from . import dialogs
