@@ -24,12 +24,13 @@ _MESSAGE = b"activate"
 _MAX_MESSAGE_BYTES = 64
 
 
-def _endpoint(runtime_dir: Path) -> tuple[str, str]:
+def _endpoint(runtime_dir: Path, name_suffix: str = "") -> tuple[str, str]:
     user = hashlib.sha256(getpass.getuser().encode("utf-8", "replace")).hexdigest()[:16]
+    suffix = f"-{name_suffix}" if name_suffix else ""
     if sys.platform == "win32":
-        return rf"\\.\pipe\atfi-memnu-app-{user}", "AF_PIPE"
+        return rf"\\.\pipe\atfi-memnu-app-{user}{suffix}", "AF_PIPE"
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    return str(runtime_dir / f"instance-{user}.sock"), "AF_UNIX"
+    return str(runtime_dir / f"instance-{user}{suffix}.sock"), "AF_UNIX"
 
 
 def _authkey() -> bytes:
@@ -37,8 +38,8 @@ def _authkey() -> bytes:
 
 
 class SingleInstance:
-    def __init__(self, runtime_dir: Path) -> None:
-        self._address, self._family = _endpoint(runtime_dir)
+    def __init__(self, runtime_dir: Path, *, name_suffix: str = "") -> None:
+        self._address, self._family = _endpoint(runtime_dir, name_suffix=name_suffix)
         self._listener: Listener | None = None
 
     def notify_existing(self) -> bool:

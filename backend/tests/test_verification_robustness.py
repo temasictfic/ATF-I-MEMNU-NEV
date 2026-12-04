@@ -409,3 +409,54 @@ def test_save_settings_async_writes_newest(tmp_path, monkeypatch) -> None:
     asyncio.run(scenario())
     assert settings_store.get_current_settings().search_timeout == 13
     assert json.loads(path.read_text(encoding="utf-8"))["search_timeout"] == 13
+
+
+def test_run_tier1_apis_propagates_outer_cancellation(monkeypatch, events) -> None:
+    from models.settings import DatabaseConfig
+    from models.source import ParsedSource
+    from verifiers import crossref, openalex
+
+    started: list[str] = []
+    cancelled_children: list[str] = []
+
+    def make_slow(name: str):
+        async def slow_search(source, *args, **kwargs):
+            started.append(name)
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                cancelled_children.append(name)
+                raise
+            return None
+
+        return slow_search
+
+    monkeypatch.setattr(crossref, "search", make_slow("crossref"))
+    monkeypatch.setattr(openalex, "search", make_slow("openalex"))
+
+    parsed = ParsedSource(raw_text="Smith (2020). Test Title.", title="Test Title", year=2020)
+    enabled = {
+        "crossref": DatabaseConfig(id="crossref", name="Crossref", enabled=True, tier=1),
+        "openalex": DatabaseConfig(id="openalex", name="OpenAlex", enabled=True, tier=1),
+    }
+
+    async def scenario() -> None:
+        task = asyncio.create_task(
+            orch._run_tier1_apis(
+                "a" * 16,
+                "s1",
+                parsed,
+                {},
+                enabled,
+                asyncio.Semaphore(4),
+                search_timeout=10,
+            )
+        )
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert set(started) == {"crossref", "openalex"}
+    assert set(cancelled_children) == {"crossref", "openalex"}

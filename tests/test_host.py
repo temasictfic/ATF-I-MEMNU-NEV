@@ -437,16 +437,18 @@ def test_backend_host_serves_ui_and_stops(tmp_path: Path, monkeypatch) -> None:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX path variant")
 def test_single_instance_activation(tmp_path: Path) -> None:
+    import uuid
+
     from atfi_app.single_instance import SingleInstance
 
-    first = SingleInstance(tmp_path)
+    suffix = f"test-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    first = SingleInstance(tmp_path, name_suffix=suffix)
     assert first.notify_existing() is False
     activated = threading.Event()
     first.listen(activated.set)
     try:
-        assert SingleInstance(tmp_path).notify_existing() is True
+        assert SingleInstance(tmp_path, name_suffix=suffix).notify_existing() is True
         assert activated.wait(5)
     finally:
         first.close()
