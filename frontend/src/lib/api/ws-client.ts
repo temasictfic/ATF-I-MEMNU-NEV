@@ -29,15 +29,18 @@ class WebSocketClient {
   private connectInternal(): void {
     try {
       this.url = getBackendWsUrl()
-      this.ws = new WebSocket(this.url)
+      const socket = new WebSocket(this.url)
+      this.ws = socket
 
-      this.ws.onopen = () => {
+      socket.onopen = () => {
+        if (socket !== this.ws) return
         console.log('%c[WS] Connected', 'color: #22c55e; font-weight: bold')
         this.reconnectDelay = 1000
         this.emit('ws:connected', {})
       }
 
-      this.ws.onmessage = (event) => {
+      socket.onmessage = (event) => {
+        if (socket !== this.ws) return
         try {
           const msg: WsEvent = JSON.parse(event.data)
           this.emit(msg.type, msg.data)
@@ -46,7 +49,8 @@ class WebSocketClient {
         }
       }
 
-      this.ws.onclose = (ev) => {
+      socket.onclose = (ev) => {
+        if (socket !== this.ws) return
         console.log('%c[WS] Disconnected', 'color: #ef4444; font-weight: bold', `code=${ev.code}`)
         this.emit('ws:disconnected', {})
         if (!this.intentionalClose) {
@@ -54,7 +58,8 @@ class WebSocketClient {
         }
       }
 
-      this.ws.onerror = (err) => {
+      socket.onerror = (err) => {
+        if (socket !== this.ws) return
         console.error('%c[WS] Error:', 'color: #ef4444; font-weight: bold', err)
       }
     } catch (e) {
@@ -101,8 +106,13 @@ class WebSocketClient {
       this.reconnectTimer = null
     }
     if (this.ws) {
-      this.ws.close()
+      const socket = this.ws
       this.ws = null
+      socket.onopen = null
+      socket.onmessage = null
+      socket.onclose = null
+      socket.onerror = null
+      socket.close()
     }
   }
 }
