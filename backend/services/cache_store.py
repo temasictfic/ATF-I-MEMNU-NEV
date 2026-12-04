@@ -18,6 +18,7 @@ Two cache families:
 import asyncio
 import json
 import re
+import weakref
 from pathlib import Path
 
 from config import settings
@@ -288,14 +289,17 @@ def clean_verify_cache(pdf_id: str, current_source_ids: set[str]) -> None:
 # call order, which the synchronous version got for free; callers that read,
 # modify and write a file hold the lock across all three.
 
-_io_locks: dict[str, asyncio.Lock] = {}
+# WeakValueDictionary automatically drops locks once no coroutine holds or
+# awaits them, so _io_locks cannot grow unboundedly over long sessions.
+_io_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def io_lock(key: str) -> asyncio.Lock:
     """Lock for one cache file: ``sources:<pdf_id>`` or ``verify:<pdf_id>``."""
     lock = _io_locks.get(key)
     if lock is None:
-        lock = _io_locks[key] = asyncio.Lock()
+        lock = asyncio.Lock()
+        _io_locks[key] = lock
     return lock
 
 

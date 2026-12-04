@@ -27,7 +27,7 @@ from services.cache_store import (
     snapshot_settled,
 )
 from services.background_tasks import spawn
-from services.job_store import verify_jobs, verify_results
+from services.job_store import prune_completed_jobs, verify_jobs, verify_results
 from services.scoring_constants import LOW_PARSE_CONFIDENCE_THRESHOLD
 from services.search_urls import build_search_url
 
@@ -63,6 +63,7 @@ class VerifyBatchRequest(BaseModel):
 
 @router.post("/verify/batch")
 async def start_batch_verification(request: VerifyBatchRequest):
+    prune_completed_jobs()
     job_id = str(uuid.uuid4())[:8]
     verify_jobs[job_id] = {"status": "running", "pdfs": request.pdf_ids}
 
@@ -138,6 +139,7 @@ async def reverify_source(pdf_id: str, source_id: str, request: VerifySourceRequ
 
     # Mint a job_id for this single-source run so WS broadcasts can be tagged
     # and the renderer can drop late events from a superseded run.
+    prune_completed_jobs()
     job_id = str(uuid.uuid4())[:8]
     verify_jobs[job_id] = {"status": "running", "pdfs": [pdf_id]}
 
