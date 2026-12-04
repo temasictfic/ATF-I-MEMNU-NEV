@@ -38,12 +38,18 @@ function autoUnapproveOnEdit(pdfId: string): void {
   })
 }
 
+const MAX_SOURCES_HISTORY = 100
+
 function pushHistory(pdfId: string): void {
   useSourcesStore.setState(state => {
     const history = state.historyByPdf[pdfId] ?? []
     const current = state.sourcesByPdf[pdfId] ?? []
+    const next = [...history, [...current]]
+    if (next.length > MAX_SOURCES_HISTORY) {
+      next.splice(0, next.length - MAX_SOURCES_HISTORY)
+    }
     return {
-      historyByPdf: { ...state.historyByPdf, [pdfId]: [...history, [...current]] },
+      historyByPdf: { ...state.historyByPdf, [pdfId]: next },
     }
   })
 }
@@ -287,7 +293,11 @@ export async function revertToOriginal(pdfId: string): Promise<void> {
     console.warn(`[revertToOriginal] no original sources stored for ${pdfId}`)
     return
   }
-  const cloned = original.map(s => ({ ...s, bbox: { ...s.bbox } }))
+  const cloned = original.map(s => ({
+    ...s,
+    bbox: { ...s.bbox },
+    ...(s.bboxes ? { bboxes: s.bboxes.map(b => ({ ...b })) } : {}),
+  }))
   useSourcesStore.setState(state => ({
     sourcesByPdf: { ...state.sourcesByPdf, [pdfId]: cloned },
     historyByPdf: { ...state.historyByPdf, [pdfId]: [] },
