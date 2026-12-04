@@ -185,8 +185,8 @@ export const SourceCard = memo(function SourceCard({
                     actions.toggleTag(source.id, tag)
                   }
                   if (isTitle) {
-                    const bm = result?.best_match
-                    const pct = bm ? Math.round(bm.match_details.title_similarity * 100) : null
+                    const sim = result?.best_match?.match_details?.title_similarity
+                    const pct = typeof sim === 'number' ? Math.round(sim * 100) : null
                     const label = pct != null
                       ? `${t('verification.titleShort')}: ${pct}%`
                       : `${t('verification.titleShort')}: —`
