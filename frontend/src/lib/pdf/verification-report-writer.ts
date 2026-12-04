@@ -19,6 +19,12 @@ import { STATUS_RGB, DECISION_RGB } from '../constants/colors'
 import { dbScoreRgbTuple, verifyStatusRgbTuple } from '../utils/status-helpers'
 import { getLiberationFontBytes } from './fonts'
 import { TITLE_MATCH_THRESHOLD } from '../constants/scoring'
+import {
+  TAG_ORDER,
+  effectiveDecisionTag,
+  effectiveTagOn,
+  type TagStateResultLike,
+} from '../verification/tagState'
 
 // A4
 const PAGE_W = 595.28
@@ -137,25 +143,25 @@ function buildExtras(m: ReportBestMatch, labels: ReportData['labels']): ExtraFie
   return out
 }
 
+function toTagStateResult(src: ReportSource): TagStateResultLike {
+  return {
+    problem_tags: src.problemTags,
+    best_match: src.bestMatch
+      ? {
+          authors: src.bestMatch.authors,
+          year: src.bestMatch.year,
+          journal: src.bestMatch.journal,
+          doi: src.bestMatch.doi,
+        }
+      : undefined,
+    tag_overrides: src.tagOverrides,
+    decision_tag: src.decisionTag,
+    decision_tag_override: src.decisionTagOverride,
+  }
+}
+
 function effectiveDecision(src: ReportSource): 'valid' | 'citation' | 'fabricated' {
-  if (src.decisionTagOverride) return src.decisionTagOverride
-  if (!src.bestMatch) return 'fabricated'
-  // Mirror classifyDecisionFromTags in tagState.ts — compute pill live from
-  // the current chip states so export matches what the user sees on screen.
-  const authorsOn = effectiveTagOnPdf(src, 'authors')
-  const titleOn   = effectiveTagOnPdf(src, 'title')
-  const journalOn = effectiveTagOnPdf(src, 'journal')
-  const doiOn     = effectiveTagOnPdf(src, 'doi/arXiv')
-  const authorMatches = !authorsOn, titleMatches = !titleOn
-  const journalMatches = !journalOn, doiMatches = !doiOn
-  const journalSupportsCitation = journalMatches && Boolean(src.bestMatch.journal?.trim())
-  const doiSupportsCitation =
-    doiMatches && Boolean(src.bestMatch.doi?.trim())
-  // Keep the year issue visible in the report, without letting it change the
-  // decision tag or the decision summary counts.
-  if (authorMatches && titleMatches && journalMatches) return 'valid'
-  if (titleMatches || (authorMatches && (journalSupportsCitation || doiSupportsCitation))) return 'citation'
-  return 'fabricated'
+  return effectiveDecisionTag(toTagStateResult(src))
 }
 
 // --- Helpers ---
@@ -327,29 +333,9 @@ interface TagItem {
   highestMatch?: { prefix: string; db: string; score: number; scoreText: string; scoreColor: RGB }
 }
 
-type PdfTagKey = 'authors' | 'year' | 'title' | 'journal' | 'doi/arXiv'
-const PDF_TAG_ORDER: PdfTagKey[] = ['authors', 'year', 'title', 'journal', 'doi/arXiv']
-
-function defaultTagOnPdf(src: ReportSource, tag: PdfTagKey): boolean {
-  const bm = src.bestMatch
-  const probs = src.problemTags ?? []
-  switch (tag) {
-    case 'authors':  return probs.includes('!authors')   && !!bm
-    case 'year':     return probs.includes('!year')      && !!bm
-    case 'journal':  return probs.includes('!journal')   && !!bm
-    case 'doi/arXiv':return probs.includes('!doi/arXiv') && !!bm
-    case 'title':    return probs.includes('!title')     && !!bm
-  }
-}
-
-function effectiveTagOnPdf(src: ReportSource, tag: PdfTagKey): boolean {
-  const ov = src.tagOverrides?.[tag]
-  if (ov !== undefined) return ov
-  return defaultTagOnPdf(src, tag)
-}
-
 function measureTags(src: ReportSource, labels: ReportData['labels'], bf: PDFFont): TagItem[] {
   const tags: TagItem[] = []
+  const tagResult = toTagStateResult(src)
 
   const pushChip = (text: string, onColor: RGB, on: boolean) => {
     const color = on ? onColor : COLOR_MUTED
@@ -378,8 +364,8 @@ function measureTags(src: ReportSource, labels: ReportData['labels'], bf: PDFFon
   }
 
   const leftChipsStart = tags.length
-  for (const tag of PDF_TAG_ORDER) {
-    const on = effectiveTagOnPdf(src, tag)
+  for (const tag of TAG_ORDER) {
+    const on = effectiveTagOn(tagResult, tag)
     if (!on) continue
     if (tag === 'title') {
       const pct = src.bestMatch ? Math.round(src.bestMatch.titleSimilarity * 100) : null
@@ -423,16 +409,23 @@ function measureTags(src: ReportSource, labels: ReportData['labels'], bf: PDFFon
 function tagsRowHeight(tags: TagItem[]): number {
   if (!tags.length) return 0
   const tagLh = TAG_SIZE * LH
-  // For simplicity, compute how many rows the tags need
-  let x = 0
-  let rows = 1
   const gap = 8
-  for (let i = 0; i < tags.length; i++) {
-    const needed = tags[i].width + (i > 0 ? gap : 0)
-    if (x + needed > BOX_INNER_W && x > 0) { rows++; x = tags[i].width }
-    else { x += needed }
+  const leftTags = tags.filter(t => t.align !== 'right')
+  const rightTag = tags.find(t => t.align === 'right')
+  const row0MaxW = rightTag ? Math.max(0, BOX_INNER_W - rightTag.width - gap) : BOX_INNER_W
+  let x = 0
+  let row = 0
+  for (let i = 0; i < leftTags.length; i++) {
+    const maxW = row === 0 ? row0MaxW : BOX_INNER_W
+    const needed = leftTags[i].width + (x > 0 ? gap : 0)
+    if (x + needed > maxW && x > 0) {
+      row++
+      x = leftTags[i].width
+    } else {
+      x += needed
+    }
   }
-  return rows * tagLh
+  return (row + 1) * tagLh
 }
 
 interface CardMeasure {
@@ -957,13 +950,17 @@ export async function generateVerificationReport(data: ReportData): Promise<Uint
       const rightTag = bot.tags.find(t => t.align === 'right')
       const baseY = w.y - TAG_SIZE
 
-      // Draw left-aligned tags
+      // Draw left-aligned tags (reserving space on row 0 for rightTag)
+      const row0MaxX = cx + (rightTag ? Math.max(0, BOX_INNER_W - rightTag.width - tagGap) : BOX_INNER_W)
+      let row = 0
       let tx = cx
       for (let i = 0; i < leftTags.length; i++) {
         const tag = leftTags[i]
+        const maxX = row === 0 ? row0MaxX : cx + BOX_INNER_W
         const needed = tag.width + (tx > cx ? tagGap : 0)
-        if (tx + needed > cx + BOX_INNER_W && tx > cx) {
+        if (tx + needed > maxX && tx > cx) {
           w.skip(tagLh)
+          row++
           tx = cx
         }
         if (tx > cx) tx += tagGap
