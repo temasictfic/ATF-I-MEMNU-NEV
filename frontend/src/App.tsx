@@ -31,6 +31,7 @@ export default function App() {
 
   useEffect(() => {
     document.title = t('app.windowTitle')
+    document.documentElement.lang = i18n.language
   }, [t, i18n.language])
 
   useEffect(() => {
