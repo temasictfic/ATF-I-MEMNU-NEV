@@ -419,17 +419,6 @@ async def _verify_source(
         status="in_progress",
     )
 
-    # The one place verification cleans a raw text (strip_source_noise is not
-    # idempotent, so it must run exactly once).
-    source_text = source.text if text_is_clean else strip_source_noise(source.text)
-
-    await manager.broadcast("verify_started", {
-        "pdf_id": pdf_id,
-        "source_id": source_id,
-        "source_text": source_text[:200],
-        "job_id": job_id,
-    })
-
     all_matches: list[MatchResult] = []
     databases_searched: list[str] = []
     parsed: ParsedSource | None = None
@@ -444,6 +433,17 @@ async def _verify_source(
     failure: str | None = None
 
     try:
+        # The one place verification cleans a raw text (strip_source_noise is not
+        # idempotent, so it must run exactly once).
+        source_text = source.text if text_is_clean else strip_source_noise(source.text)
+
+        await manager.broadcast("verify_started", {
+            "pdf_id": pdf_id,
+            "source_id": source_id,
+            "source_text": source_text[:200],
+            "job_id": job_id,
+        })
+
         # Load settings for API keys and enabled databases
         app_settings = get_current_settings()
         api_keys = app_settings.api_keys
