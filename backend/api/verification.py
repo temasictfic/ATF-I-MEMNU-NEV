@@ -526,6 +526,7 @@ async def score_scholar(request: ScoreScholarRequest):
     if "Google Scholar" not in existing.databases_searched:
         existing.databases_searched.append("Google Scholar")
 
+    previous_best = existing.best_match
     if scholar_matches:
         # Keep only the best Scholar candidate, mirroring how every other
         # verifier returns a single MatchResult. Replace any prior Scholar
@@ -533,18 +534,19 @@ async def score_scholar(request: ScoreScholarRequest):
         best_scholar = max(scholar_matches, key=lambda m: m.raw_score)
         existing.all_results = [m for m in existing.all_results if m.database != "Google Scholar"]
         existing.all_results.append(best_scholar)
-        if existing.best_match is None or best_scholar.raw_score > existing.best_match.raw_score:
-            existing.best_match = best_scholar
         existing.all_results.sort(key=lambda m: m.raw_score, reverse=True)
+        existing.best_match = existing.all_results[0] if existing.all_results else None
 
-    # Re-determine status with potentially new best match
-    status, problem_tags = determine_verification_status(
-        parsed, existing.best_match, existing.url_liveness
-    )
-    decision_tag = classify_decision(parsed, existing.best_match)
-    existing.status = status
-    existing.problem_tags = problem_tags
-    existing.decision_tag = decision_tag
+    # Re-determine status/tags/decision only when best_match actually changed
+    # so an empty or non-winning Scholar run does not clobber a manual override.
+    if existing.best_match is not previous_best:
+        status, problem_tags = determine_verification_status(
+            parsed, existing.best_match, existing.url_liveness
+        )
+        decision_tag = classify_decision(parsed, existing.best_match)
+        existing.status = status
+        existing.problem_tags = problem_tags
+        existing.decision_tag = decision_tag
 
     # Persist and broadcast
     settled = snapshot_settled(verify_results[request.pdf_id])
@@ -554,9 +556,9 @@ async def score_scholar(request: ScoreScholarRequest):
     await manager.broadcast("verify_source_done", {
         "pdf_id": request.pdf_id,
         "source_id": request.source_id,
-        "status": status,
-        "problem_tags": problem_tags,
-        "decision_tag": decision_tag,
+        "status": existing.status,
+        "problem_tags": existing.problem_tags,
+        "decision_tag": existing.decision_tag,
         "decision_tag_override": existing.decision_tag_override,
         "tag_overrides": existing.tag_overrides,
         "url_liveness": existing.url_liveness,
