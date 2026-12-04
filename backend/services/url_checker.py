@@ -57,7 +57,9 @@ def _ip_is_public(ip_str: str) -> bool:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
-    return not (
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not (
         ip.is_private
         or ip.is_loopback
         or ip.is_link_local
@@ -132,7 +134,7 @@ async def _is_url_safe(url: str) -> bool:
     try:
         loop = asyncio.get_running_loop()
         infos = await loop.getaddrinfo(parsed.hostname, None)
-    except (OSError, asyncio.CancelledError):
+    except OSError:
         return False
     for info in infos:
         sockaddr = info[4]
@@ -175,11 +177,14 @@ async def _check_url_with_session(session: aiohttp.ClientSession, url: str) -> b
         # HEAD attempt
         try:
             status = await _follow_safe(session, "HEAD", url)
-            if status is not None and status < 400:
+            if status is None:
+                # SSRF rejection or redirect limit exceeded — do not retry with GET.
+                return False
+            if status < 400:
                 return True
             # Some servers return 405/403/404 for HEAD — fall back to GET.
             # Other failure statuses we trust as "not alive".
-            if status is not None and status not in (405, 403, 404):
+            if status not in (405, 403, 404):
                 return False
         except aiohttp.ClientError:
             pass
