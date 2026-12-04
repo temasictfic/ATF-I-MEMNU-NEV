@@ -214,6 +214,7 @@ export function ScholarOverlayPanel({
         {overlayResizing && (
           <div
             className={styles['webview-drag-shield']}
+            data-webview-occluder=""
             onMouseUp={onEndOverlayResize}
           />
         )}

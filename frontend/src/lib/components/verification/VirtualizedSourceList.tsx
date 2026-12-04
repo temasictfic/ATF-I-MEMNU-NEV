@@ -16,7 +16,7 @@ export interface DisplayedSourceCardItem {
 interface VirtualizedSourceListProps {
   cards: DisplayedSourceCardItem[]
   cardListRef: React.RefObject<HTMLDivElement | null>
-  scrollToCardRef: React.MutableRefObject<((id: string, behavior?: ScrollBehavior) => void) | null>
+  scrollToCardRef: React.MutableRefObject<((id: string, behavior?: ScrollBehavior, align?: 'center' | 'start') => void) | null>
   selectedSourceId: string | null
   dropTargetIdx: number | null
   dragSourceId: string | null
@@ -142,13 +142,19 @@ export function VirtualizedSourceList({
   // Register imperative scroll-by-id helper so scrollCardIntoView can jump to
   // cards that are currently virtualized out of the DOM.
   useEffect(() => {
-    scrollToCardRef.current = (id: string, behavior: ScrollBehavior = 'smooth') => {
+    scrollToCardRef.current = (
+      id: string,
+      behavior: ScrollBehavior = 'smooth',
+      align: 'center' | 'start' = 'center',
+    ) => {
       const el = cardListRef.current
       if (!el) return
       const idx = cards.findIndex(c => c.source.id === id)
       if (idx === -1) return
       const h = heightsRef.current.get(id) ?? DEFAULT_CARD_HEIGHT
-      const targetTop = Math.max(0, layout.offsets[idx] - (el.clientHeight - h) / 2)
+      const targetTop = align === 'start'
+        ? Math.max(0, layout.offsets[idx] - 2)
+        : Math.max(0, layout.offsets[idx] - (el.clientHeight - h) / 2)
       el.scrollTo({ top: targetTop, behavior })
     }
     return () => {

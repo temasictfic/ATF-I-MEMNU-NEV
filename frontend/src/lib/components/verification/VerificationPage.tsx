@@ -1626,11 +1626,16 @@ export default function VerificationPage() {
     return Math.min(maxHeight, preferred)
   }
 
+  const scrollToCardRef = useRef<((id: string, behavior?: ScrollBehavior, align?: 'center' | 'start') => void) | null>(null)
+
   const scrollSelectedCardToTop = useCallback((behavior: ScrollBehavior = 'auto') => {
     if (!selectedSourceId) return
     const listEl = cardListRef.current
     const cardEl = cardRefs.current[selectedSourceId]
-    if (!cardEl) return
+    if (!cardEl) {
+      scrollToCardRef.current?.(selectedSourceId, behavior, 'start')
+      return
+    }
 
     if (!listEl || !listEl.contains(cardEl)) {
       cardEl.scrollIntoView({ behavior, block: 'start', inline: 'nearest' })
@@ -1640,8 +1645,6 @@ export default function VerificationPage() {
     const nextTop = Math.max(0, cardEl.offsetTop - listEl.offsetTop - 2)
     listEl.scrollTo({ top: nextTop, behavior })
   }, [selectedSourceId])
-
-  const scrollToCardRef = useRef<((id: string, behavior?: ScrollBehavior) => void) | null>(null)
 
   const scrollCardIntoView = useCallback((id: string, behavior: ScrollBehavior = 'smooth') => {
     const listEl = cardListRef.current
@@ -1672,13 +1675,13 @@ export default function VerificationPage() {
   }, [filteredSourceCards, scrollCardIntoView])
 
   // Right-click-on-PDF jump: after selectPdf swaps the source list, select the
-  // target source and scroll its card into view once it's mounted.
+  // target source and scroll its card into view (works even when virtualized).
   useEffect(() => {
     const pending = pendingJumpRef.current
     if (!pending) return
     if (pending.pdfId !== effectivePdfId) return
+    if (!sortedSourceCards.some(c => c.source.id === pending.sourceId)) return
     const raf = requestAnimationFrame(() => {
-      if (!cardRefs.current[pending.sourceId]) return
       useVerificationStore.getState().selectSource(pending.sourceId)
       scrollCardIntoView(pending.sourceId, 'smooth')
       pendingJumpRef.current = null
@@ -2259,12 +2262,18 @@ export default function VerificationPage() {
     }
   }, [cutoffDragging, sortedPdfs, verifyCutoffIndex, setVerifyCutoffIndex])
 
+  // Re-sync native WebView2 occluder cutout whenever floating overlays toggle.
+  useEffect(() => {
+    if (!browserOverlayOpen) return
+    browserWebviewRef.current?.syncBounds?.()
+  }, [browserOverlayOpen, overlayResizing, sortOpen, verifyToast])
+
   return (
     <div className={styles['verify-page']}>
       {/* Verification completion toast */}
       {verifyToast && (
         <div className={styles['verify-toast']} onClick={() => setVerifyToast(null)}>
-          <span className={styles['verify-toast-inner']}>{verifyToast}</span>
+          <span className={styles['verify-toast-inner']} data-webview-occluder="">{verifyToast}</span>
         </div>
       )}
 
@@ -2594,7 +2603,7 @@ export default function VerificationPage() {
                     <span className={styles['sort-caret']} aria-hidden="true">{'\u25be'}</span>
                   </button>
                   {sortOpen && (
-                    <ul className={styles['sort-menu']} role="menu">
+                    <ul className={styles['sort-menu']} role="menu" data-webview-occluder="">
                       {(['ref', 'decision', 'status', 'enabled'] as const).map(key => (
                         <li key={key} role="none">
                           <button
@@ -2630,80 +2639,81 @@ export default function VerificationPage() {
               browserOverlayOpen={browserOverlayOpen}
               cardActions={cardActions}
             />
-
-            {/* Scholar scan progress bar */}
-            {(scholarStatus === 'scanning' || scholarStatus === 'captcha') && (
-              <div className={styles['scholar-scan-bar']}>
-                <span className={styles['scholar-scan-info']}>
-                  {t('verification.scholarScanLabel')}
-                  {scholarTotal === 0 ? (
-                    <> &middot; {t('verification.scholarPreparing')}</>
-                  ) : (
-                    <>
-                      {scholarBannerInfo.pdfName && <> | {scholarBannerInfo.pdfName}</>}
-                      {' '}&middot; {scholarCurrentIndex}/{scholarTotal} {t('verification.scholarVerified')}
-                      {scholarBannerInfo.lastRefNumber != null && scholarBannerInfo.lastUpdated != null ? (
-                        <> : [{scholarBannerInfo.lastRefNumber}] {scholarBannerInfo.lastUpdated ? t('verification.scholarGotResults') : t('verification.scholarNoResults')}</>
-                      ) : scholarBannerInfo.refNumber != null ? (
-                        <> : [{scholarBannerInfo.refNumber}]</>
-                      ) : null}
-                    </>
-                  )}
-                </span>
-                {scholarStatus === 'captcha' && (
-                  <button className={styles['action-btn']} onClick={handleResumeClick}>
-                    {t('verification.scholarResume')}
-                  </button>
-                )}
-                <button className={styles['action-btn']} onClick={() => useScholarScanStore.getState().cancelScan()}>
-                  {t('verification.scholarCancel')}
-                </button>
-              </div>
-            )}
-
-            {browserOverlayOpen && (
-              <ScholarOverlayPanel
-                scholarStatus={scholarStatus}
-                browserOverlayHeight={browserOverlayHeight}
-                browserOverlayRef={browserOverlayRef}
-                browserWebviewRef={browserWebviewRef}
-                browserOverlayUrl={browserOverlayUrl}
-                browserCurrentUrl={browserCurrentUrl}
-                browserCanGoBack={browserCanGoBack}
-                browserCanGoForward={browserCanGoForward}
-                isOverlayCollapsed={isOverlayCollapsed}
-                browserZoomFactor={browserZoomFactor}
-                overlayResizing={overlayResizing}
-                findBarOpen={findBarOpen}
-                findInputRef={findInputRef}
-                findQuery={findQuery}
-                findActive={findActive}
-                findTotal={findTotal}
-                onStartOverlayResize={startOverlayResize}
-                onEndOverlayResize={() => {
-                  setOverlayResizing(false)
-                  overlayResizeStartRef.current = null
-                }}
-                onGoBack={goBrowserBack}
-                onGoForward={goBrowserForward}
-                onReload={reloadBrowserView}
-                onMaximize={maximizeOverlay}
-                onZoomOut={zoomBrowserOut}
-                onResetZoom={resetBrowserZoom}
-                onZoomIn={zoomBrowserIn}
-                onToggleFindBar={() => findBarOpen ? closeFindBar() : openFindBar()}
-                onOpenExternal={openExternal}
-                onClose={closeBrowserOverlay}
-                onFindQueryChange={(next) => {
-                  setFindQuery(next)
-                  runFindInPage(next, { findNext: false })
-                }}
-                onNavigateFind={navigateFind}
-                onCloseFindBar={closeFindBar}
-              />
-            )}
-
           </>
+        )}
+
+        {/* Scholar scan progress bar — mounted outside the active-PDF branch
+            so CAPTCHA Resume/Cancel controls stay reachable during PDF switches
+            or when no PDF is selected. */}
+        {(scholarStatus === 'scanning' || scholarStatus === 'captcha') && (
+          <div className={styles['scholar-scan-bar']}>
+            <span className={styles['scholar-scan-info']}>
+              {t('verification.scholarScanLabel')}
+              {scholarTotal === 0 ? (
+                <> &middot; {t('verification.scholarPreparing')}</>
+              ) : (
+                <>
+                  {scholarBannerInfo.pdfName && <> | {scholarBannerInfo.pdfName}</>}
+                  {' '}&middot; {scholarCurrentIndex}/{scholarTotal} {t('verification.scholarVerified')}
+                  {scholarBannerInfo.lastRefNumber != null && scholarBannerInfo.lastUpdated != null ? (
+                    <> : [{scholarBannerInfo.lastRefNumber}] {scholarBannerInfo.lastUpdated ? t('verification.scholarGotResults') : t('verification.scholarNoResults')}</>
+                  ) : scholarBannerInfo.refNumber != null ? (
+                    <> : [{scholarBannerInfo.refNumber}]</>
+                  ) : null}
+                </>
+              )}
+            </span>
+            {scholarStatus === 'captcha' && (
+              <button className={styles['action-btn']} onClick={handleResumeClick}>
+                {t('verification.scholarResume')}
+              </button>
+            )}
+            <button className={styles['action-btn']} onClick={() => useScholarScanStore.getState().cancelScan()}>
+              {t('verification.scholarCancel')}
+            </button>
+          </div>
+        )}
+
+        {browserOverlayOpen && (
+          <ScholarOverlayPanel
+            scholarStatus={scholarStatus}
+            browserOverlayHeight={browserOverlayHeight}
+            browserOverlayRef={browserOverlayRef}
+            browserWebviewRef={browserWebviewRef}
+            browserOverlayUrl={browserOverlayUrl}
+            browserCurrentUrl={browserCurrentUrl}
+            browserCanGoBack={browserCanGoBack}
+            browserCanGoForward={browserCanGoForward}
+            isOverlayCollapsed={isOverlayCollapsed}
+            browserZoomFactor={browserZoomFactor}
+            overlayResizing={overlayResizing}
+            findBarOpen={findBarOpen}
+            findInputRef={findInputRef}
+            findQuery={findQuery}
+            findActive={findActive}
+            findTotal={findTotal}
+            onStartOverlayResize={startOverlayResize}
+            onEndOverlayResize={() => {
+              setOverlayResizing(false)
+              overlayResizeStartRef.current = null
+            }}
+            onGoBack={goBrowserBack}
+            onGoForward={goBrowserForward}
+            onReload={reloadBrowserView}
+            onMaximize={maximizeOverlay}
+            onZoomOut={zoomBrowserOut}
+            onResetZoom={resetBrowserZoom}
+            onZoomIn={zoomBrowserIn}
+            onToggleFindBar={() => findBarOpen ? closeFindBar() : openFindBar()}
+            onOpenExternal={openExternal}
+            onClose={closeBrowserOverlay}
+            onFindQueryChange={(next) => {
+              setFindQuery(next)
+              runFindInPage(next, { findNext: false })
+            }}
+            onNavigateFind={navigateFind}
+            onCloseFindBar={closeFindBar}
+          />
         )}
         {/* Hidden webview for the Scholar scanner. Mounted unconditionally
             (sibling of the empty-state branches above) so switching PDFs
