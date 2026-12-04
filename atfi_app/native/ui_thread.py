@@ -48,6 +48,8 @@ class UiThread:
 
     def post(self, fn: Callable[[], Any]) -> None:
         def run() -> None:
+            if self._control.IsDisposed:
+                return
             try:
                 fn()
             except Exception:  # noqa: BLE001
@@ -67,10 +69,20 @@ def wait_task(task: Any, timeout: float) -> Any:
     WebView2 completes its tasks on the UI thread via the message loop, so
     this must never be called *on* the UI thread.
     """
-    if not task.Wait(int(timeout * 1000)):
+    try:
+        completed = task.Wait(int(timeout * 1000))
+    except Exception:
+        if getattr(task, "IsFaulted", False) and getattr(task, "Exception", None) is not None:
+            raise RuntimeError(str(task.Exception.GetBaseException().Message)) from None
+        if getattr(task, "IsCanceled", False):
+            raise RuntimeError("WebView2 operation was cancelled") from None
+        raise
+    if not completed:
         raise TimeoutError("WebView2 operation timed out")
-    if task.IsFaulted:
+    if getattr(task, "IsFaulted", False) and getattr(task, "Exception", None) is not None:
         raise RuntimeError(str(task.Exception.GetBaseException().Message))
+    if getattr(task, "IsCanceled", False):
+        raise RuntimeError("WebView2 operation was cancelled")
     try:
         return task.Result
     except AttributeError:  # non-generic Task

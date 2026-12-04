@@ -37,6 +37,7 @@ import json
 import logging
 import threading
 from typing import Any
+from urllib.parse import urlparse
 
 from Microsoft.Web.WebView2.Core import (  # type: ignore[import-not-found]
     CoreWebView2KeyEventKind,
@@ -155,21 +156,30 @@ class GuestView:
         ctrl.Visible = False
         form = manager.form
         form.Controls.Add(ctrl)
-        ctrl.BringToFront()
-        if self.background:
-            scale = manager.scale()
-            ctrl.TabStop = False
-            ctrl.Location = Point(-20000, 0)
-            ctrl.Size = Size(int(BACKGROUND_SIZE[0] * scale), int(BACKGROUND_SIZE[1] * scale))
-            ctrl.Visible = True  # off-screen but "visible", so timers aren't throttled
+        try:
+            ctrl.BringToFront()
+            if self.background:
+                scale = manager.scale()
+                ctrl.TabStop = False
+                ctrl.Location = Point(-20000, 0)
+                ctrl.Size = Size(int(BACKGROUND_SIZE[0] * scale), int(BACKGROUND_SIZE[1] * scale))
+                ctrl.Visible = True  # off-screen but "visible", so timers aren't throttled
 
-        env = manager.environment
-        controller_options = env.CreateCoreWebView2ControllerOptions()
-        if self.profile:
-            controller_options.ProfileName = self.profile
-        controller_options.IsInPrivateModeEnabled = False
-        ctrl.CoreWebView2InitializationCompleted += self._on_initialized
-        ctrl.EnsureCoreWebView2Async(env, controller_options)
+            env = manager.environment
+            controller_options = env.CreateCoreWebView2ControllerOptions()
+            if self.profile:
+                controller_options.ProfileName = self.profile
+            controller_options.IsInPrivateModeEnabled = False
+            ctrl.CoreWebView2InitializationCompleted += self._on_initialized
+            ctrl.EnsureCoreWebView2Async(env, controller_options)
+        except Exception:
+            try:
+                if not form.IsDisposed:
+                    form.Controls.Remove(ctrl)
+                ctrl.Dispose()
+            except Exception:  # noqa: BLE001
+                logger.debug("guest cleanup after init error failed", exc_info=True)
+            raise
 
     # ---- setup ---------------------------------------------------------------
 
@@ -349,8 +359,16 @@ class GuestView:
 
     def _on_resource_requested(self, sender: Any, args: Any) -> None:
         uri = str(args.Request.Uri)
-        blocked = any(host in uri for host in ("google-analytics.com", "googletagmanager.com",
-                                               "doubleclick.net", "googleadservices.com"))
+        hostname = (urlparse(uri).hostname or "").lower()
+        blocked = any(
+            hostname == domain or hostname.endswith("." + domain)
+            for domain in (
+                "google-analytics.com",
+                "googletagmanager.com",
+                "doubleclick.net",
+                "googleadservices.com",
+            )
+        )
         if blocked:
             args.Response = self.core.Environment.CreateWebResourceResponse(None, 403, "Blocked", "")
 
@@ -374,14 +392,18 @@ class GuestView:
         old_region = self.ctrl.Region
         if holes:
             region = Region(Rectangle(0, 0, w, h))
-            for hole in holes:
-                region.Exclude(
-                    Rectangle(
-                        round(hole["x"] * dpr), round(hole["y"] * dpr),
-                        round(hole["width"] * dpr), round(hole["height"] * dpr),
+            try:
+                for hole in holes:
+                    region.Exclude(
+                        Rectangle(
+                            round(hole["x"] * dpr), round(hole["y"] * dpr),
+                            round(hole["width"] * dpr), round(hole["height"] * dpr),
+                        )
                     )
-                )
-            self.ctrl.Region = region
+                self.ctrl.Region = region
+            except Exception:
+                region.Dispose()
+                raise
             if old_region is not None:
                 old_region.Dispose()
         elif old_region is not None:
@@ -403,6 +425,9 @@ class GuestView:
         if self.closed:
             return
         self.closed = True
+        if not self.ready.is_set():
+            self.failed = self.failed or "webview was closed"
+            self.ready.set()
         try:
             self.ctrl.Visible = False
         except Exception:  # noqa: BLE001
@@ -428,6 +453,10 @@ class GuestView:
 
     def _dispose(self) -> None:
         try:
+            region = self.ctrl.Region
+            if region is not None:
+                self.ctrl.Region = None
+                region.Dispose()
             if not self.manager.form.IsDisposed:
                 self.manager.form.Controls.Remove(self.ctrl)
             self.ctrl.Dispose()
@@ -438,7 +467,7 @@ class GuestView:
     def call_ui(self, method: str, args: list[Any]) -> Any:
         """Synchronous operations; runs on the UI thread once the view is ready."""
         core = self.core
-        if core is None:
+        if self.closed or core is None:
             raise RuntimeError(self.failed or "webview is not ready")
         if method == "loadURL":
             core.Navigate(str(args[0]))

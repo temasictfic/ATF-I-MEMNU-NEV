@@ -19,6 +19,7 @@ WinForms UI thread) never stalls the server's event loop.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import subprocess
@@ -233,16 +234,30 @@ def build_router(services: HostServices) -> APIRouter:
     @router.put("/pdf")
     async def write_pdf(request: Request, path: str = Query(...)) -> dict[str, bool]:
         target = _require_pdf_path(path)
-        if not target.parent.is_dir():
+        if not await asyncio.to_thread(target.parent.is_dir):
             raise HTTPException(400, "target directory does not exist")
-        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.stem}-", suffix=".pdf.tmp")
+        tmp: str | None = None
+        fh = None
         try:
-            with os.fdopen(fd, "wb") as fh:
-                async for chunk in request.stream():
-                    fh.write(chunk)
-            os.replace(tmp, target)
+            fd, tmp = await asyncio.to_thread(
+                tempfile.mkstemp, dir=target.parent, prefix=f".{target.stem}-", suffix=".pdf.tmp"
+            )
+            fh = os.fdopen(fd, "wb")
+            async for chunk in request.stream():
+                if chunk:
+                    await asyncio.to_thread(fh.write, chunk)
+            await asyncio.to_thread(fh.close)
+            fh = None
+            await asyncio.to_thread(os.replace, tmp, target)
+            tmp = None
         except Exception as exc:
-            Path(tmp).unlink(missing_ok=True)
+            if fh is not None:
+                try:
+                    await asyncio.to_thread(fh.close)
+                except OSError:
+                    pass
+            if tmp is not None:
+                Path(tmp).unlink(missing_ok=True)
             if isinstance(exc, PermissionError):
                 raise HTTPException(403, f"cannot write {target}: {exc}") from exc
             raise
