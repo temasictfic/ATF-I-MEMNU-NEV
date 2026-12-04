@@ -232,8 +232,13 @@ export function removeRectangle(pdfId: string, sourceId: string): void {
 // renumberSources, which content-rehashes the id, so the input sourceId
 // can be stale on return — callers tracking the source (e.g. selection)
 // should use the returned id.
-export function updateRectangle(pdfId: string, sourceId: string, updates: Partial<SourceRectangle>): string {
-  pushHistory(pdfId)
+export function updateRectangle(
+  pdfId: string,
+  sourceId: string,
+  updates: Partial<SourceRectangle>,
+  options?: { skipHistory?: boolean },
+): string {
+  if (!options?.skipHistory) pushHistory(pdfId)
   useSourcesStore.setState(state => ({
     sourcesByPdf: {
       ...state.sourcesByPdf,

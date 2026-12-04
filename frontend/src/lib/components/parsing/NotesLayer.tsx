@@ -323,6 +323,10 @@ function CalloutBox({
     // so dozens of idle CalloutBoxes don't run handlers on every mousemove.
     cleanupDragRef.current?.()
     const onMove = (ev: MouseEvent) => {
+      if (ev.buttons === 0) {
+        onUp(ev)
+        return
+      }
       const state = dragRef.current
       if (!state) return
       const { scale: s, pageWidth: pw, pageHeight: ph } = latestRef.current
@@ -352,24 +356,47 @@ function CalloutBox({
       }
       latestRef.current.onUpdateBbox(latestRef.current.note.id, next)
     }
-    const onUp = (ev: MouseEvent) => {
+    const clampToCurrentPage = (bbox: NoteQuad, pw: number, ph: number): NoteQuad => {
+      const width = bbox.x1 - bbox.x0
+      const height = bbox.y1 - bbox.y0
+      const x0 = Math.max(0, Math.min(bbox.x0, Math.max(0, pw - width)))
+      const y0 = Math.max(0, Math.min(bbox.y0, Math.max(0, ph - height)))
+      return { x0, y0, x1: x0 + width, y1: y0 + height }
+    }
+    const onUp = (ev?: MouseEvent) => {
       cleanupDragRef.current?.()
       cleanupDragRef.current = null
       const state = dragRef.current
       dragRef.current = null
       if (!state || state.mode !== 'move') return
-      const targetEl = document
-        .elementFromPoint(ev.clientX, ev.clientY)
-        ?.closest('[data-page-num]') as HTMLElement | null
-      if (!targetEl) return
-      const targetPageNum = Number(targetEl.dataset.pageNum)
-      if (!Number.isFinite(targetPageNum)) return
       const {
         note: latestNote,
         scale: s,
+        pageWidth: pw,
+        pageHeight: ph,
+        onUpdateBbox: updateCb,
         onMoveToPage: moveCb,
       } = latestRef.current
-      if (targetPageNum === latestNote.pageNum) return
+      if (!ev) {
+        updateCb(latestNote.id, clampToCurrentPage(latestNote.bbox, pw, ph))
+        return
+      }
+      // Use elementsFromPoint so dragging upward onto page N-1 ignores this
+      // callout (which is still a DOM child of page N) and finds page N-1 directly.
+      const stack = document.elementsFromPoint(ev.clientX, ev.clientY)
+      const targetEl = stack.find(
+        (el): el is HTMLElement =>
+          el instanceof HTMLElement && el.hasAttribute('data-page-num'),
+      ) ?? null
+      if (!targetEl) {
+        updateCb(latestNote.id, clampToCurrentPage(latestNote.bbox, pw, ph))
+        return
+      }
+      const targetPageNum = Number(targetEl.dataset.pageNum)
+      if (!Number.isFinite(targetPageNum) || targetPageNum === latestNote.pageNum) {
+        updateCb(latestNote.id, clampToCurrentPage(latestNote.bbox, pw, ph))
+        return
+      }
       const rect = targetEl.getBoundingClientRect()
       const width = latestNote.bbox.x1 - latestNote.bbox.x0
       const height = latestNote.bbox.y1 - latestNote.bbox.y0
@@ -377,8 +404,8 @@ function CalloutBox({
       let y0 = (ev.clientY - rect.top) / s - height / 2
       const targetW = rect.width / s
       const targetH = rect.height / s
-      x0 = Math.max(0, Math.min(x0, targetW - width))
-      y0 = Math.max(0, Math.min(y0, targetH - height))
+      x0 = Math.max(0, Math.min(x0, Math.max(0, targetW - width)))
+      y0 = Math.max(0, Math.min(y0, Math.max(0, targetH - height)))
       moveCb(latestNote.id, targetPageNum, {
         x0,
         y0,
@@ -386,11 +413,14 @@ function CalloutBox({
         y1: y0 + height,
       })
     }
+    const onBlur = () => onUp()
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onBlur)
     cleanupDragRef.current = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onBlur)
     }
   }
 

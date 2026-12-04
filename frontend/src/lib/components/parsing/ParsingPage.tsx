@@ -168,12 +168,12 @@ export default function ParsingPage() {
   // next render, so the effect runs in post-commit.
   useEffect(() => {
     if (!selectedNoteId) return;
-    const note = notesByPdf[selectedPdfId ?? ""]?.find(
+    const note = useNotesStore.getState().notesByPdf[selectedPdfId ?? ""]?.find(
       (n) => n.id === selectedNoteId,
     );
     if (note?.kind !== "callout") return;
     noteEditorRef.current?.focus();
-  }, [noteFocusNonce, selectedNoteId, notesByPdf, selectedPdfId]);
+  }, [noteFocusNonce, selectedNoteId, selectedPdfId]);
 
   // Document-level Delete handler for notes. Runs in the capture phase
   // so we intercept the key *before* the callout textarea performs its
@@ -191,6 +191,21 @@ export default function ParsingPage() {
       // shown; don't delete a note from there (e.g. while editing a
       // Verification card).
       if (!pageRootRef.current || pageRootRef.current.getClientRects().length === 0) return;
+      // Do not hijack Delete when the user is editing another input/textarea
+      // (e.g. Font Size or Auto-Annotate template textareas).
+      const target = e.target as HTMLElement | null;
+      if (
+        target
+        && target !== noteEditorRef.current
+        && (
+          target instanceof HTMLInputElement
+          || target instanceof HTMLTextAreaElement
+          || target instanceof HTMLSelectElement
+          || target.isContentEditable
+        )
+      ) {
+        return;
+      }
       e.preventDefault();
       beginNoteEdit(selectedPdfId);
       removeNote(selectedPdfId, selectedNoteId);
@@ -452,9 +467,12 @@ export default function ParsingPage() {
       setContainerWidth(0);
       return;
     }
-    setContainerWidth(el.clientWidth);
+    if (el.clientWidth > 0) setContainerWidth(el.clientWidth);
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
+        // Ignore 0×0 notifications fired while this tab is hidden (display:none)
+        // so switching tabs doesn't unmount and re-rasterize all PDF canvases.
+        if (entry.contentRect.width === 0 || entry.contentRect.height === 0) continue;
         setContainerWidth(entry.contentRect.width);
         setViewportHeight(entry.contentRect.height);
       }
@@ -1085,14 +1103,17 @@ export default function ParsingPage() {
     pdfId: string,
     sourceId: string,
     bbox: { x0: number; y0: number; x1: number; y1: number; page: number },
+    options?: { skipHistory?: boolean },
   ): Promise<string | null> {
     const doc = pdfDocRef.current;
     if (!doc) return sourceId;
     try {
       const text = await extractTextInBbox(doc, bbox.page, bbox);
-      if (!text) return sourceId;
-      const newId = updateRectangle(pdfId, sourceId, { text });
-      saveSources(pdfId);
+      if (!text || selectedPdfIdRef.current !== pdfId) return sourceId;
+      const newId = updateRectangle(pdfId, sourceId, { text }, options);
+      void saveSources(pdfId).catch((err) => {
+        console.error("Failed to save extracted text:", err);
+      });
       return newId;
     } catch (e) {
       console.error("Failed to extract text:", e);
@@ -1114,10 +1135,14 @@ export default function ParsingPage() {
   const pdfDocRef = useRef(pdfDoc);
   pdfDocRef.current = pdfDoc;
 
+  const windowInteractionCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { windowInteractionCleanupRef.current?.(); }, []);
+
   function onRectMouseDown(e: React.MouseEvent, source: SourceRectangle) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+    pageRootRef.current?.focus({ preventScroll: true });
     suppressPageClickRef.current = true;
     setSelectedSourceId(source.id);
     const pdfId = selectedPdfIdRef.current;
@@ -1130,9 +1155,16 @@ export default function ParsingPage() {
       origBbox: { ...source.bbox },
     };
     dragStartedRef.current = false;
+    attachWindowInteraction();
   }
 
-  const onMouseMove = useCallback((e: React.MouseEvent) => {
+  const onWindowMouseMove = useCallback((e: MouseEvent) => {
+    // If all buttons were released outside the window without firing mouseup,
+    // finish the interaction cleanly instead of sticking to the cursor.
+    if (e.buttons === 0 && (dragIntentRef.current || resizingRef.current || drawingRef.current)) {
+      finishInteractionRef.current(e);
+      return;
+    }
     const currentScale = scaleRef.current;
 
     if (dragIntentRef.current) {
@@ -1181,9 +1213,11 @@ export default function ParsingPage() {
     }
   }, []);
 
-  const onMouseUp = useCallback((e: React.MouseEvent) => {
-    // Drawing (right-click hold) should only finish on right-button release
-    if (drawingRef.current && e.button !== 2) return;
+  const onWindowMouseUp = useCallback((e?: MouseEvent) => {
+    // Drawing (right-click hold) should only finish on right-button release (or blur)
+    if (drawingRef.current && e && e.type === "mouseup" && e.button !== 2) return;
+    windowInteractionCleanupRef.current?.();
+    windowInteractionCleanupRef.current = null;
     const currentScale = scaleRef.current;
     const currentPageOffsets = pageOffsetsRef.current;
     const hadDrag = dragIntentRef.current && dragStartedRef.current;
@@ -1248,22 +1282,19 @@ export default function ParsingPage() {
             status: "edited",
           });
           setSelectedSourceId(addedId);
-          saveSources(interactionPdfId);
+          void saveSources(interactionPdfId).catch((err) => {
+            console.error("Draw save failed:", err);
+          });
           // extractAndSetText returns the post-renumber id; without
           // re-selecting it the freshly drawn box loses selection and
           // the user has to left-click it to re-select.
-          void extractAndSetText(interactionPdfId, addedId, newBbox).then((finalId) => {
-            if (finalId) setSelectedSourceId(finalId);
+          void extractAndSetText(interactionPdfId, addedId, newBbox, { skipHistory: true }).then((finalId) => {
+            if (finalId) setSelectedSourceId(prev => (prev === addedId ? finalId : prev));
           });
         }
       }
     }
 
-    // Drag/resize fire-and-forget the extract: text changes rehash the id,
-    // but neither path updates selection afterwards so the stale id never
-    // surfaces. If a future change wants to keep the dragged/resized box
-    // selected through extraction, capture the returned id like the
-    // right-click draw above.
     if (hadDrag && dragIntentRef.current) {
       const pdfId = dragIntentRef.current.pdfId;
       const draggedId = dragIntentRef.current.sourceId;
@@ -1273,21 +1304,28 @@ export default function ParsingPage() {
       const currentSources =
         useSourcesStore.getState().sourcesByPdf[pdfId] ?? [];
       const movedSource = currentSources.find((s) => s.id === draggedId);
-      if (movedSource)
-        void extractAndSetText(pdfId, draggedId, movedSource.bbox);
+      if (movedSource) {
+        void extractAndSetText(pdfId, draggedId, movedSource.bbox, { skipHistory: true }).then((finalId) => {
+          if (finalId) setSelectedSourceId(prev => (prev === draggedId ? finalId : prev));
+        });
+      }
     }
     if (hadResize) {
       const pdfId = resizingRef.current!.pdfId;
+      const resizedId = hadResize.sourceId;
       void saveSources(pdfId).catch((e) => {
         console.error("Resize save failed:", e);
       });
       const currentSources =
         useSourcesStore.getState().sourcesByPdf[pdfId] ?? [];
       const resizedSource = currentSources.find(
-        (s) => s.id === hadResize.sourceId,
+        (s) => s.id === resizedId,
       );
-      if (resizedSource)
-        void extractAndSetText(pdfId, hadResize.sourceId, resizedSource.bbox);
+      if (resizedSource) {
+        void extractAndSetText(pdfId, resizedId, resizedSource.bbox, { skipHistory: true }).then((finalId) => {
+          if (finalId) setSelectedSourceId(prev => (prev === resizedId ? finalId : prev));
+        });
+      }
     }
 
     dragIntentRef.current = null;
@@ -1297,6 +1335,22 @@ export default function ParsingPage() {
     setDrawingState(null);
   }, []);
 
+  const finishInteractionRef = useRef(onWindowMouseUp);
+  finishInteractionRef.current = onWindowMouseUp;
+
+  function attachWindowInteraction() {
+    windowInteractionCleanupRef.current?.();
+    const onBlur = () => finishInteractionRef.current();
+    window.addEventListener("mousemove", onWindowMouseMove);
+    window.addEventListener("mouseup", onWindowMouseUp);
+    window.addEventListener("blur", onBlur);
+    windowInteractionCleanupRef.current = () => {
+      window.removeEventListener("mousemove", onWindowMouseMove);
+      window.removeEventListener("mouseup", onWindowMouseUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }
+
   function onHandleMouseDown(
     e: React.MouseEvent,
     source: SourceRectangle,
@@ -1304,6 +1358,7 @@ export default function ParsingPage() {
   ) {
     e.preventDefault();
     e.stopPropagation();
+    pageRootRef.current?.focus({ preventScroll: true });
     suppressPageClickRef.current = true;
     if (!selectedPdfId) return;
     beginEdit(selectedPdfId);
@@ -1315,6 +1370,7 @@ export default function ParsingPage() {
       startY: e.clientY,
       origBbox: { ...source.bbox },
     };
+    attachWindowInteraction();
   }
 
   function onDocumentContextMenu(e: React.MouseEvent) {
@@ -1324,6 +1380,7 @@ export default function ParsingPage() {
   function onDocumentMouseDown(e: React.MouseEvent) {
     if (e.button !== 2) return;
     if (!selectedPdfId) return;
+    pageRootRef.current?.focus({ preventScroll: true });
     suppressPageClickRef.current = true;
     const docEl = viewerRef.current?.querySelector(
       "[data-viewer-document]",
@@ -1347,6 +1404,7 @@ export default function ParsingPage() {
     };
     drawingRef.current = d;
     setDrawingState(d);
+    attachWindowInteraction();
   }
 
   function onPageClick(e?: React.MouseEvent) {
@@ -1475,8 +1533,6 @@ export default function ParsingPage() {
       ref={pageRootRef}
       className={styles["parsing-page"]}
       tabIndex={-1}
-      onMouseMove={onMouseMove}
-      onMouseUp={onMouseUp}
       onKeyDown={onKeyDown}
     >
       {/* Left Panel: PDF List */}
