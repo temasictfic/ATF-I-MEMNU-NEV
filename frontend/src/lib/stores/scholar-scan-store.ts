@@ -102,7 +102,13 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
   // Build the scan queue. Each item's searchText is the NER-extracted title
   // of the source — the raw sanitized text is only used as a fallback when
   // extraction returns an empty title so the source is not silently skipped.
-  async function buildQueue(pdfId: string, sourceIds?: string[]): Promise<ScholarQueueItem[]> {
+  const NER_EXTRACT_CONCURRENCY = 4
+
+  async function buildQueue(
+    pdfId: string,
+    sourceIds?: string[],
+    generation?: number,
+  ): Promise<ScholarQueueItem[]> {
     const verStore = useVerificationStore.getState()
     const srcStore = useSourcesStore.getState()
     const results = verStore.resultsByPdf[pdfId] ?? {}
@@ -129,8 +135,16 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
       return r && (r.status === 'low' || r.status === 'medium')
     })
 
-    return Promise.all(
-      selected.map(async (s) => {
+    const items = new Array<ScholarQueueItem>(selected.length)
+    let cursor = 0
+    const workerCount = Math.min(NER_EXTRACT_CONCURRENCY, selected.length)
+
+    async function worker(): Promise<void> {
+      while (true) {
+        if (generation !== undefined && generation !== scanGeneration) return
+        const idx = cursor++
+        if (idx >= selected.length) return
+        const s = selected[idx]
         // The text shown in the card: already cleaned (sanitized once).
         const rawText = verStore.verifyTexts[s.id] ?? sanitizeSourceText(s.text)
         let searchText = ''
@@ -145,9 +159,13 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
         } else {
           searchText = sanitizeSourceTextForSearch(searchText)
         }
-        return { pdfId, sourceId: s.id, searchText, fullSourceText: rawText }
-      }),
-    )
+        items[idx] = { pdfId, sourceId: s.id, searchText, fullSourceText: rawText }
+      }
+    }
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()))
+    if (generation !== undefined && generation !== scanGeneration) return []
+    return items
   }
 
   async function runNextScan(): Promise<void> {
@@ -172,7 +190,7 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
       lastDoneUpdated: null,
     })
 
-    const queue = await buildQueue(request.pdfId, request.sourceIds)
+    const queue = await buildQueue(request.pdfId, request.sourceIds, generation)
     preparingScan = false
     if (generation !== scanGeneration) return
 

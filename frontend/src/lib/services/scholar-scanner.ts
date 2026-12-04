@@ -408,7 +408,8 @@ export class ScholarScanner {
     if (overlay) {
       try {
         await sleep(500)
-        const extraction = await overlay.executeJavaScript(POLL_AND_EXTRACT_SCRIPT)
+        if (superseded()) return
+        const extraction = await executeWithTimeout<any>(overlay, POLL_AND_EXTRACT_SCRIPT, 10_000)
         console.log('[Scholar] Overlay extraction:', JSON.stringify(extraction).substring(0, 300))
         if (extraction && Array.isArray(extraction.results)) {
           candidates = extraction.results
@@ -424,6 +425,8 @@ export class ScholarScanner {
     } catch (err) {
       console.warn('[Scholar] onCaptchaResolved failed:', err)
     }
+
+    if (superseded()) return
 
     // Fallback: overlay extraction was unavailable, so retry the search via
     // the hidden webview. Cookies for the scholar partition are now valid
@@ -673,7 +676,7 @@ export class ScholarScanner {
           // and returns as soon as either is found. Most Scholar result
           // pages resolve here in 200-500ms — the full 2.5s is only spent
           // on pages that never render (soft blocks, empty results).
-          const extraction = await view.executeJavaScript(POLL_AND_EXTRACT_SCRIPT)
+          const extraction = await executeWithTimeout<any>(view, POLL_AND_EXTRACT_SCRIPT, 10_000)
           // Stale paths must still resolve — silently returning leaves the
           // caller's promise pending forever. Empty array is the safest
           // signal: callers either check cancelRequested or score against
@@ -741,6 +744,20 @@ export class ScholarScanner {
       }
     })
   }
+}
+
+function executeWithTimeout<T>(
+  view: { executeJavaScript: (code: string) => Promise<unknown> },
+  script: string,
+  timeoutMs: number,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`executeJavaScript timeout (${timeoutMs}ms)`)), timeoutMs)
+  })
+  return Promise.race([view.executeJavaScript(script) as Promise<T>, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
 }
 
 // Singleton instance
