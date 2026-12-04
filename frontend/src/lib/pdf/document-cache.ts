@@ -37,11 +37,14 @@ const MAX_CACHED_DOCS = 5
 const cache = new Map<string, PdfDocumentEntry>()
 
 // Deduplicate in-flight loads so rapid switches don't kick off parallel
-// getDocument calls for the same file.
-const pending = new Map<string, Promise<PdfDocumentEntry>>()
-// Paths evicted while a load was still in flight, so the completing load
-// destroys the document instead of re-inserting it into the LRU cache.
-const evictedWhilePending = new Set<string>()
+// getDocument calls for the same file. Each record carries its own `cancelled`
+// flag so evicting and immediately re-importing the same path starts a fresh
+// load instead of returning a destroyed document from the evicted load.
+interface PendingLoad {
+  promise: Promise<PdfDocumentEntry>
+  cancelled: boolean
+}
+const pending = new Map<string, PendingLoad>()
 
 function touch(key: string, entry: PdfDocumentEntry): void {
   cache.delete(key)
@@ -96,16 +99,25 @@ export async function getOrLoadDocument(localPath: string): Promise<PdfDocumentE
   }
 
   const inflight = pending.get(localPath)
-  if (inflight) return inflight
+  if (inflight) return inflight.promise
 
-  evictedWhilePending.delete(localPath)
+  const record: PendingLoad = {
+    cancelled: false,
+    promise: null as unknown as Promise<PdfDocumentEntry>,
+  }
 
   const promise = (async (): Promise<PdfDocumentEntry> => {
     let doc: PDFDocumentProxy | null = null
     try {
       const bytes = await hostAPI.readPdfFile(localPath)
+      if (record.cancelled) {
+        throw new Error('PDF load cancelled by eviction')
+      }
       const pdfjsLib = getPdfjs()
       doc = await pdfjsLib.getDocument({ data: bytes }).promise
+      if (record.cancelled) {
+        throw new Error('PDF load cancelled by eviction')
+      }
 
       // Fast metadata probe: measure the first page for layout, then spot-check
       // the last page as a cheap uniformity test. Academic PDFs are overwhelmingly
@@ -144,9 +156,8 @@ export async function getOrLoadDocument(localPath: string): Promise<PdfDocumentE
         firstPageHeight: firstVp.height,
         lastPageDimensions,
       }
-      if (evictedWhilePending.delete(localPath)) {
-        destroyEntry(entry, 'evicted while loading')
-        return entry
+      if (record.cancelled) {
+        throw new Error('PDF load cancelled by eviction')
       }
       cache.set(localPath, entry)
       evictIfNeeded()
@@ -159,11 +170,14 @@ export async function getOrLoadDocument(localPath: string): Promise<PdfDocumentE
       }
       throw err
     } finally {
-      pending.delete(localPath)
+      if (pending.get(localPath) === record) {
+        pending.delete(localPath)
+      }
     }
   })()
 
-  pending.set(localPath, promise)
+  record.promise = promise
+  pending.set(localPath, record)
   return promise
 }
 
@@ -173,8 +187,10 @@ export async function getOrLoadDocument(localPath: string): Promise<PdfDocumentE
  * otherwise the doc will sit in the cache until evicted by the LRU.
  */
 export function evictDocument(localPath: string): void {
-  if (pending.has(localPath)) {
-    evictedWhilePending.add(localPath)
+  const inflight = pending.get(localPath)
+  if (inflight) {
+    inflight.cancelled = true
+    pending.delete(localPath)
   }
   const entry = cache.get(localPath)
   if (!entry) return
