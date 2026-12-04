@@ -459,9 +459,8 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
 
   startVerification: async (pdfIds) => {
     // Snapshot the pieces of state we're about to mutate optimistically so
-    // we can roll back if the backend call fails. Without this, a network
-    // error on api.verifyBatch leaves every targeted source stuck on
-    // status='in_progress' with no way to recover short of a page reload.
+    // we can roll back ONLY the targeted pdfIds/sources if the backend call
+    // fails — without clobbering concurrent updates to unrelated PDFs.
     const rollback = (() => {
       const s = get()
       return {
@@ -474,6 +473,9 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         activeJobIdByPdf: s.activeJobIdByPdf,
       }
     })()
+    let pendingJobId = ''
+    const trackedSources: string[] = []
+    const trackedPdfs: string[] = pdfIds.slice()
     try {
       const { verifyTexts, enabledSources, sourceOrder } = get()
       const texts: Record<string, string> = {}
@@ -528,14 +530,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       // backend job_id (which is an 8-char UUID), so events with the OLD
       // job_id are dropped. Replaced with the real job_id once the API
       // returns. See the WS handlers' job-id check.
-      const pendingJobId = `pending-${Math.random().toString(36).slice(2)}`
-
-      // Track which (pdfId, sourceId) we install the sentinel for so we can
-      // safely replace just those entries after the API resolves, without
-      // clobbering activeJobIdBySource entries set by an unrelated concurrent
-      // start* action.
-      const trackedSources: string[] = []
-      const trackedPdfs: string[] = pdfIds.slice()
+      pendingJobId = `pending-${Math.random().toString(36).slice(2)}`
 
       // Clear progress and summaries BEFORE the API call so we don't
       // race with WebSocket events that arrive during the await.
@@ -543,7 +538,9 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       // enabled sources so dots appear immediately.
       set(state => {
         const summaries = { ...state.summaries }
-        const newProgress: Record<string, { currentDb: string | null; checkedDbs: DbCheckEntry[] }> = {}
+        const newProgress: Record<string, { currentDb: string | null; checkedDbs: DbCheckEntry[] }> = {
+          ...state.sourceProgress,
+        }
         const newResults: Record<string, Record<string, VerificationResult>> = { ...state.resultsByPdf }
         const newPriorResults: Record<string, Record<string, VerificationResult>> = { ...state.priorResultsByPdf }
         // Clear cancelled flags for sources we are about to re-run so late
@@ -638,7 +635,47 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       return true
     } catch (e) {
       console.error('Failed to start verification:', e)
-      set(rollback)
+      if (pendingJobId) {
+        set(state => {
+          const summaries = { ...state.summaries }
+          const resultsByPdf = { ...state.resultsByPdf }
+          const priorResultsByPdf = { ...state.priorResultsByPdf }
+          const activeJobIdByPdf = { ...state.activeJobIdByPdf }
+          const sourceProgress = { ...state.sourceProgress }
+          const cancelledSourceIds = new Set(state.cancelledSourceIds)
+          const activeJobIdBySource = { ...state.activeJobIdBySource }
+
+          for (const id of trackedPdfs) {
+            if (state.activeJobIdByPdf[id] !== pendingJobId) continue
+            if (id in rollback.summaries) summaries[id] = rollback.summaries[id]
+            else delete summaries[id]
+            if (id in rollback.resultsByPdf) resultsByPdf[id] = rollback.resultsByPdf[id]
+            else delete resultsByPdf[id]
+            if (id in rollback.priorResultsByPdf) priorResultsByPdf[id] = rollback.priorResultsByPdf[id]
+            else delete priorResultsByPdf[id]
+            if (id in rollback.activeJobIdByPdf) activeJobIdByPdf[id] = rollback.activeJobIdByPdf[id]
+            else delete activeJobIdByPdf[id]
+          }
+          for (const sid of trackedSources) {
+            if (state.activeJobIdBySource[sid] !== pendingJobId) continue
+            if (sid in rollback.sourceProgress) sourceProgress[sid] = rollback.sourceProgress[sid]
+            else delete sourceProgress[sid]
+            if (rollback.cancelledSourceIds.has(sid)) cancelledSourceIds.add(sid)
+            else cancelledSourceIds.delete(sid)
+            if (sid in rollback.activeJobIdBySource) activeJobIdBySource[sid] = rollback.activeJobIdBySource[sid]
+            else delete activeJobIdBySource[sid]
+          }
+          return {
+            summaries,
+            resultsByPdf,
+            priorResultsByPdf,
+            activeJobIdByPdf,
+            sourceProgress,
+            cancelledSourceIds,
+            activeJobIdBySource,
+          }
+        })
+      }
       return false
     }
   },
@@ -656,6 +693,8 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         activeJobIdByPdf: s.activeJobIdByPdf,
       }
     })()
+    let pendingJobId = ''
+    let trackedSources: string[] = []
     try {
       const { verifyTexts, enabledSources, sourceOrder, resultsByPdf } = get()
       const texts: Record<string, string> = {}
@@ -710,7 +749,8 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
 
       // Sentinel job_id installed before the API call — see startVerification
       // for the rationale. Replaced with the real job_id after the response.
-      const pendingJobId = `pending-${Math.random().toString(36).slice(2)}`
+      pendingJobId = `pending-${Math.random().toString(36).slice(2)}`
+      trackedSources = includeIds.slice()
 
       set(state => {
         const pdfResults = { ...(state.resultsByPdf[pdfId] ?? {}) }
@@ -806,7 +846,46 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       return true
     } catch (e) {
       console.error('Failed to start non-high PDF verification:', e)
-      set(rollback)
+      if (pendingJobId) {
+        set(state => {
+          const summaries = { ...state.summaries }
+          const resultsByPdf = { ...state.resultsByPdf }
+          const priorResultsByPdf = { ...state.priorResultsByPdf }
+          const activeJobIdByPdf = { ...state.activeJobIdByPdf }
+          const sourceProgress = { ...state.sourceProgress }
+          const cancelledSourceIds = new Set(state.cancelledSourceIds)
+          const activeJobIdBySource = { ...state.activeJobIdBySource }
+
+          if (state.activeJobIdByPdf[pdfId] === pendingJobId) {
+            if (pdfId in rollback.summaries) summaries[pdfId] = rollback.summaries[pdfId]
+            else delete summaries[pdfId]
+            if (pdfId in rollback.resultsByPdf) resultsByPdf[pdfId] = rollback.resultsByPdf[pdfId]
+            else delete resultsByPdf[pdfId]
+            if (pdfId in rollback.priorResultsByPdf) priorResultsByPdf[pdfId] = rollback.priorResultsByPdf[pdfId]
+            else delete priorResultsByPdf[pdfId]
+            if (pdfId in rollback.activeJobIdByPdf) activeJobIdByPdf[pdfId] = rollback.activeJobIdByPdf[pdfId]
+            else delete activeJobIdByPdf[pdfId]
+          }
+          for (const sid of trackedSources) {
+            if (state.activeJobIdBySource[sid] !== pendingJobId) continue
+            if (sid in rollback.sourceProgress) sourceProgress[sid] = rollback.sourceProgress[sid]
+            else delete sourceProgress[sid]
+            if (rollback.cancelledSourceIds.has(sid)) cancelledSourceIds.add(sid)
+            else cancelledSourceIds.delete(sid)
+            if (sid in rollback.activeJobIdBySource) activeJobIdBySource[sid] = rollback.activeJobIdBySource[sid]
+            else delete activeJobIdBySource[sid]
+          }
+          return {
+            summaries,
+            resultsByPdf,
+            priorResultsByPdf,
+            activeJobIdByPdf,
+            sourceProgress,
+            cancelledSourceIds,
+            activeJobIdBySource,
+          }
+        })
+      }
       return false
     }
   },
@@ -842,6 +921,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         activeJobIdBySource: s.activeJobIdBySource,
       }
     })()
+    let pendingJobId = ''
     try {
       // Init a mini batch for single verify logging
 
@@ -849,7 +929,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       // verify_source_done from a just-cancelled prior run (which carries
       // the old job_id) gets dropped by the WS-handler filter — closing
       // the cancel-then-reverify race.
-      const pendingJobId = `pending-${Math.random().toString(36).slice(2)}`
+      pendingJobId = `pending-${Math.random().toString(36).slice(2)}`
 
       set(state => {
         const nextCancelled = new Set(state.cancelledSourceIds)
@@ -913,7 +993,40 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       return true
     } catch (e) {
       console.error('Failed to verify source:', e)
-      set(rollback)
+      if (pendingJobId) {
+        set(state => {
+          if (state.activeJobIdBySource[sourceId] !== pendingJobId) return state
+          const nextPdfResults = { ...(state.resultsByPdf[pdfId] ?? {}) }
+          const prevResult = rollback.resultsByPdf[pdfId]?.[sourceId]
+          if (prevResult !== undefined) nextPdfResults[sourceId] = prevResult
+          else delete nextPdfResults[sourceId]
+
+          const sourceProgress = { ...state.sourceProgress }
+          if (sourceId in rollback.sourceProgress) sourceProgress[sourceId] = rollback.sourceProgress[sourceId]
+          else delete sourceProgress[sourceId]
+
+          const cancelledSourceIds = new Set(state.cancelledSourceIds)
+          if (rollback.cancelledSourceIds.has(sourceId)) cancelledSourceIds.add(sourceId)
+          else cancelledSourceIds.delete(sourceId)
+
+          const nextPdfPrior = { ...(state.priorResultsByPdf[pdfId] ?? {}) }
+          const prevPrior = rollback.priorResultsByPdf[pdfId]?.[sourceId]
+          if (prevPrior !== undefined) nextPdfPrior[sourceId] = prevPrior
+          else delete nextPdfPrior[sourceId]
+
+          const activeJobIdBySource = { ...state.activeJobIdBySource }
+          if (sourceId in rollback.activeJobIdBySource) activeJobIdBySource[sourceId] = rollback.activeJobIdBySource[sourceId]
+          else delete activeJobIdBySource[sourceId]
+
+          return {
+            resultsByPdf: { ...state.resultsByPdf, [pdfId]: nextPdfResults },
+            sourceProgress,
+            cancelledSourceIds,
+            priorResultsByPdf: { ...state.priorResultsByPdf, [pdfId]: nextPdfPrior },
+            activeJobIdBySource,
+          }
+        })
+      }
       return false
     }
   },
@@ -1253,23 +1366,31 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
           else if (r.status === 'medium') medium++
           else if (r.status === 'low') low++
         }
-        set(state => ({
-          resultsByPdf: { ...state.resultsByPdf, [pdfId]: results },
-          summaries: {
-            ...state.summaries,
-            [pdfId]: {
-              pdf_id: pdfId,
-              high, medium, low,
-              in_progress: 0,
-              total: count,
-              completed: true,
+        set(state => {
+          // Re-check after the await in case verification started while the
+          // cache GET was in flight.
+          if (state.summaries[pdfId]?.completed === false) return state
+          return {
+            resultsByPdf: { ...state.resultsByPdf, [pdfId]: results },
+            summaries: {
+              ...state.summaries,
+              [pdfId]: {
+                pdf_id: pdfId,
+                high, medium, low,
+                in_progress: 0,
+                total: count,
+                completed: true,
+              },
             },
-          },
-        }))
+          }
+        })
       } else {
-        set(state => ({
-          resultsByPdf: { ...state.resultsByPdf, [pdfId]: results },
-        }))
+        set(state => {
+          if (state.summaries[pdfId]?.completed === false) return state
+          return {
+            resultsByPdf: { ...state.resultsByPdf, [pdfId]: results },
+          }
+        })
       }
     } catch (e) {
       console.error('Failed to load results:', e)
