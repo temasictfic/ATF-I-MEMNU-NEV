@@ -212,7 +212,7 @@ async function loadLatestRelease() {
 
     if (hiddenAssetCount > 0) {
       assetFilterInfo.hidden = false;
-      assetFilterInfo.textContent = `${hiddenAssetCount} technical updater file(s) hidden (latest*.yml / *.blockmap).`;
+      assetFilterInfo.textContent = `${hiddenAssetCount} technical updater/checksum file(s) hidden (SHA256SUMS).`;
     } else {
       assetFilterInfo.hidden = true;
       assetFilterInfo.textContent = "";
