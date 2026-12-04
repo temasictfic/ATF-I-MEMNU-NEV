@@ -9,6 +9,7 @@ from services.openaire_token_manager import (
     exchange_refresh_token,
     get_runtime_status,
     invalidate_cache,
+    seed_token_cache,
 )
 from services.settings_store import get_current_settings, save_settings_async
 
@@ -185,19 +186,22 @@ async def validate_openaire_token(payload: OpenaireValidateRequest):
         return {"valid": False, "error": "Token is empty."}
 
     try:
-        await exchange_refresh_token(token)
+        data = await exchange_refresh_token(token)
     except RuntimeError as exc:
         return {"valid": False, "error": str(exc)}
 
+    rotated = data.get("refresh_token")
+    effective_token = rotated.strip() if isinstance(rotated, str) and rotated.strip() else token
+
     current = get_current_settings()
     updated_keys = dict(current.api_keys)
-    updated_keys["openaire"] = token
+    updated_keys["openaire"] = effective_token
     updated = current.model_copy(update={
         "api_keys": updated_keys,
         "openaire_token_saved_at": datetime.now(timezone.utc).date().isoformat(),
     })
     await save_settings_async(updated)
-    invalidate_cache()
+    await seed_token_cache(effective_token, data)
     rate_limiter.unpark("api.openaire.eu")
 
     return {"valid": True, "settings": updated.model_dump()}
@@ -224,6 +228,6 @@ async def disconnect_openaire():
         "api_keys": updated_keys,
         "openaire_token_saved_at": "",
     })
-    await save_settings_async(updated)
     invalidate_cache()
+    await save_settings_async(updated)
     return updated.model_dump()
