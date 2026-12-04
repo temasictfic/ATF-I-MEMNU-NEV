@@ -158,7 +158,7 @@ async def _search_query(
             if not item or isinstance(item, str):
                 continue
             match = _item_to_match(item, pmid, source)
-            if match and (best is None or match.score > best.score):
+            if match and (best is None or match.raw_score > best.raw_score):
                 best = match
         return best
 

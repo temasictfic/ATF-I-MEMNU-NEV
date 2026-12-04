@@ -117,7 +117,7 @@ async def _fetch_best_match(
         best: MatchResult | None = None
         for paper in papers[:5]:
             match = _paper_to_match(paper, source)
-            if match and (best is None or match.score > best.score):
+            if match and (best is None or match.raw_score > best.raw_score):
                 best = match
         return best
 

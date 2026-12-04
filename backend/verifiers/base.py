@@ -177,7 +177,7 @@ async def _fetch_best_match(
         best: MatchResult | None = None
         for doc in docs[:5]:
             match = _doc_to_match(doc, source)
-            if match and (best is None or match.score > best.score):
+            if match and (best is None or match.raw_score > best.raw_score):
                 best = match
         return best
 

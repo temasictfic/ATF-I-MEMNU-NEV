@@ -13,7 +13,7 @@ at https://developer.clarivate.com/.
 
 import time
 from typing import Any
-from urllib.parse import quote
+from services.search_urls import build_search_url
 
 import aiohttp
 from models.source import ParsedSource
@@ -234,7 +234,7 @@ async def _query(
         best: MatchResult | None = None
         for hit in hits[:5]:
             match = _hit_to_match(hit, source)
-            if match and (best is None or match.score > best.score):
+            if match and (best is None or match.raw_score > best.raw_score):
                 best = match
         return best
 
@@ -313,7 +313,7 @@ def _hit_to_match(hit: dict[str, Any], source: ParsedSource) -> MatchResult | No
         "doi": doi,
         "journal": journal,
         "url": url,
-        "search_url": f"https://www.webofscience.com/wos/woscc/basic-search?type=general&value={quote(search_query)}",
+        "search_url": build_search_url("Web of Science", search_query),
         "volume": volume,
         "issue": issue,
         "pages": pages,

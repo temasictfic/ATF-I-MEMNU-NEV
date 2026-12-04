@@ -135,7 +135,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
     best: MatchResult | None = None
     for variant in variants:
         result = await _fetch_best_match(session, variant, source)
-        if result and (best is None or result.score > best.score):
+        if result and (best is None or result.raw_score > best.raw_score):
             best = result
         if best and (best.score >= 1.0 or (best.score >= 0.95 and best.match_details.url_match)):
             break
@@ -162,7 +162,7 @@ async def _fetch_best_match(
         best: MatchResult | None = None
         for item in items[:5]:
             match = _item_to_match(item, source)
-            if match and (best is None or match.score > best.score):
+            if match and (best is None or match.raw_score > best.raw_score):
                 best = match
         return best
 

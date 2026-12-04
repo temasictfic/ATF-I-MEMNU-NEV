@@ -164,7 +164,7 @@ def _parse_atom_response(xml_text: str, source: ParsedSource) -> MatchResult | N
         }
 
         match = score_match(source, candidate)
-        if match and (best is None or match.score > best.score):
+        if match and (best is None or match.raw_score > best.raw_score):
             best = match
 
     return best

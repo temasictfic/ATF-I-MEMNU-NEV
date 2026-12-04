@@ -63,7 +63,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
         best: MatchResult | None = None
         for hit in hits[:5]:
             match = _hit_to_match(hit, source, search_url)
-            if match and (best is None or match.score > best.score):
+            if match and (best is None or match.raw_score > best.raw_score):
                 best = match
         return best
 

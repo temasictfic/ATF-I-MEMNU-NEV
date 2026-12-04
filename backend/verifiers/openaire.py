@@ -173,7 +173,7 @@ async def _fetch_best_match(
         best: MatchResult | None = None
         for item in results[:5]:
             match = _item_to_match(item, source)
-            if match and (best is None or match.score > best.score):
+            if match and (best is None or match.raw_score > best.raw_score):
                 best = match
         return best
 
