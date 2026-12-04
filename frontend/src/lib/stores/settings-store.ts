@@ -138,11 +138,18 @@ function _debouncedSave(
     }
     try {
       const s = await api.updateSettings(patch)
+      const hasPending = _pendingFields.size > 0
       useSettingsStore.setState({
         settings: _mergeServerSettings(s),
-        saveStatus: _pendingFields.size > 0 ? 'saving' : 'saved',
+        saveStatus: hasPending ? 'saving' : 'saved',
       })
-      _savedTimer = setTimeout(() => useSettingsStore.setState({ saveStatus: 'idle' }), SETTINGS_SAVED_FLASH_MS)
+      if (!hasPending) {
+        _savedTimer = setTimeout(() => {
+          if (_pendingFields.size === 0) {
+            useSettingsStore.setState({ saveStatus: 'idle' })
+          }
+        }, SETTINGS_SAVED_FLASH_MS)
+      }
     } catch (e) {
       console.error('Failed to auto-save settings:', e)
       // Re-queue the fields so the next edit (or retry) tries again.
@@ -152,6 +159,8 @@ function _debouncedSave(
     }
   }, delayMs)
 }
+
+let _exclusionReloadSeq = 0
 
 // Runs a granular database operation: surfaces save status flashes and
 // syncs the renderer state to the backend's authoritative response. The
@@ -246,6 +255,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   },
 
   reloadExclusionList: async () => {
+    const seq = ++_exclusionReloadSeq
     const url = get().settings.exclusion_list_url
     if (!url) {
       set({ exclusionEntries: [], exclusionLoadError: null, exclusionFromCache: false })
@@ -253,6 +263,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     }
     try {
       const result = await hostAPI.fetchExclusionList(url)
+      if (seq !== _exclusionReloadSeq) return
       if (result.text !== null) {
         set({
           exclusionEntries: parseExclusionList(result.text),
@@ -270,6 +281,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
         })
       }
     } catch (err) {
+      if (seq !== _exclusionReloadSeq) return
       console.error('Failed to fetch exclusion list:', err)
       set({ exclusionEntries: [], exclusionLoadError: 'fetch_failed', exclusionFromCache: false })
     }
