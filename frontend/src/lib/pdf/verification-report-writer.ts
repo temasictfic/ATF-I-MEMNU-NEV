@@ -238,9 +238,9 @@ class PW {
   newPage() { this.pg = this.doc.addPage([PAGE_W, PAGE_H]); this.y = PAGE_H - MARGIN_T }
   ensure(h: number) { if (this.y - h < MARGIN_B) this.newPage() }
 
-  text(s: string, x: number, sz: number, font: PDFFont, color: RGB) {
+  text(s: string, x: number, sz: number, font: PDFFont, color: RGB, noBreak = false) {
     const lh = sz * LH
-    this.ensure(lh)
+    if (!noBreak) this.ensure(lh)
     this.pg.drawText(san(s), { x, y: this.y - sz, size: sz, font, color })
     this.y -= lh
   }
@@ -838,10 +838,27 @@ export async function generateVerificationReport(data: ReportData): Promise<Uint
   // --- Sources --- preserve caller-provided order (matches middle-pane sort).
   const sorted = data.sources
 
+  const maxBoxH = PAGE_H - MARGIN_T - MARGIN_B
+
   for (const src of sorted) {
     const top = measureTop(src, rf, bf)
     const bot = measureBottom(src, labels, rf, bf, includeBibliographic)
-    const totalBoxH = BOX_PAD + top.height + 4 + 0.5 + 4 + bot.height + BOX_PAD
+    let totalBoxH = BOX_PAD + top.height + 4 + 0.5 + 4 + bot.height + BOX_PAD
+    // If a single source box is taller than the entire printable page height
+    // (e.g., an accidentally huge citation box), trim excess reference lines
+    // with an ellipsis so the box fits cleanly inside its border on one page.
+    if (totalBoxH > maxBoxH && top.refLines.length > 1) {
+      const smallLh = SMALL_SIZE * LH
+      const overflow = totalBoxH - maxBoxH
+      const linesToDrop = Math.min(top.refLines.length - 1, Math.ceil(overflow / smallLh))
+      if (linesToDrop > 0) {
+        top.refLines = top.refLines.slice(0, top.refLines.length - linesToDrop)
+        const lastIdx = top.refLines.length - 1
+        top.refLines[lastIdx] = `${top.refLines[lastIdx].replace(/\s+$/, '')} ...`
+        top.height = Math.max(BODY_SIZE * LH, top.height - linesToDrop * smallLh)
+        totalBoxH = BOX_PAD + top.height + 4 + 0.5 + 4 + bot.height + BOX_PAD
+      }
+    }
     const boxX = MARGIN_L
     const boxW = CONTENT_W
 
@@ -889,7 +906,7 @@ export async function generateVerificationReport(data: ReportData): Promise<Uint
       // of the source text (past the [N] badge) instead of sliding
       // back under the badge.
       for (let i = 1; i < top.refLines.length; i++) {
-        w.text(top.refLines[i], textX, SMALL_SIZE, rf, COLOR_TEXT)
+        w.text(top.refLines[i], textX, SMALL_SIZE, rf, COLOR_TEXT, true)
       }
 
       // Google Scholar + Google Search links sit at the end of the citation
@@ -999,18 +1016,18 @@ export async function generateVerificationReport(data: ReportData): Promise<Uint
 
       // Title
       for (const line of card.titleLines)
-        w.text(line, ccx, SMALL_SIZE, bf, COLOR_DARK)
+        w.text(line, ccx, SMALL_SIZE, bf, COLOR_DARK, true)
 
       // Authors
       if (card.authorLines.length) {
         w.skip(2)
-        for (const line of card.authorLines) w.text(line, ccx, SMALL_SIZE, rf, COLOR_MUTED)
+        for (const line of card.authorLines) w.text(line, ccx, SMALL_SIZE, rf, COLOR_MUTED, true)
       }
 
       // Journal
       if (card.journalLines.length) {
         w.skip(2)
-        for (const line of card.journalLines) w.text(line, ccx, SMALL_SIZE, rf, COLOR_SOURCE)
+        for (const line of card.journalLines) w.text(line, ccx, SMALL_SIZE, rf, COLOR_SOURCE, true)
       }
 
       // Year | DOI
@@ -1024,7 +1041,7 @@ export async function generateVerificationReport(data: ReportData): Promise<Uint
           w.pg.drawText(san(doiPart), { x: ccx + yw, y: w.y - SMALL_SIZE, size: SMALL_SIZE, font: rf, color: COLOR_LINK })
           w.skip(SMALL_SIZE * LH)
         } else {
-          w.text(card.metaLine, ccx, SMALL_SIZE, rf, COLOR_MUTED)
+          w.text(card.metaLine, ccx, SMALL_SIZE, rf, COLOR_MUTED, true)
         }
       }
 

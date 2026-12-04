@@ -39,6 +39,9 @@ const cache = new Map<string, PdfDocumentEntry>()
 // Deduplicate in-flight loads so rapid switches don't kick off parallel
 // getDocument calls for the same file.
 const pending = new Map<string, Promise<PdfDocumentEntry>>()
+// Paths evicted while a load was still in flight, so the completing load
+// destroys the document instead of re-inserting it into the LRU cache.
+const evictedWhilePending = new Set<string>()
 
 function touch(key: string, entry: PdfDocumentEntry): void {
   cache.delete(key)
@@ -95,11 +98,14 @@ export async function getOrLoadDocument(localPath: string): Promise<PdfDocumentE
   const inflight = pending.get(localPath)
   if (inflight) return inflight
 
+  evictedWhilePending.delete(localPath)
+
   const promise = (async (): Promise<PdfDocumentEntry> => {
+    let doc: PDFDocumentProxy | null = null
     try {
       const bytes = await hostAPI.readPdfFile(localPath)
       const pdfjsLib = getPdfjs()
-      const doc = await pdfjsLib.getDocument({ data: bytes }).promise
+      doc = await pdfjsLib.getDocument({ data: bytes }).promise
 
       // Fast metadata probe: measure the first page for layout, then spot-check
       // the last page as a cheap uniformity test. Academic PDFs are overwhelmingly
@@ -107,14 +113,22 @@ export async function getOrLoadDocument(localPath: string): Promise<PdfDocumentE
       // against the critical rasterization path and was the single biggest
       // source of perceived lag on switch.
       const firstPage = await doc.getPage(1)
-      const firstVp = firstPage.getViewport({ scale: SCALE })
-      firstPage.cleanup()
+      let firstVp: { width: number; height: number }
+      try {
+        firstVp = firstPage.getViewport({ scale: SCALE })
+      } finally {
+        firstPage.cleanup()
+      }
 
       let lastPageDimensions: { width: number; height: number } | null = null
       if (doc.numPages > 1) {
         const lastPage = await doc.getPage(doc.numPages)
-        const lastVp = lastPage.getViewport({ scale: SCALE })
-        lastPage.cleanup()
+        let lastVp: { width: number; height: number }
+        try {
+          lastVp = lastPage.getViewport({ scale: SCALE })
+        } finally {
+          lastPage.cleanup()
+        }
         if (
           Math.abs(lastVp.width - firstVp.width) > 1
           || Math.abs(lastVp.height - firstVp.height) > 1
@@ -130,9 +144,20 @@ export async function getOrLoadDocument(localPath: string): Promise<PdfDocumentE
         firstPageHeight: firstVp.height,
         lastPageDimensions,
       }
+      if (evictedWhilePending.delete(localPath)) {
+        destroyEntry(entry, 'evicted while loading')
+        return entry
+      }
       cache.set(localPath, entry)
       evictIfNeeded()
       return entry
+    } catch (err) {
+      if (doc) {
+        doc.loadingTask?.destroy().catch(() => {
+          // ignore teardown errors on partial load failure
+        })
+      }
+      throw err
     } finally {
       pending.delete(localPath)
     }
@@ -148,6 +173,9 @@ export async function getOrLoadDocument(localPath: string): Promise<PdfDocumentE
  * otherwise the doc will sit in the cache until evicted by the LRU.
  */
 export function evictDocument(localPath: string): void {
+  if (pending.has(localPath)) {
+    evictedWhilePending.add(localPath)
+  }
   const entry = cache.get(localPath)
   if (!entry) return
   cache.delete(localPath)

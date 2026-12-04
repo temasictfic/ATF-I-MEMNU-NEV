@@ -1089,6 +1089,10 @@ export default function ParsingPage() {
   selectedPdfIdRef.current = selectedPdfId;
   const pageOffsetsRef = useRef(pageOffsets);
   pageOffsetsRef.current = pageOffsets;
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+  const maxPageWidthRef = useRef(maxPageWidth);
+  maxPageWidthRef.current = maxPageWidth;
   const pdfDocRef = useRef(pdfDoc);
   pdfDocRef.current = pdfDoc;
 
@@ -1200,14 +1204,20 @@ export default function ParsingPage() {
         }
         const pageY0 = pdfY0 - currentPageOffsets[targetPage];
         const pageY1 = pdfY1 - currentPageOffsets[targetPage];
+        const targetPageObj = pagesRef.current[targetPage];
+        const pageLeftOffset = targetPageObj
+          ? (maxPageWidthRef.current - targetPageObj.width) / 2
+          : 0;
+        const pageX0 = pdfX0 - pageLeftOffset;
+        const pageX1 = pdfX1 - pageLeftOffset;
 
-        if (pdfX1 - pdfX0 > 5 && pdfY1 - pdfY0 > 5) {
+        if (pageX1 - pageX0 > 5 && pdfY1 - pdfY0 > 5) {
           const counter = ++manualCounterRef.current;
           const newId = `${interactionPdfId}_ref_manual_${counter}`;
           const newBbox = {
-            x0: pdfX0,
+            x0: pageX0,
             y0: pageY0,
-            x1: pdfX1,
+            x1: pageX1,
             y1: pageY1,
             page: targetPage,
           };
@@ -1880,7 +1890,7 @@ export default function ParsingPage() {
                         key={source.id}
                         className={`${styles["source-rect"]} ${selectedSourceId === source.id ? styles["source-selected"] : ""}`}
                         style={{
-                          left: source.bbox.x0 * scale,
+                          left: ((maxPageWidth - page.width) / 2 + source.bbox.x0) * scale,
                           top: (pageOffsets[idx] + source.bbox.y0) * scale,
                           width: (source.bbox.x1 - source.bbox.x0) * scale,
                           height: (source.bbox.y1 - source.bbox.y0) * scale,
@@ -1914,7 +1924,7 @@ export default function ParsingPage() {
                             key={`${source.id}_page${bbox.page}`}
                             className={`${styles["source-rect"]} ${styles["source-rect-continuation"]} ${selectedSourceId === source.id ? styles["source-selected"] : ""}`}
                             style={{
-                              left: bbox.x0 * scale,
+                              left: ((maxPageWidth - page.width) / 2 + bbox.x0) * scale,
                               top: (pageOffsets[idx] + bbox.y0) * scale,
                               width: (bbox.x1 - bbox.x0) * scale,
                               height: (bbox.y1 - bbox.y0) * scale,
