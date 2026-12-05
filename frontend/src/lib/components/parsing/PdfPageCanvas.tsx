@@ -20,6 +20,7 @@ export const PdfPageCanvas = React.memo(function PdfPageCanvas({ doc, pageNum, z
   const textLayerRef = useRef<HTMLDivElement | null>(null)
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const cleanupListenersRef = useRef<(() => void) | null>(null)
+  const activeRenderPromiseRef = useRef<Promise<void> | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -29,20 +30,35 @@ export const PdfPageCanvas = React.memo(function PdfPageCanvas({ doc, pageNum, z
 
     ;(async () => {
       const pdfjsLib = getPdfjs()
+      const prevRender = activeRenderPromiseRef.current
+      if (prevRender) {
+        await prevRender.catch(() => {})
+        if (cancelled) return
+      }
+
       pageProxy = await doc.getPage(pageNum)
-      if (cancelled || !pageProxy) return
+      if (cancelled) {
+        pageProxy?.cleanup()
+        return
+      }
+      if (!pageProxy) return
 
       const viewport = pageProxy.getViewport({ scale: SCALE })
 
       const canvas = canvasRef.current
       const textContainer = textLayerRef.current
       const wrapper = wrapperRef.current
-      if (!canvas || !textContainer || !wrapper) return
+      if (!canvas || !textContainer || !wrapper) {
+        pageProxy.cleanup()
+        return
+      }
 
-      // Size the canvas to the viewport's natural pixel resolution; the user
-      // zoom is applied via CSS so glyphs stay crisp.
-      canvas.width = Math.floor(viewport.width)
-      canvas.height = Math.floor(viewport.height)
+      // Size the canvas backing store by devicePixelRatio (capped at 2x) while
+      // keeping CSS dimensions at the natural viewport size so glyphs stay crisp
+      // on HiDPI displays and user zoom continues to apply via CSS transform.
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      canvas.width = Math.floor(viewport.width * dpr)
+      canvas.height = Math.floor(viewport.height * dpr)
       canvas.style.width = `${viewport.width}px`
       canvas.style.height = `${viewport.height}px`
 
@@ -62,23 +78,38 @@ export const PdfPageCanvas = React.memo(function PdfPageCanvas({ doc, pageNum, z
       wrapper.style.height = `${viewport.height}px`
 
       const ctx = canvas.getContext('2d')
-      if (!ctx) return
+      if (!ctx) {
+        pageProxy.cleanup()
+        return
+      }
 
-      renderTask = pageProxy.render({ canvasContext: ctx, viewport, canvas }) as unknown as {
+      renderTask = pageProxy.render({
+        canvasContext: ctx,
+        viewport,
+        canvas,
+        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+      }) as unknown as {
         cancel: () => void
         promise: Promise<void>
       }
+      const thisRenderPromise = renderTask.promise
+      activeRenderPromiseRef.current = thisRenderPromise
       try {
-        await renderTask.promise
+        await thisRenderPromise
       } catch (err) {
         if ((err as { name?: string }).name === 'RenderingCancelledException') return
         throw err
+      } finally {
+        if (activeRenderPromiseRef.current === thisRenderPromise) {
+          activeRenderPromiseRef.current = null
+        }
       }
       if (cancelled) return
 
       const textContentSource = pageProxy.streamTextContent
         ? pageProxy.streamTextContent()
         : await pageProxy.getTextContent()
+      if (cancelled) return
       const tl = new pdfjsLib.TextLayer({
         textContentSource: textContentSource as never,
         container: textContainer,
@@ -103,7 +134,8 @@ export const PdfPageCanvas = React.memo(function PdfPageCanvas({ doc, pageNum, z
       endOfContent.className = 'endOfContent'
       textContainer.append(endOfContent)
 
-      const onTextLayerDown = () => {
+      const onTextLayerDown = (e: MouseEvent) => {
+        if (e.button !== 0) return
         textContainer.classList.add('selecting')
       }
       textContainer.addEventListener('mousedown', onTextLayerDown)
@@ -113,7 +145,9 @@ export const PdfPageCanvas = React.memo(function PdfPageCanvas({ doc, pageNum, z
       document.addEventListener('pointerup', onDocPointerUp)
       document.addEventListener('pointercancel', onDocPointerUp)
 
+      cleanupListenersRef.current?.()
       cleanupListenersRef.current = () => {
+        textContainer.classList.remove('selecting')
         textContainer.removeEventListener('mousedown', onTextLayerDown)
         document.removeEventListener('pointerup', onDocPointerUp)
         document.removeEventListener('pointercancel', onDocPointerUp)
@@ -137,6 +171,11 @@ export const PdfPageCanvas = React.memo(function PdfPageCanvas({ doc, pageNum, z
       cleanupListenersRef.current?.()
       cleanupListenersRef.current = null
       pageProxy?.cleanup()
+      const canvas = canvasRef.current
+      if (canvas) {
+        canvas.width = 0
+        canvas.height = 0
+      }
     }
   }, [doc, pageNum])
 
