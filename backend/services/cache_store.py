@@ -219,6 +219,10 @@ def save_verify_cache(pdf_id: str, results: dict[str, VerificationResult]) -> No
 def _hydrate_match(entry: dict, parsed_title: str) -> tuple[MatchResult, bool]:
     """Rehydrate a MatchResult from disk; rebuild search_url; return is_best flag."""
     is_best = bool(entry.pop("best_match", False))
+    # Legacy caches predating raw_score omit the field; backfill from score so
+    # subsequent Scholar comparisons never treat a 0.95 match as raw_score=0.0.
+    if entry.get("raw_score") is None:
+        entry["raw_score"] = entry.get("score", 0.0)
     database = entry.get("database", "")
     entry["search_url"] = build_search_url(database, parsed_title)
     return MatchResult(**entry), is_best

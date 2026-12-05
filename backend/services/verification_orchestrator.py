@@ -139,6 +139,7 @@ def cancel_all_active() -> None:
 
 def _register_task(key: str, task: asyncio.Task) -> None:
     _active_tasks.setdefault(key, []).append(task)
+    task.add_done_callback(lambda t, k=key: _unregister_tasks(k, [t]))
 
 
 def _unregister_tasks(key: str, tasks: list[asyncio.Task]) -> None:
@@ -919,9 +920,10 @@ async def _finalize_result(
         status, problem_tags = "low", []
         decision_tag = "fabricated"
 
-    # Build Google Scholar / Google Search URLs from NER-extracted title
-    parsed_title = parsed.title if parsed else ""
-    scholar_url, google_url = build_google_urls(_query_for(parsed)) if parsed else ("", "")
+    # Build Google Scholar / Google Search URLs from NER-extracted title (or
+    # raw-text fallback) and persist the same query so cache reload keeps them.
+    parsed_title = _query_for(parsed) if parsed else ""
+    scholar_url, google_url = build_google_urls(parsed_title) if parsed_title else ("", "")
 
     result = VerificationResult(
         source_id=source_id,

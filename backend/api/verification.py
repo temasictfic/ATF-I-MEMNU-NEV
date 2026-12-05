@@ -64,7 +64,11 @@ class VerifyBatchRequest(BaseModel):
 async def start_batch_verification(request: VerifyBatchRequest):
     prune_completed_jobs()
     job_id = str(uuid.uuid4())[:8]
-    verify_jobs[job_id] = {"status": "running", "pdfs": request.pdf_ids}
+    verify_jobs[job_id] = {
+        "status": "running",
+        "pdfs": request.pdf_ids,
+        "completed_pdfs": set(),
+    }
 
     spawn(
         _verify_batch(job_id, request.pdf_ids, request.texts, set(request.excluded_ids)),
@@ -103,6 +107,8 @@ async def _verify_batch(job_id: str, pdf_ids: list[str], texts: dict[str, str], 
                 )
             except Exception as e:  # noqa: BLE001
                 await manager.send_log("error", f"Verification failed for {pid}: {e}")
+            finally:
+                verify_jobs[job_id]["completed_pdfs"].add(pid)
 
         verify_jobs[job_id]["status"] = "cancelled" if batch_cancelled(job_id) else "done"
         await manager.send_log("success", f"Batch verification {verify_jobs[job_id]['status']}")
@@ -125,13 +131,17 @@ async def reverify_source(pdf_id: str, source_id: str, request: VerifySourceRequ
     if not source:
         raise HTTPException(status_code=404, detail="Source not found")
 
-    from services.verification_orchestrator import _register_task
+    from services.verification_orchestrator import _register_task, request_cancel
+
+    # Cancel any in-flight run for this source so the replacement doesn't race
+    # on `previous_result` or burn duplicate API quota.
+    request_cancel(source_id)
 
     # Mint a job_id for this single-source run so WS broadcasts can be tagged
     # and the renderer can drop late events from a superseded run.
     prune_completed_jobs()
     job_id = str(uuid.uuid4())[:8]
-    verify_jobs[job_id] = {"status": "running", "pdfs": [pdf_id]}
+    verify_jobs[job_id] = {"status": "running", "pdfs": [pdf_id], "completed_pdfs": set()}
 
     # Use the edited text if one was provided. A blank string means "no
     # edit" (the renderer used to send "" for untouched cards, which made the
@@ -160,6 +170,7 @@ async def _reverify_source_job(
         await verify_single_source(
             pdf_id, source_id, text, verify_results, job_id, text_is_clean=text_is_clean
         )
+        verify_jobs[job_id]["completed_pdfs"].add(pdf_id)
         verify_jobs[job_id]["status"] = "done"
     except asyncio.CancelledError:
         verify_jobs[job_id]["status"] = "cancelled"
@@ -247,9 +258,12 @@ async def get_verify_status(job_id: str):
         low = sum(1 for r in results.values() if r.status == "low")
         in_progress = sum(1 for r in results.values() if r.status == "in_progress")
 
-        # A PDF is completed if: no in-progress sources AND either
-        # it has results OR the entire job is done (handles excluded/empty PDFs)
-        completed = in_progress == 0 and (len(results) > 0 or job_done)
+        # A PDF is completed only once this job has finished processing it
+        # (or the whole job has reached a terminal state) and no rows remain
+        # in_progress — prevents queued multi-PDF batches with prior results
+        # from reporting completed=True before they even start.
+        completed_pdfs = job.get("completed_pdfs") or set()
+        completed = in_progress == 0 and (pdf_id in completed_pdfs or job_done)
 
         summaries.append({
             "pdf_id": pdf_id,
@@ -264,22 +278,29 @@ async def get_verify_status(job_id: str):
     return {"pdfs": summaries}
 
 
-@router.get("/verify/results/{pdf_id}")
-async def get_verify_results(pdf_id: str):
+async def _ensure_results_hydrated(pdf_id: str) -> dict:
+    """Merge disk-cached rows underneath any live in-memory rows for `pdf_id`."""
     results = verify_results.get(pdf_id)
     if results is None:
-        # Try loading from disk cache
         cached = await load_verify_cache_async(pdf_id)
         if cached:
-            # A run may have started while the file was being read.
-            results = verify_results.setdefault(pdf_id, cached)
-        else:
-            results = {}
+            target = verify_results.setdefault(pdf_id, {})
+            for sid, res in cached.items():
+                target.setdefault(sid, res)
+            return target
+        return {}
+    return results
+
+
+@router.get("/verify/results/{pdf_id}")
+async def get_verify_results(pdf_id: str):
+    results = await _ensure_results_hydrated(pdf_id)
     return {"results": {k: v.model_dump() for k, v in results.items()}}
 
 
 @router.put("/verify/override/{pdf_id}/{source_id}")
 async def override_status(pdf_id: str, source_id: str, request: OverrideRequest):
+    await _ensure_results_hydrated(pdf_id)
     if pdf_id not in verify_results or source_id not in verify_results[pdf_id]:
         raise HTTPException(status_code=404, detail="Result not found")
 
