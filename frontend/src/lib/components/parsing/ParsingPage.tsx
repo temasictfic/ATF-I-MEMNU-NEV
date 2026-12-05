@@ -1520,7 +1520,12 @@ export default function ParsingPage() {
       api
         .extractFields(text)
         .then((result) => {
-          parsedFieldsCache.current[text] = result;
+          const cache = parsedFieldsCache.current;
+          const keys = Object.keys(cache);
+          if (keys.length >= 500) {
+            delete cache[keys[0]];
+          }
+          cache[text] = result;
           if (!cancelled) {
             setParsedFields(result);
           }

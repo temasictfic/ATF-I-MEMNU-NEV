@@ -1545,6 +1545,8 @@ class WsDraft {
 type WsUpdate = (draft: WsDraft) => void
 let wsQueue: WsUpdate[] = []
 let wsFlushScheduled = false
+let wsFlushRaf: number | null = null
+let wsFlushTimer: ReturnType<typeof setTimeout> | null = null
 
 function queueWsUpdate(update: WsUpdate): void {
   wsQueue.push(update)
@@ -1552,13 +1554,21 @@ function queueWsUpdate(update: WsUpdate): void {
   wsFlushScheduled = true
   // requestAnimationFrame pauses while the window is hidden or minimized;
   // the timeout keeps the store current there too. Whichever fires first
-  // flushes, the other finds an empty queue.
-  requestAnimationFrame(flushWsUpdates)
-  setTimeout(flushWsUpdates, 100)
+  // flushes and cancels the other so stale timers never accumulate.
+  wsFlushRaf = requestAnimationFrame(flushWsUpdates)
+  wsFlushTimer = setTimeout(flushWsUpdates, 100)
 }
 
 export function flushWsUpdates(): void {
   wsFlushScheduled = false
+  if (wsFlushRaf !== null) {
+    cancelAnimationFrame(wsFlushRaf)
+    wsFlushRaf = null
+  }
+  if (wsFlushTimer !== null) {
+    clearTimeout(wsFlushTimer)
+    wsFlushTimer = null
+  }
   if (wsQueue.length === 0) return
   const queue = wsQueue
   wsQueue = []

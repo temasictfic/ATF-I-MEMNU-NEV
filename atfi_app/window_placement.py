@@ -138,6 +138,8 @@ class WindowStateStore:
         return data if isinstance(data, dict) else None
 
     def save(self, bounds: Rect, maximized: bool) -> None:
+        if bounds.width <= 0 or bounds.height <= 0:
+            return
         data = {
             "x": bounds.x,
             "y": bounds.y,

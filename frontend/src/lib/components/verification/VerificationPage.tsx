@@ -1537,10 +1537,20 @@ export default function VerificationPage() {
       try {
         const parsed = await api.extractFields(rawText, true)
         if (cancelled) return
-        setParsedTitles(prev => ({ ...prev, [key]: parsed?.title?.trim() ?? '' }))
+        setParsedTitles(prev => {
+          const next = { ...prev, [key]: parsed?.title?.trim() ?? '' }
+          const keys = Object.keys(next)
+          if (keys.length > 500) delete next[keys[0]]
+          return next
+        })
       } catch {
         if (cancelled) return
-        setParsedTitles(prev => ({ ...prev, [key]: '' }))
+        setParsedTitles(prev => {
+          const next = { ...prev, [key]: '' }
+          const keys = Object.keys(next)
+          if (keys.length > 500) delete next[keys[0]]
+          return next
+        })
       }
     }, PARSE_FIELD_DEBOUNCE_MS)
     return () => {

@@ -44,10 +44,11 @@ class HostEvents:
                 return
         if loop.is_closed():
             return
+        coro = self._broadcast(channel, payload)
         try:
-            asyncio.run_coroutine_threadsafe(self._broadcast(channel, payload), loop)
+            asyncio.run_coroutine_threadsafe(coro, loop)
         except RuntimeError:
-            pass  # loop shutting down
+            coro.close()  # loop shutting down
 
     @staticmethod
     async def _broadcast(channel: str, payload: Any) -> None:

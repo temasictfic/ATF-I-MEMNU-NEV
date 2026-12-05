@@ -139,9 +139,14 @@ class BackendHost:
 
     def run_coroutine(self, coro) -> Any:  # noqa: ANN001
         """Schedule a coroutine on the server loop (thread-safe); returns a Future."""
-        if self._loop is None:
+        if self._loop is None or self._loop.is_closed():
+            coro.close()
             raise RuntimeError("Backend loop is not running")
-        return asyncio.run_coroutine_threadsafe(coro, self._loop)
+        try:
+            return asyncio.run_coroutine_threadsafe(coro, self._loop)
+        except RuntimeError:
+            coro.close()
+            raise
 
     def reload_ner(self, model_dir: Path) -> None:
         from services.ner_model_manager import reload_pipeline
