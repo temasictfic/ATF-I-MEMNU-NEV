@@ -55,7 +55,7 @@ function urlHostname(rawUrl: string): string | null {
 }
 
 function isDoiHostname(hostname: string | null): boolean {
-  return hostname === 'doi.org' || hostname === 'dx.doi.org'
+  return hostname === 'doi.org' || hostname === 'dx.doi.org' || hostname === 'www.doi.org'
 }
 
 function isAllowedHostname(hostname: string | null, allowedDomains: string[]): boolean {

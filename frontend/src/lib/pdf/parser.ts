@@ -48,68 +48,67 @@ export async function parseDocument(
 
 async function parsePage(doc: PDFDocumentProxy, pageIndex: number): Promise<PageContent> {
   const page: PDFPageProxy = await doc.getPage(pageIndex + 1)
-  const viewport = page.getViewport({ scale: SCALE })
-  const textContent = await page.getTextContent()
+  try {
+    const viewport = page.getViewport({ scale: SCALE })
+    const textContent = await page.getTextContent()
 
-  const boldFontNames = new Set<string>()
-  for (const [fontName, style] of Object.entries(textContent.styles ?? {})) {
-    const family = (style as { fontFamily?: string }).fontFamily ?? ''
-    if (/bold/i.test(family) || /bold/i.test(fontName)) {
-      boldFontNames.add(fontName)
+    const boldFontNames = new Set<string>()
+    for (const [fontName, style] of Object.entries(textContent.styles ?? {})) {
+      const family = (style as { fontFamily?: string }).fontFamily ?? ''
+      if (/bold/i.test(family) || /bold/i.test(fontName)) {
+        boldFontNames.add(fontName)
+      }
     }
-  }
 
-  const pdfjsLib = getPdfjs()
-  const items: TextItemBbox[] = []
-  for (const raw of textContent.items) {
-    if (!('str' in raw)) continue
-    const item = raw as TextItem
-    if (!item.str) continue
+    const pdfjsLib = getPdfjs()
+    const items: TextItemBbox[] = []
+    for (const raw of textContent.items) {
+      if (!('str' in raw)) continue
+      const item = raw as TextItem
+      if (!item.str) continue
 
-    // Combine the item's text matrix with the viewport's matrix so (e, f) is
-    // the baseline in pixel coordinates with top-left origin.
-    const tx = pdfjsLib.Util.transform(viewport.transform, item.transform as number[])
-    const fontHeight = Math.hypot(tx[2], tx[3])
-    if (fontHeight === 0) continue
+      // Combine the item's text matrix with the viewport's matrix so (e, f) is
+      // the baseline in pixel coordinates with top-left origin.
+      const tx = pdfjsLib.Util.transform(viewport.transform, item.transform as number[])
+      const fontHeight = Math.hypot(tx[2], tx[3])
+      if (fontHeight === 0) continue
 
-    const baselineX = tx[4]
-    const baselineY = tx[5]
-    const widthPx = item.width * SCALE
+      const baselineX = tx[4]
+      const baselineY = tx[5]
+      const widthPx = item.width * SCALE
 
-    items.push({
-      text: item.str,
-      x0: baselineX,
-      y0: baselineY - fontHeight,
-      x1: baselineX + widthPx,
-      y1: baselineY,
-      fontHeight,
-      fontName: item.fontName,
-      isBold: boldFontNames.has(item.fontName),
-    })
-  }
+      items.push({
+        text: item.str,
+        x0: baselineX,
+        y0: baselineY - fontHeight,
+        x1: baselineX + widthPx,
+        y1: baselineY,
+        fontHeight,
+        fontName: item.fontName,
+        isBold: boldFontNames.has(item.fontName),
+      })
+    }
 
-  const lines = groupItemsIntoLines(items)
-  const text_blocks: TextBlock[] = lines.map(line => lineToTextBlock(line, pageIndex))
+    const lines = groupItemsIntoLines(items)
+    const text_blocks: TextBlock[] = lines.map(line => lineToTextBlock(line, pageIndex))
 
-  page.cleanup()
-
-  return {
-    page_num: pageIndex,
-    width: viewport.width,
-    height: viewport.height,
-    text_blocks,
-    page_width_pt: page.view[2] - page.view[0],
-    page_height_pt: page.view[3] - page.view[1],
+    return {
+      page_num: pageIndex,
+      width: viewport.width,
+      height: viewport.height,
+      text_blocks,
+      page_width_pt: page.view[2] - page.view[0],
+      page_height_pt: page.view[3] - page.view[1],
+    }
+  } finally {
+    page.cleanup()
   }
 }
 
 function groupItemsIntoLines(items: TextItemBbox[]): TextItemBbox[][] {
-  // Sort top-to-bottom, then left-to-right. pdfjs-dist returns items in reading
-  // order most of the time, but we cannot rely on it for multi-column PDFs.
-  const sorted = [...items].sort((a, b) => {
-    if (Math.abs(a.y1 - b.y1) > 1) return a.y1 - b.y1
-    return a.x0 - b.x0
-  })
+  // Strict weak ordering: sort strictly by y1 then x0 (line clustering below
+  // handles baseline jitter and re-sorts each line by x0).
+  const sorted = [...items].sort((a, b) => (a.y1 - b.y1) || (a.x0 - b.x0))
 
   const lines: TextItemBbox[][] = []
   for (const item of sorted) {

@@ -499,12 +499,12 @@ export async function generateVerificationReport(data: ReportData): Promise<Uint
     w.text(trimmed, lineX, TITLE_SIZE, bf, COLOR_DARK)
   }
   w.skip(4)
-  // Strip .pdf extension from displayed name; center horizontally.
+  // Strip .pdf extension from displayed name; wrap & center within CONTENT_W.
   const displayName = pdfName.replace(/\.pdf$/i, '')
-  {
-    const nameW = rf.widthOfTextAtSize(san(displayName), SUBTITLE_SIZE)
-    const nameX = MARGIN_L + (CONTENT_W - nameW) / 2
-    w.text(displayName, nameX, SUBTITLE_SIZE, rf, COLOR_MUTED)
+  for (const nameLine of wrapText(san(displayName), rf, SUBTITLE_SIZE, CONTENT_W)) {
+    const nameW = rf.widthOfTextAtSize(nameLine, SUBTITLE_SIZE)
+    const nameX = MARGIN_L + Math.max(0, (CONTENT_W - nameW) / 2)
+    w.text(nameLine, nameX, SUBTITLE_SIZE, rf, COLOR_MUTED)
   }
   w.skip(8)
 
@@ -1032,10 +1032,10 @@ export async function generateVerificationReport(data: ReportData): Promise<Uint
         w.skip(2)
         if (m.doi) {
           const yearPart = m.year ? `${m.year}   ` : ''
-          const doiPart = `DOI: ${m.doi}`
           const yw = yearPart ? rf.widthOfTextAtSize(san(yearPart), SMALL_SIZE) : 0
+          const doiPart = truncateToWidth(san(`DOI: ${m.doi}`), rf, SMALL_SIZE, Math.max(40, CARD_INNER_W - yw))
           if (yearPart) w.pg.drawText(san(yearPart), { x: ccx, y: w.y - SMALL_SIZE, size: SMALL_SIZE, font: rf, color: COLOR_MUTED })
-          w.pg.drawText(san(doiPart), { x: ccx + yw, y: w.y - SMALL_SIZE, size: SMALL_SIZE, font: rf, color: COLOR_LINK })
+          w.pg.drawText(doiPart, { x: ccx + yw, y: w.y - SMALL_SIZE, size: SMALL_SIZE, font: rf, color: COLOR_LINK })
           w.skip(SMALL_SIZE * LH)
         } else {
           w.text(card.metaLine, ccx, SMALL_SIZE, rf, COLOR_MUTED, true)

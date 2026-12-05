@@ -100,10 +100,10 @@ export async function generateAutoNotesForPdf({
   const calloutBold = storeState.calloutBold
   const calloutOpacity = storeState.calloutOpacity
 
-  // Compact single-line height (matches annotation-writer metrics). The
-  // extra CALLOUT_WIDTH_SAFETY on width keeps text on one line.
+  // Measure multi-line callouts by line count and widest line.
+  const calloutLines = calloutText.split(/\r?\n/)
   const lineHeightPx = calloutFontSize * 1.2 * SCALE
-  const idealCalloutHeightPx = lineHeightPx + CALLOUT_INNER_PAD_PX * 2
+  const idealCalloutHeightPx = lineHeightPx * Math.max(1, calloutLines.length) + CALLOUT_INNER_PAD_PX * 2
 
   let highlightsAdded = 0
   let calloutsAdded = 0
@@ -139,11 +139,10 @@ export async function generateAutoNotesForPdf({
     // this drops the callout in the whitespace below the first-page part.
     const anchor = bboxes[0]
     const pageH = pageHeightFor(anchor.page)
+    const pageW = pageWidthFor(anchor.page)
 
-    const textWidthPx = measureTextWidthScalePx(
-      calloutText,
-      calloutFontSize,
-      calloutBold,
+    const textWidthPx = Math.max(
+      ...calloutLines.map(line => measureTextWidthScalePx(line, calloutFontSize, calloutBold)),
     )
     // Add one hair of rounding headroom so a floating-point tie doesn't
     // push the exporter's <=-check on the wrong side. One SCALE pixel
@@ -153,15 +152,13 @@ export async function generateAutoNotesForPdf({
     const calloutRect = computeCalloutRectBelow(
       anchor,
       pageH,
+      pageW,
       calloutWidthPx,
       idealCalloutHeightPx,
       calloutSide,
     )
-    if (!calloutRect) continue
-    // Flip side for the next callout regardless of whether this one
-    // succeeded — if placement did fail, keep the toggle so visually the
-    // alternation pattern still reads as intended.
     calloutSide = calloutSide === 'left' ? 'right' : 'left'
+    if (!calloutRect) continue
 
     pending.push({
       pdfId,
@@ -238,6 +235,20 @@ export async function generateAutoNotesForPdf({
     }
   }
 
+  // If no auto-notes remain for this PDF after clearing this category, also
+  // remove any orphaned title callout.
+  const titleMarker = `__pdf_title__${pdfId}`
+  if (highlightsAdded === 0 && calloutsAdded === 0) {
+    useNotesStore.setState(state => {
+      const list = state.notesByPdf[pdfId] ?? []
+      const hasOtherAuto = list.some(n => n.autoForSourceId && n.autoForSourceId !== titleMarker)
+      if (hasOtherAuto) return state
+      const filtered = list.filter(n => n.autoForSourceId !== titleMarker)
+      if (filtered.length === list.length) return state
+      return { notesByPdf: { ...state.notesByPdf, [pdfId]: filtered } }
+    })
+  }
+
   addNotes(pending)
   return { highlightsAdded, calloutsAdded }
 }
@@ -247,12 +258,12 @@ function stripPdfExtension(name: string): string {
 }
 
 // Place the callout directly below the anchor at the requested compact
-// width and ideal single-line height, aligned to either the anchor's
-// left or right edge. No collision avoidance — the callout lands where
-// it lands. The only clamp is keeping the bottom edge inside the page.
+// width and ideal height, aligned to either the anchor's left or right edge
+// and clamped horizontally/vertically inside the page.
 function computeCalloutRectBelow(
   anchor: BoundingBox,
   pageHeightPx: number,
+  pageWidthPx: number,
   widthPx: number,
   idealHeightPx: number,
   side: 'left' | 'right',
@@ -261,16 +272,14 @@ function computeCalloutRectBelow(
   if (y0 >= pageHeightPx) return null
   const y1 = Math.min(y0 + idealHeightPx, pageHeightPx)
 
-  let x0: number
-  let x1: number
-  if (side === 'left') {
-    x0 = anchor.x0
-    x1 = x0 + widthPx
+  const clampedW = pageWidthPx > 0 ? Math.min(widthPx, pageWidthPx) : widthPx
+  let x0 = side === 'left' ? anchor.x0 : anchor.x1 - clampedW
+  if (pageWidthPx > 0) {
+    x0 = Math.max(0, Math.min(x0, pageWidthPx - clampedW))
   } else {
-    x1 = anchor.x1
-    x0 = x1 - widthPx
+    x0 = Math.max(0, x0)
   }
-  return { x0, y0, x1, y1 }
+  return { x0, y0, x1: x0 + clampedW, y1 }
 }
 
 // --- Text measurement --------------------------------------------------

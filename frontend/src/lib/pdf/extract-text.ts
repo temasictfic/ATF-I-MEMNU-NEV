@@ -51,14 +51,17 @@ export async function extractTextInBbox(
       const itemX1 = baselineX + widthPx
       const itemY1 = baselineY
 
-      // Intersection test with a small tolerance so items sitting just at the
-      // edge of a user-drawn box still get picked up.
+      // Normalize inverted drag rects and intersect with a small tolerance.
+      const bx0 = Math.min(bbox.x0, bbox.x1)
+      const bx1 = Math.max(bbox.x0, bbox.x1)
+      const by0 = Math.min(bbox.y0, bbox.y1)
+      const by1 = Math.max(bbox.y0, bbox.y1)
       const tol = 2
       const intersects =
-        itemX1 > bbox.x0 - tol &&
-        itemX0 < bbox.x1 + tol &&
-        itemY1 > bbox.y0 - tol &&
-        itemY0 < bbox.y1 + tol
+        itemX1 > bx0 - tol &&
+        itemX0 < bx1 + tol &&
+        itemY1 > by0 - tol &&
+        itemY0 < by1 + tol
       if (!intersects) continue
 
       hits.push({
@@ -68,14 +71,22 @@ export async function extractTextInBbox(
       })
     }
 
-    // Sort reading order (top-to-bottom, then left-to-right) and join.
-    hits.sort((a, b) => {
-      if (Math.abs(a.y - b.y) > 3) return a.y - b.y
-      return a.x - b.x
-    })
+    // Strict weak ordering: sort strictly by y, cluster into lines within 3px,
+    // then sort each line strictly by x so TimSort never sees a non-transitive comparator.
+    hits.sort((a, b) => (a.y - b.y) || (a.x - b.x))
+    const lines: Array<typeof hits> = []
+    for (const h of hits) {
+      const last = lines[lines.length - 1]
+      if (last && Math.abs(h.y - last[0].y) <= 3) {
+        last.push(h)
+      } else {
+        lines.push([h])
+      }
+    }
+    const ordered = lines.flatMap(line => line.sort((a, b) => a.x - b.x))
 
     // Re-join with spaces, collapsing doubles.
-    return hits
+    return ordered
       .map(h => h.text)
       .join(' ')
       .replace(/\s+/g, ' ')

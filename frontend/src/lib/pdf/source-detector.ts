@@ -18,7 +18,7 @@ const HEADER_PATTERNS_STRICT: RegExp[] = [
   /^\s*(?:EK[-\s]?\d*\s*[A-Z]?[:.\s]*)?\s*(?:KAYNAKLAR|KAYNAK[CÇ]A)\s*$/i,
   /^\s*(?:APPENDIX\s+[\dA-Z]+\s*[:.\-–—]?\s*)?(?:REFERENCES?|SOURCES?|BIBLIOGRAPHY|WORKS?\s+CITED)\s*$/i,
   /^\s*(?:[IVXLC]+|\d+)\s*[.):\-–—]\s*(?:REFERENCES?|SOURCES?|BIBLIOGRAPHY|WORKS?\s+CITED)\s*$/i,
-  /^\s*LITERAT[UÜ]R\s*$/i,
+  /^\s*L[Iİiı]TERAT[UÜ]R\s*$/i,
 ]
 
 // Looser patterns for short lines that might have trailing punctuation.
@@ -43,7 +43,7 @@ const INSTRUCTION_PATTERNS: RegExp[] = [
   /sayfas[ıi]ndaki\s+a[cç][ıi]klamalara/i,
   /verilmeli\s+ve\s+bu\s+kaynaklara/i,
   /sonuna\s+DOI\s+numaras[ıi]/i,
-  /i[cç]erisinde\s+(?:ilgili\s+yerlerde|at[ıi]f)/i,
+  /[iİıI][cç]erisinde\s+(?:[iİıI]lgili\s+yerlerde|at[ıiIİ]f)/i,
   /^g[uü]ncelleme\s+tarihi/i,
   /^zorunludur\s*[.\s]*$/i,
   /yap[ıi]lmal[ıi]d[ıi]r/i,
@@ -51,18 +51,18 @@ const INSTRUCTION_PATTERNS: RegExp[] = [
   /bibliyografik/i,
   /verilerin.duzenlenmesi/i,
   /eklenmesi\s*$/i,
-  /Kurum\sİçi\sSınırsız\sKullanım\s\/\sKişisel\sVeri\sDeğil/i,
+  /Kurum\s+[İiIı][cç][iİıI]\s+S[ıiIİ]n[ıiIİ]rs[ıiIİ]z\s+Kullan[ıiIİ]m\s*\/\s*K[iİıI][sş]isel\s+Veri\s+De[gğ][iİıI]l/i,
   /^\s*\d{4}\s*[-–—]{1,2}\s*BF\s+G[uü]ncelleme\s+Tarihi\s*:\s*\d{2}\/\d{2}\/\d{4}\s*$/i,
 ]
 
 // Strict author-start patterns. Each must match at start-of-string.
 const AUTHOR_START_PATTERNS: RegExp[] = [
-  // LastName, A. or LastName, A.B. (initials with periods)
-  /^[A-ZÀ-Ž\u00C0-\u024F][A-Za-z0-9_à-ž\u00C0-\u024F'\u2019\-]+,\s+[A-Z]\./u,
+  // LastName, A. or LastName, A.B. (initials with periods; includes Turkish/Unicode capitals)
+  /^[A-ZÀ-Ž\u00C0-\u024F][A-Za-z0-9_à-ž\u00C0-\u024F'\u2019\-]+,\s+[\p{Lu}]\./u,
   // LastName, FirstName (multi-letter first name)
-  /^[A-ZÀ-Ž\u00C0-\u024F][A-Za-z0-9_à-ž\u00C0-\u024F'\u2019\-]+,\s+[A-Z][a-zà-ž\u00C0-\u024F]/u,
+  /^[A-ZÀ-Ž\u00C0-\u024F][A-Za-z0-9_à-ž\u00C0-\u024F'\u2019\-]+,\s+[\p{Lu}][a-zà-ž\u00C0-\u024F]/u,
   // LastName A. (Vancouver: no comma, initials with period)
-  /^[A-ZÀ-Ž\u00C0-\u024F][a-zà-ž\u00C0-\u024F]+\s+[A-Z]\./u,
+  /^[A-ZÀ-Ž\u00C0-\u024F][a-zà-ž\u00C0-\u024F]+\s+[\p{Lu}]\./u,
   // LastName &
   /^[A-ZÀ-Ž\u00C0-\u024F][a-zà-ž\u00C0-\u024F]+\s+&/u,
   // All-caps organization followed by year, opening paren, or Title-case word
@@ -174,22 +174,23 @@ function mergeLineFragments(blocks: TextBlock[]): TextBlock[] {
     const lineHeight = Math.max(curHeight, blkHeight, 5)
 
     const sameLine = Math.abs(curYMid - blkYMid) < lineHeight * 0.6
-    const hGap = block.bbox[0] - current.bbox[2]
-    const closeH = hGap < lineHeight * 3
+    // Order left-to-right when a slight vertical jitter put the right fragment
+    // first in `sorted`, and require a non-negative (or tiny overlap) gap so
+    // distant two-column fragments don't concatenate backwards.
+    const left = current.bbox[0] <= block.bbox[0] ? current : block
+    const right = left === current ? block : current
+    const hGap = right.bbox[0] - left.bbox[2]
+    const closeH = hGap >= -lineHeight * 0.5 && hGap < lineHeight * 3
 
     if (sameLine && closeH) {
-      // pdfjs sometimes returns adjacent text items with no horizontal gap
-      // (e.g. `133` and `:` arrive as separate items, `Wireless` arrives as
-      // `W` + `ireless`). Always inserting a space produced `133 : 103550`
-      // and `W ireless`. Suppress the space when fragments visually touch.
       const sep =
-        current.text.endsWith('-')
+        left.text.endsWith('-')
           ? ''
           : hGap < lineHeight * 0.25
             ? ''
             : ' '
       current = {
-        text: current.text + sep + block.text,
+        text: left.text + sep + right.text,
         bbox: [
           Math.min(current.bbox[0], block.bbox[0]),
           Math.min(current.bbox[1], block.bbox[1]),
