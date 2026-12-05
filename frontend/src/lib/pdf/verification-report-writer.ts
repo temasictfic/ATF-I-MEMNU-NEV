@@ -434,7 +434,7 @@ interface CardMeasure {
   extras: ExtraField[]; extraLines: string[][]
 }
 
-function measureCard(m: ReportBestMatch, src: ReportSource, labels: ReportData['labels'], rf: PDFFont, bf: PDFFont, includeBibliographic: boolean): CardMeasure {
+function measureCard(m: ReportBestMatch, labels: ReportData['labels'], rf: PDFFont, bf: PDFFont, includeBibliographic: boolean): CardMeasure {
   const lh = SMALL_SIZE * LH, tlh = TINY_SIZE * LH
   const titleLines = wrapText(san(m.title), bf, SMALL_SIZE, CARD_INNER_W)
   const authorLines = m.authors.length ? wrapText(san(m.authors.join(', ')), rf, SMALL_SIZE, CARD_INNER_W) : []
@@ -467,7 +467,7 @@ function measureCard(m: ReportBestMatch, src: ReportSource, labels: ReportData['
 
 function measureBottom(src: ReportSource, labels: ReportData['labels'], rf: PDFFont, bf: PDFFont, includeBibliographic: boolean): { tags: TagItem[]; card: CardMeasure | null; height: number } {
   const tags = measureTags(src, labels, bf)
-  const card = src.bestMatch ? measureCard(src.bestMatch, src, labels, rf, bf, includeBibliographic) : null
+  const card = src.bestMatch ? measureCard(src.bestMatch, labels, rf, bf, includeBibliographic) : null
 
   let h = 0
   const th = tagsRowHeight(tags)

@@ -6,8 +6,8 @@ Bu doküman, atıf doğrulama sürecinin **uçtan uca** nasıl çalıştığın�
 - **Geçerli / Künye / Uydurma** etiketlerinin hangi koşulda atandığı
 - **Başlık, yazarlar, dergi, DOI/arXiv, yıl** alanlarının nasıl eşleştirildiği (chip etiketi yalnızca `doi`)
 - Parsing aşamasındaki **`parse_confidence`**'in nasıl hesaplandığı
-- 7 veritabanı + Google Scholar sonuçlarının nasıl birleştirildiği
-- 5 problem chip'inin (`!authors`, `!doi`, `!year`, `!journal`, `!title`) ne zaman tetiklendiği
+- 11 veritabanı + Google Scholar sonuçlarının nasıl birleştirildiği
+- 5 problem chip'inin (`!authors`, `!doi/arXiv`, `!year`, `!journal`, `!title`) ne zaman tetiklendiği
 
 > Tüm sayılar ve eşikler, dokümantasyon yazıldığı sırada doğrudan koddan doğrulanmıştır. Dosya yolları kodda kalıcı olduğu için tıklayarak gidebilirsin.
 
@@ -36,13 +36,13 @@ Bu doküman, atıf doğrulama sürecinin **uçtan uca** nasıl çalıştığın�
          │
          ▼
   ┌───────────────────────────────────────┐
-  │  Tier 1 paralel: 9 API verifier       │
+  │  Tier 1 paralel: 11 API verifier      │
   │  Tier 2 (opsiyonel): Google Scholar    │
   │  her aday → score_match()             │
   └───────────────────────────────────────┘
          │
          ▼
-   best_match = max(all_results, key=score)
+   best_match = max(all_results, key=raw_score)
          │
          ├──► determine_verification_status()
          │       → status (Yüksek / Orta / Düşük)
@@ -361,7 +361,7 @@ i18n tooltip'leri: [tr.json:320–325](src/renderer/src/lib/i18n/locales/tr.json
 | `!authors` | iki tarafta yazar var ve `authors_match` false; **veya** sadece bir tarafta var |
 | `!year` | iki tarafta yıl var ve `\|diff\| > 1`; **veya** sadece bir tarafta var |
 | `!journal` | iki tarafta venue var ve `_venues_match` false; **veya** sadece bir tarafta var |
-| `!doi` | iki tarafta identifier var ve `url_match` false; **veya** sadece bir tarafta var (DOI veya arXiv ID — chip tek başına `doi` olarak görünür) |
+| `!doi/arXiv` | iki tarafta identifier var ve `url_match` false; **veya** sadece bir tarafta var (DOI veya arXiv ID — arayüzde chip etiketi `doi` olarak gösterilir) |
 | `!title` | best_match var ve `title_similarity < 0.85` |
 
 Eksik kaynak alanı `!`-tetiklemez — karşılaştıracak bir şey yok demektir.
@@ -384,6 +384,8 @@ i18n açıklamalar: [tr.json:333–339](src/renderer/src/lib/i18n/locales/tr.jso
 | TRDizin | [backend/verifiers/trdizin.py](backend/verifiers/trdizin.py) |
 | PubMed | [backend/verifiers/pubmed.py](backend/verifiers/pubmed.py) |
 | Open Library | [backend/verifiers/open_library.py](backend/verifiers/open_library.py) |
+| BASE | [backend/verifiers/base.py](backend/verifiers/base.py) |
+| Web of Science | [backend/verifiers/wos.py](backend/verifiers/wos.py) |
 
 **Davranış:**
 
@@ -391,7 +393,7 @@ i18n açıklamalar: [tr.json:333–339](src/renderer/src/lib/i18n/locales/tr.jso
 - Her aday doğrudan `score_match(source, candidate)`'e geçer — **DB-spesifik eşik veya algoritma override'ı yoktur**
 - Tüm verifier'lar paralel çalışır (asyncio gather)
 - **Strong-match early exit:** `score ≥ 1.0` **ve** `title_similarity ≥ 0.85` (TITLE_MATCH_THRESHOLD) → kalan DB'ler iptal. Title floor, bonus'ların (yıl + venue + DOI = 0.30) zayıf bir title'ı doyuma taşıyıp early exit'i tetiklemesini engeller.
-- **Best-match seçimi:** tüm DB'lerden gelen tüm sonuçların en yükseği — `max(all_results, key=lambda m: m.score)`
+- **Best-match seçimi:** tüm DB'lerden gelen tüm sonuçların en yükseği — `max(all_results, key=lambda m: m.raw_score)`
 - **Retry pass:** Timeout / rate-limit alan DB'ler 5 sn sonra bir kez daha denenir
 
 Kaynak: [verification_orchestrator.py:248–415](backend/services/verification_orchestrator.py#L248-L415)
@@ -451,10 +453,10 @@ Tier 1 yetersiz kalan kaynaklar için yerel WebView2 görünümü (`<atfi-webvie
 
 3. **Best Scholar seçimi:**
    ```python
-   best_scholar = max(scholar_matches, key=lambda m: m.score)
+   best_scholar = max(scholar_matches, key=lambda m: m.raw_score)
    ```
 
-4. **Best-match güncelleme:** `best_scholar.score > existing.best_match.score` ise yeni best_match olur, status + decision + chip'ler yeniden hesaplanır
+4. **Best-match güncelleme:** `best_scholar.raw_score > existing.best_match.raw_score` ise yeni best_match olur, status + decision + chip'ler yeniden hesaplanır
 
 5. **Boş aday durumu:** Aday gelmese bile `databases_searched`'e `"Google Scholar"` eklenir — UI'da "Google Scholar" linki gözüksün diye
 
@@ -475,7 +477,7 @@ Kaynak: [scholar-scanner.ts:149–184](src/renderer/src/lib/services/scholar-sca
 |---|---|---|---|
 | **Başlık** | `0.6·token_sort + 0.4·ratio` | 0.85 (chip/decision) | base'in %75'i |
 | **Yazarlar** | normalize + soyad fuzzy + initial check | %85 (uzun) / %90 (kısa) | base'in %25'i |
-| **Dergi** | canonicalize + `max(token_sort, token_set)` | 0.60 | +0.10 bonus |
+| **Dergi** | canonicalize + `token_sort_ratio` | 0.75 | +0.10 bonus |
 | **DOI** | tam eşitlik (normalize sonrası) | — | +0.10 bonus |
 | **arXiv** | tam eşitlik (version strip sonrası) | — | +0.10 bonus |
 | **Yıl** | diff 0/1 → 1.0/0.5/0.0 | ±1 | +0.10 bonus |
