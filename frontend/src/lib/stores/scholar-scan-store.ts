@@ -6,8 +6,8 @@ import { useSourcesStore } from './sources-store'
 import { useSettingsStore } from './settings-store'
 import { sanitizeSourceText, sanitizeSourceTextForSearch } from '../utils/source-text'
 import { computeExclusion } from '../verification/exclusion'
+import { getMuafReasons } from '../verification/muaf-reasons'
 import { api } from '../api/rest-client'
-import i18n from '../i18n'
 
 interface ScholarScanState {
   status: ScholarScanStatus
@@ -115,11 +115,7 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
     const sources = srcStore.sourcesByPdf[pdfId] ?? []
     const enabledSources = verStore.enabledSources
     const exclusionEntries = useSettingsStore.getState().exclusionEntries
-    const muafReasons = {
-      userDisabled: i18n.t('verification.excluded.userDisabled'),
-      nonDoiUrl: i18n.t('verification.excluded.nonDoiUrl'),
-      yearBefore: i18n.t('verification.excluded.yearBefore'),
-    }
+    const muafReasons = getMuafReasons()
 
     const selected = sources.filter((s) => {
       // Drop Muaf cards regardless of which entry-point asked for the

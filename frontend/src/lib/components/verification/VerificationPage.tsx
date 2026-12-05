@@ -1,6 +1,5 @@
 import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
-import i18n from '../../i18n'
 import { usePdfStore } from '../../stores/pdf-store'
 import { useSourcesStore, loadSources as loadSourcesFn } from '../../stores/sources-store'
 import { useVerificationStore } from '../../stores/verification-store'
@@ -13,6 +12,7 @@ import type { VerificationResult } from '../../api/types'
 import { api } from '../../api/rest-client'
 import { effectiveDecisionTag } from '../../verification/tagState'
 import { computeExclusion } from '../../verification/exclusion'
+import { getMuafReasons } from '../../verification/muaf-reasons'
 import { sanitizeSourceText, sanitizeSourceTextForSearch } from '../../utils/source-text'
 import { buildDefaultSavePath } from '../../utils/path'
 import { STATUS_HEX, DECISION_HEX } from '../../constants/colors'
@@ -147,14 +147,7 @@ export default function VerificationPage() {
   const verifyCutoffIndex = useVerificationStore(s => s.verifyCutoffIndex)
   const setVerifyCutoffIndex = useVerificationStore(s => s.setVerifyCutoffIndex)
 
-  const muafReasons = useMemo(
-    () => ({
-      userDisabled: t('verification.excluded.userDisabled'),
-      nonDoiUrl: t('verification.excluded.nonDoiUrl'),
-      yearBefore: t('verification.excluded.yearBefore'),
-    }),
-    [t],
-  )
+  const muafReasons = useMemo(() => getMuafReasons(t), [t])
 
   const pdfs = useMemo(() => allPdfs.filter(p => p.status === 'approved'), [allPdfs])
   const effectivePdfId = useMemo(
@@ -339,11 +332,7 @@ export default function VerificationPage() {
       // summary.completed, which never arrives, so the queue would hang
       // and the global button would stay stuck on Stop.
       const exclusionEntries = useSettingsStore.getState().exclusionEntries
-      const muafReasons = {
-        userDisabled: t('verification.excluded.userDisabled'),
-        nonDoiUrl: t('verification.excluded.nonDoiUrl'),
-        yearBefore: t('verification.excluded.yearBefore'),
-      }
+      const muafReasons = getMuafReasons(t)
       const verifyTextsSnapshot = useVerificationStore.getState().verifyTexts
       const enabledSourcesSnapshot = useVerificationStore.getState().enabledSources
       const isMuaf = (sourceId: string, fallbackText: string) => {
@@ -848,11 +837,7 @@ export default function VerificationPage() {
       const sources = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
       if (sources.length === 0) return false
       const exclusionEntries = useSettingsStore.getState().exclusionEntries
-      const reasons = {
-        userDisabled: t('verification.excluded.userDisabled'),
-        nonDoiUrl: t('verification.excluded.nonDoiUrl'),
-        yearBefore: t('verification.excluded.yearBefore'),
-      }
+      const reasons = getMuafReasons(t)
       const verifyTextsSnap = useVerificationStore.getState().verifyTexts
       const enabledSnap = useVerificationStore.getState().enabledSources
       const resultsSnap = useVerificationStore.getState().resultsByPdf[pdfId] ?? {}
@@ -1006,11 +991,7 @@ export default function VerificationPage() {
     const progressMap = useVerificationStore.getState().sourceProgress
     const allVerifyTexts = useVerificationStore.getState().verifyTexts
     const exclusionList = useSettingsStore.getState().exclusionEntries
-    const reportMuafReasons = {
-      userDisabled: i18n.t('verification.excluded.userDisabled'),
-      nonDoiUrl: i18n.t('verification.excluded.nonDoiUrl'),
-      yearBefore: i18n.t('verification.excluded.yearBefore'),
-    }
+    const reportMuafReasons = getMuafReasons()
 
     const cards = sourcesForPdf.map(source => {
       const override = enabledMap[source.id]

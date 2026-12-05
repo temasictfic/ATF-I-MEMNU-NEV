@@ -8,3 +8,8 @@ export function buildDefaultSavePath(dir: string | undefined, filename: string):
   const stripped = trimmed.replace(/[\\/]+$/, '')
   return `${stripped}${sep}${filename}`
 }
+
+/** Extract the trailing filename from either a Windows or POSIX file path. */
+export function nameFromPath(filePath: string): string {
+  return filePath.split(/[/\\]/).pop() ?? filePath
+}

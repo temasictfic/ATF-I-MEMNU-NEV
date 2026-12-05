@@ -5,6 +5,7 @@ import { evictDocument } from '../pdf/document-cache'
 import { setSources } from './sources-store'
 import { wsClient } from '../api/ws-client'
 import { hostAPI } from '../host/bridge'
+import { nameFromPath } from '../utils/path'
 
 type ParsingSortKey = 'name' | 'status' | 'count' | 'numbered'
 
@@ -31,10 +32,6 @@ interface PdfState {
   updateSourceCount: (pdfId: string, count: number) => void
   loadDirectory: (directory: string) => Promise<void>
   loadFiles: (filePaths: string[]) => Promise<void>
-}
-
-function nameFromPath(filePath: string): string {
-  return filePath.split(/[/\\]/).pop() ?? filePath
 }
 
 let activeBatches = 0

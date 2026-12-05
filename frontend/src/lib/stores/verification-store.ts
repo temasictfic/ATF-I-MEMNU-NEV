@@ -10,9 +10,9 @@ import { POLL_INTERVAL_MS } from '../constants/timings'
 import { sanitizeSourceText } from '../utils/source-text'
 import { effectiveTagOn, effectiveDecisionTag } from '../verification/tagState'
 import { computeExclusion } from '../verification/exclusion'
+import { getMuafReasons } from '../verification/muaf-reasons'
 import { useSettingsStore } from './settings-store'
 import { useSourcesStore } from './sources-store'
-import i18n from '../i18n'
 
 type CardSortKey = 'status' | 'ref' | 'enabled' | 'decision' | 'manual'
 type PdfSortKey = 'name' | 'status' | 'high' | 'medium' | 'low' | 'valid' | 'citation' | 'fabricated' | 'free'
@@ -376,11 +376,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
           text,
           undefined,
           useSettingsStore.getState().exclusionEntries,
-          {
-            userDisabled: i18n.t('verification.excluded.userDisabled'),
-            nonDoiUrl: i18n.t('verification.excluded.nonDoiUrl'),
-            yearBefore: i18n.t('verification.excluded.yearBefore'),
-          },
+          getMuafReasons(),
         )
         next = info.excluded
       }
@@ -552,11 +548,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       // Pass `enabledSources[id]` raw (boolean | undefined) — undefined
       // means "no user choice", which lets auto-Muaf detection apply.
       const exclusionEntries = useSettingsStore.getState().exclusionEntries
-      const muafReasons = {
-        userDisabled: i18n.t('verification.excluded.userDisabled'),
-        nonDoiUrl: i18n.t('verification.excluded.nonDoiUrl'),
-        yearBefore: i18n.t('verification.excluded.yearBefore'),
-      }
+      const muafReasons = getMuafReasons()
       const sourcesByPdf = useSourcesStore.getState().sourcesByPdf
       const excludedSet = new Set<string>()
       for (const pdfId of pdfIds) {
@@ -781,11 +773,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       // cards (word match / non-DOI URL) — the same gate the full-batch
       // and single-source paths apply.
       const exclusionEntries = useSettingsStore.getState().exclusionEntries
-      const muafReasons = {
-        userDisabled: i18n.t('verification.excluded.userDisabled'),
-        nonDoiUrl: i18n.t('verification.excluded.nonDoiUrl'),
-        yearBefore: i18n.t('verification.excluded.yearBefore'),
-      }
+      const muafReasons = getMuafReasons()
       const sourcesByPdf = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
       const sourceTextById = new Map(sourcesByPdf.map(s => [s.id, s.text]))
 
@@ -969,11 +957,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         sourceText,
         state.enabledSources[sourceId],
         useSettingsStore.getState().exclusionEntries,
-        {
-          userDisabled: i18n.t('verification.excluded.userDisabled'),
-          nonDoiUrl: i18n.t('verification.excluded.nonDoiUrl'),
-          yearBefore: i18n.t('verification.excluded.yearBefore'),
-        },
+        getMuafReasons(),
       )
       if (info.excluded) return false
     }

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { boot } from '../host/boot'
 import type { SessionPdfEntry } from '../host/boot'
 import { hostAPI } from '../host/bridge'
+import { nameFromPath } from '../utils/path'
 
 export type { SessionPdfEntry }
 
@@ -10,10 +11,6 @@ interface SessionPdfsState {
   recordImport: (paths: string[]) => void
   removeFromCurrentSession: (path: string) => void
   removeFromLastSession: (path: string) => void
-}
-
-function nameFromPath(filePath: string): string {
-  return filePath.split(/[/\\]/).pop() ?? filePath
 }
 
 function normalizePathKey(filePath: string): string {

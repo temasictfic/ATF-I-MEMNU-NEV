@@ -12,6 +12,7 @@ import type { SourceRectangle } from '../api/types'
 import { parseDocument } from './parser'
 import { getOrLoadDocument } from './document-cache'
 import { detectSources } from './source-detector'
+import { nameFromPath } from '../utils/path'
 
 export interface ParseOutcome {
   pdfId: string
@@ -23,10 +24,6 @@ export interface ParseOutcome {
   fromCache: boolean
   pageCount: number
   error?: string
-}
-
-function nameFromPath(filePath: string): string {
-  return filePath.split(/[/\\]/).pop() ?? filePath
 }
 
 /**
