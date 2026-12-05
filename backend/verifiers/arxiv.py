@@ -11,12 +11,12 @@ genuine arXiv identifier to look up — which is precise, fast, and rate-safe.
 
 import re
 import xml.etree.ElementTree as ET
-from urllib.parse import quote
 
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
 from services.match_scorer import score_match
+from services.search_urls import build_search_url
 from utils.doi_extractor import extract_arxiv_id
 
 from verifiers._http import (
@@ -158,7 +158,7 @@ def _parse_atom_response(xml_text: str, source: ParsedSource) -> MatchResult | N
             "doi": None,
             "journal": "arXiv",
             "url": link,
-            "search_url": f"https://arxiv.org/search/?query={quote(search_query)}&searchtype=all",
+            "search_url": build_search_url("arXiv", search_query),
             "document_type": "preprint",
             "language": "en",
         }

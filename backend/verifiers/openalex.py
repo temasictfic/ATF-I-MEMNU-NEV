@@ -1,7 +1,6 @@
 """OpenAlex API verifier - free, comprehensive academic search."""
 
 from typing import Any
-from urllib.parse import quote
 
 import aiohttp
 from models.source import ParsedSource
@@ -9,6 +8,7 @@ from models.verification_result import MatchResult
 from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.search_settings import get_polite_pool_email
+from services.search_urls import build_search_url
 
 from verifiers._http import (
     UnauthorizedError,
@@ -21,6 +21,7 @@ from verifiers._http import (
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
+    select_best_match,
 )
 
 OPENALEX_API = "https://api.openalex.org/works"
@@ -102,15 +103,7 @@ async def _fetch_best_match(
             return None
         data = await read_json_dict(_HOST, resp)
         results = data.get("results") or []
-
-        best: MatchResult | None = None
-        for item in results[:5]:
-            if not isinstance(item, dict):
-                continue
-            match = _item_to_match(item, source)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+        return select_best_match(results, lambda item: _item_to_match(item, source))
 
 
 def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | None:
@@ -173,7 +166,7 @@ def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | 
         "doi": doi,
         "journal": journal,
         "url": url,
-        "search_url": f"https://openalex.org/works?search={quote(search_query)}",
+        "search_url": build_search_url("OpenAlex", search_query),
         "volume": volume,
         "issue": issue,
         "pages": pages,

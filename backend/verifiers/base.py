@@ -25,7 +25,6 @@ because the spec lists no separate ``filter=`` parameter for PerformSearch.
 """
 
 from typing import Any
-from urllib.parse import quote
 
 import aiohttp
 from models.source import ParsedSource
@@ -33,6 +32,7 @@ from models.verification_result import MatchResult
 from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.scoring_constants import HIGH_PARSE_CONFIDENCE_THRESHOLD
+from services.search_urls import build_search_url
 
 from verifiers._http import (
     UnauthorizedError,
@@ -45,6 +45,7 @@ from verifiers._http import (
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
+    select_best_match,
     strip_phrase_chars,
 )
 from verifiers.crossref import _extract_family_name
@@ -183,14 +184,7 @@ async def _fetch_best_match(
             raise UpstreamError(_HOST, 200, err or "BASE returned an error body")
 
         docs = (data.get("response") or {}).get("docs") or []
-        best: MatchResult | None = None
-        for doc in docs[:5]:
-            if not isinstance(doc, dict):
-                continue
-            match = _doc_to_match(doc, source)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+        return select_best_match(docs, lambda doc: _doc_to_match(doc, source))
 
 
 def _doc_to_match(doc: dict[str, Any], source: ParsedSource) -> MatchResult | None:
@@ -244,7 +238,7 @@ def _doc_to_match(doc: dict[str, Any], source: ParsedSource) -> MatchResult | No
         "doi": doi,
         "journal": journal,
         "url": url,
-        "search_url": f"https://www.base-search.net/Search/Results?lookfor={quote(search_query)}",
+        "search_url": build_search_url("BASE", search_query),
         "publisher": publisher,
         "document_type": document_type,
         "language": language,

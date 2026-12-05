@@ -6,7 +6,6 @@ and green-OA bias). No API key required.
 """
 
 from typing import Any
-from urllib.parse import quote
 
 import aiohttp
 from models.source import ParsedSource
@@ -15,6 +14,7 @@ from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.openaire_token_manager import get_access_token, invalidate_cache
 from services.scoring_constants import DOI_MATCH_MIN_SCORE
+from services.search_urls import build_search_url
 
 from verifiers._http import (
     RateLimitedError,
@@ -28,6 +28,7 @@ from verifiers._http import (
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
+    select_best_match,
     strip_lucene_special,
 )
 
@@ -160,13 +161,7 @@ async def _fetch_best_match(
             return None
         data = await read_json_dict(_HOST, resp)
         results = data.get("results", []) or []
-
-        best: MatchResult | None = None
-        for item in results[:5]:
-            match = _item_to_match(item, source)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+        return select_best_match(results, lambda item: _item_to_match(item, source))
 
 
 def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | None:
@@ -259,7 +254,7 @@ def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | 
         "doi": doi,
         "journal": journal,
         "url": url,
-        "search_url": f"https://explore.openaire.eu/search/find?fv0={quote(search_query)}&f0=q",
+        "search_url": build_search_url("OpenAIRE", search_query),
         "volume": volume,
         "issue": issue,
         "pages": pages,

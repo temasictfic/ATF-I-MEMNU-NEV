@@ -9,12 +9,11 @@ field the schema doesn't expose. Article-DOI sources should match against
 Crossref / OpenAlex / Europe PMC instead.
 """
 
-from urllib.parse import quote
-
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
 from services.match_scorer import score_match
+from services.search_urls import build_search_url
 
 from verifiers._http import (
     acquire_or_rate_limited,
@@ -24,6 +23,7 @@ from verifiers._http import (
     get_session,
     raise_for_unexpected_status,
     read_json_dict,
+    select_best_match,
 )
 
 SEARCH_API = "https://openlibrary.org/search.json"
@@ -65,15 +65,7 @@ async def _search_query(
             return None
         data = await read_json_dict(_HOST, resp)
         docs = data.get("docs") or []
-
-        best: MatchResult | None = None
-        for item in docs[:5]:
-            if not isinstance(item, dict):
-                continue
-            match = _item_to_match(item, source)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+        return select_best_match(docs, lambda item: _item_to_match(item, source))
 
 
 def _item_to_match(item: dict, source: ParsedSource) -> MatchResult | None:
@@ -119,7 +111,7 @@ def _item_to_match(item: dict, source: ParsedSource) -> MatchResult | None:
         "doi": doi,
         "journal": journal,
         "url": url,
-        "search_url": f"https://openlibrary.org/search?q={quote(search_query)}",
+        "search_url": build_search_url("Open Library", search_query),
         "publisher": publisher,
         "document_type": "book",
         "isbn": isbn_list,

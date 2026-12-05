@@ -388,3 +388,22 @@ async def fetch_with_year_fallback(
         params_no_year = {k: v for k, v in params.items() if k not in drop}
         best = await fetch_fn(params_no_year)
     return best
+
+
+def select_best_match(
+    items: Iterable[Any],
+    to_match: Callable[[dict[str, Any]], Any],
+    *,
+    limit: int = 5,
+) -> Any:
+    """Score up to ``limit`` dict items and return the highest-``raw_score`` match."""
+    best = None
+    for idx, item in enumerate(items):
+        if idx >= limit:
+            break
+        if not isinstance(item, dict):
+            continue
+        match = to_match(item)
+        if match and (best is None or match.raw_score > best.raw_score):
+            best = match
+    return best

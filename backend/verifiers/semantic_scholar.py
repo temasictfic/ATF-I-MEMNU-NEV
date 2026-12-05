@@ -1,13 +1,13 @@
 """Semantic Scholar API verifier."""
 
 from typing import Any
-from urllib.parse import quote
 
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
 from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
+from services.search_urls import build_search_url
 
 from verifiers._http import (
     RateLimitedError,
@@ -21,6 +21,7 @@ from verifiers._http import (
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
+    select_best_match,
 )
 
 API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
@@ -116,15 +117,7 @@ async def _fetch_best_match(
             return None
         data = await read_json_dict(_HOST, resp)
         papers = data.get("data") or []
-
-        best: MatchResult | None = None
-        for paper in papers[:5]:
-            if not isinstance(paper, dict):
-                continue
-            match = _paper_to_match(paper, source)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+        return select_best_match(papers, lambda paper: _paper_to_match(paper, source))
 
 
 def _paper_to_match(paper: dict[str, Any], source: ParsedSource) -> MatchResult | None:
@@ -167,7 +160,7 @@ def _paper_to_match(paper: dict[str, Any], source: ParsedSource) -> MatchResult 
         "doi": doi,
         "journal": journal_name,
         "url": url,
-        "search_url": f"https://www.semanticscholar.org/search?q={quote(search_query)}",
+        "search_url": build_search_url("Semantic Scholar", search_query),
         "volume": volume,
         "pages": pages,
         "document_type": document_type,

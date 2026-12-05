@@ -9,8 +9,6 @@ do so can result in the IP being blocked.
 https://www.ncbi.nlm.nih.gov/books/NBK25497/
 """
 
-from urllib.parse import quote
-
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
@@ -18,6 +16,7 @@ from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.scoring_constants import DOI_MATCH_MIN_SCORE
 from services.search_settings import get_polite_pool_email
+from services.search_urls import build_search_url
 
 from verifiers._http import (
     UnauthorizedError,
@@ -219,7 +218,7 @@ def _item_to_match(item: dict, pmid: str, source: ParsedSource) -> MatchResult |
         "doi": doi,
         "journal": journal,
         "url": url,
-        "search_url": f"https://pubmed.ncbi.nlm.nih.gov/?term={quote(search_query)}",
+        "search_url": build_search_url("PubMed", search_query),
         "volume": item.get("volume") or None,
         "issue": item.get("issue") or None,
         "pages": item.get("pages") or None,

@@ -35,6 +35,7 @@ from verifiers._http import (
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
+    select_best_match,
     strip_phrase_chars,
 )
 
@@ -234,14 +235,7 @@ async def _query(
         if not isinstance(hits, list):
             return None
 
-        best: MatchResult | None = None
-        for hit in hits[:5]:
-            if not isinstance(hit, dict):
-                continue
-            match = _hit_to_match(hit, source)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+        return select_best_match(hits, lambda hit: _hit_to_match(hit, source))
 
 
 def _hit_to_match(hit: dict[str, Any], source: ParsedSource) -> MatchResult | None:

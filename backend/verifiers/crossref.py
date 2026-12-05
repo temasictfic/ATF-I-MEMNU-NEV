@@ -3,7 +3,7 @@
 import asyncio
 import re
 from typing import Any
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote
 
 import aiohttp
 from models.source import ParsedSource
@@ -16,6 +16,7 @@ from services.scoring_constants import (
     TITLE_MATCH_THRESHOLD,
 )
 from services.search_settings import get_polite_pool_email
+from services.search_urls import build_search_url
 
 from verifiers._http import (
     RateLimitedError,
@@ -26,6 +27,7 @@ from verifiers._http import (
     get_session,
     raise_for_unexpected_status,
     read_json_dict,
+    select_best_match,
 )
 
 CROSSREF_API = "https://api.crossref.org/works"
@@ -178,15 +180,7 @@ async def _fetch_best_match(
             return None
         data = await read_json_dict(_HOST, resp)
         items = (data.get("message") or {}).get("items") or []
-
-        best: MatchResult | None = None
-        for item in items[:5]:
-            if not isinstance(item, dict):
-                continue
-            match = _item_to_match(item, source)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+        return select_best_match(items, lambda item: _item_to_match(item, source))
 
 
 def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | None:
@@ -248,7 +242,7 @@ def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | 
         "doi": doi,
         "journal": journal,
         "url": f"https://doi.org/{doi}" if doi else "",
-        "search_url": f"https://search.crossref.org/search/works?q={quote_plus(source.title or source.raw_text[:100])}&from_ui=yes",
+        "search_url": build_search_url("Crossref", source.title or source.raw_text[:100]),
         "volume": item.get("volume") or None,
         "issue": item.get("issue") or None,
         "pages": item.get("page") or None,

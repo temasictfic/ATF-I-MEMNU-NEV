@@ -1,11 +1,11 @@
 """TRDizin verifier - Turkish national academic database (JSON API)."""
 
 from typing import Any
-from urllib.parse import quote
 
 from models.source import ParsedSource
 from models.verification_result import MatchResult
 from services.match_scorer import score_match
+from services.search_urls import build_search_url
 
 from verifiers._http import (
     acquire_or_rate_limited,
@@ -15,6 +15,7 @@ from verifiers._http import (
     get_session,
     raise_for_unexpected_status,
     read_json_dict,
+    select_best_match,
 )
 
 TRDIZIN_API = "https://search.trdizin.gov.tr/api/defaultSearch/publication/"
@@ -35,7 +36,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
         "limit": "5",
     }
 
-    search_url = f"https://search.trdizin.gov.tr/tr/yayin/ara?q={quote(query, safe=',')}&order=relevance-DESC&page=1&limit=20"
+    search_url = build_search_url("TRDizin", query)
 
     session = get_session()
     check_parked_url(TRDIZIN_API)
@@ -51,14 +52,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
         if not hits:
             return None
 
-        best: MatchResult | None = None
-        for hit in hits[:5]:
-            if not isinstance(hit, dict):
-                continue
-            match = _hit_to_match(hit, source, search_url)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+        return select_best_match(hits, lambda hit: _hit_to_match(hit, source, search_url))
 
 
 def _hit_to_match(hit: dict[str, Any], source: ParsedSource, search_url: str) -> MatchResult | None:

@@ -1,12 +1,11 @@
 """Europe PMC API verifier - free biomedical and life sciences literature."""
 
-from urllib.parse import quote
-
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
 from services.match_scorer import score_match
 from services.scoring_constants import DOI_MATCH_MIN_SCORE
+from services.search_urls import build_search_url
 
 from verifiers._http import (
     acquire_or_rate_limited,
@@ -16,6 +15,7 @@ from verifiers._http import (
     get_session,
     raise_for_unexpected_status,
     read_json_dict,
+    select_best_match,
     strip_phrase_chars,
 )
 
@@ -70,15 +70,7 @@ async def _search_query(
             return None
         data = await read_json_dict(_HOST, resp)
         results = (data.get("resultList") or {}).get("result") or []
-
-        best: MatchResult | None = None
-        for item in results[:5]:
-            if not isinstance(item, dict):
-                continue
-            match = _item_to_match(item, source)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+        return select_best_match(results, lambda item: _item_to_match(item, source))
 
 
 def _item_to_match(item: dict, source: ParsedSource) -> MatchResult | None:
@@ -121,7 +113,7 @@ def _item_to_match(item: dict, source: ParsedSource) -> MatchResult | None:
         "doi": doi,
         "journal": journal,
         "url": url,
-        "search_url": f"https://europepmc.org/search?query={quote(search_query)}",
+        "search_url": build_search_url("Europe PMC", search_query),
         "volume": item.get("journalVolume") or None,
         "issue": item.get("issue") or None,
         "pages": item.get("pageInfo") or None,
