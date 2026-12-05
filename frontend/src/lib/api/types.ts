@@ -169,6 +169,8 @@ export interface DbCheckEntry {
 export interface SourceVerifyProgress {
   currentDb: string | null
   checkedDbs: DbCheckEntry[]
+  /** True once the backend has started actively verifying this source (not just queued). */
+  started?: boolean
 }
 
 // Google Scholar scan types

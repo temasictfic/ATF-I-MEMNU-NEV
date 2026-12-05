@@ -66,6 +66,8 @@ export const SourceCard = memo(function SourceCard({
 }: SourceCardProps) {
   const { t } = useTranslation()
   const progress = useVerificationStore(s => s.sourceProgress[source.id])
+  const isActivelyVerifying = result?.status === 'in_progress'
+    && Boolean(progress?.started || progress?.currentDb || (progress?.checkedDbs.length ?? 0) > 0)
   const cardClass = [
     styles['source-card'],
     isSelected ? styles['card-selected'] : '',
@@ -114,7 +116,10 @@ export const SourceCard = memo(function SourceCard({
       onDrop={(e) => actions.drop(e, source.id)}
     >
       {/* Status bar */}
-      <div className={styles['status-bar']} style={{ background: statusColor(result) }} />
+      <div
+        className={styles['status-bar']}
+        style={{ background: result?.status === 'in_progress' && !isActivelyVerifying ? STATUS_HEX.pending : statusColor(result) }}
+      />
 
       <div className={styles['card-body']}>
         {/* Header row */}
@@ -136,7 +141,7 @@ export const SourceCard = memo(function SourceCard({
             >
               {t('verification.muaf')}
             </span>
-          ) : result?.status === 'in_progress' ? (
+          ) : isActivelyVerifying ? (
             <span className={styles['status-badge']} style={{ background: STATUS_HEX.in_progress, color: 'white' }}>
               {i18n.t('verification.status.in_progress')}
             </span>

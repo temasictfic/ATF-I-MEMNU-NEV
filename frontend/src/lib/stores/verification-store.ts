@@ -222,6 +222,7 @@ async function pollTick(current: PollingState): Promise<void> {
           const mergedResults: Record<string, VerificationResult> = { ...prevResults }
           let hasChanges = false
           const settledIds: string[] = []
+          const startedIds: string[] = []
           for (const [sid, incoming] of Object.entries(newResults)) {
             if (latestState.cancelledSourceIds.has(sid)) continue
             const prev = prevResults[sid]
@@ -232,6 +233,10 @@ async function pollTick(current: PollingState): Promise<void> {
               && activeJob !== current.jobId
             ) {
               continue
+            }
+            if (incoming.status === 'in_progress' && !latestState.sourceProgress[sid]?.started) {
+              startedIds.push(sid)
+              hasChanges = true
             }
             if (
               !prev
@@ -252,6 +257,12 @@ async function pollTick(current: PollingState): Promise<void> {
                 ? { ...state.priorResultsByPdf[pdfId] }
                 : undefined
               const nextProgress = { ...state.sourceProgress }
+              for (const sid of startedIds) {
+                nextProgress[sid] = {
+                  ...(nextProgress[sid] ?? { currentDb: null, checkedDbs: [] }),
+                  started: true,
+                }
+              }
               for (const sid of settledIds) {
                 if (nextPrior) delete nextPrior[sid]
                 if (nextProgress[sid]?.currentDb) {
@@ -580,7 +591,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       // enabled sources so dots appear immediately.
       set(state => {
         const summaries = { ...state.summaries }
-        const newProgress: Record<string, { currentDb: string | null; checkedDbs: DbCheckEntry[] }> = {
+        const newProgress: Record<string, SourceVerifyProgress> = {
           ...state.sourceProgress,
         }
         const newResults: Record<string, Record<string, VerificationResult>> = { ...state.resultsByPdf }
@@ -613,7 +624,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
             retireJobId(newJobIdBySource[sourceId])
             newJobIdBySource[sourceId] = pendingJobId
             trackedSources.push(sourceId)
-            newProgress[sourceId] = { currentDb: null, checkedDbs: [] }
+            newProgress[sourceId] = { currentDb: null, checkedDbs: [], started: false }
             // Preserve prior fields (best_match, problem_tags, etc.) so the
             // UI keeps showing the last-known-good decision tag while the
             // re-run is in flight, and so a Stop mid-run leaves queued
@@ -829,7 +840,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
                 all_results: [],
                 databases_searched: [],
               }
-          sourceProgress[sourceId] = { currentDb: null, checkedDbs: [] }
+          sourceProgress[sourceId] = { currentDb: null, checkedDbs: [], started: false }
         }
 
         let high = 0, medium = 0, low = 0, inProgress = 0
@@ -1003,7 +1014,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
           },
           sourceProgress: {
             ...state.sourceProgress,
-            [sourceId]: { currentDb: null, checkedDbs: [] },
+            [sourceId]: { currentDb: null, checkedDbs: [], started: true },
           },
           cancelledSourceIds: nextCancelled,
           priorResultsByPdf: {
@@ -1653,7 +1664,7 @@ export function initVerificationListeners(): () => void {
               all_results: [],
               databases_searched: [],
             }
-        d.progress()[sourceId] = { currentDb: null, checkedDbs: [] }
+        d.progress()[sourceId] = { currentDb: null, checkedDbs: [], started: true }
       })
     }),
 
@@ -1668,6 +1679,7 @@ export function initVerificationListeners(): () => void {
         progress[sourceId] = {
           ...(progress[sourceId] ?? { currentDb: null, checkedDbs: [] }),
           currentDb: db,
+          started: true,
         }
       })
     }),
@@ -1701,6 +1713,7 @@ export function initVerificationListeners(): () => void {
         progress[sourceId] = {
           currentDb: null,
           checkedDbs: [...(progress[sourceId]?.checkedDbs ?? []), newEntry],
+          started: true,
         }
       })
     }),
