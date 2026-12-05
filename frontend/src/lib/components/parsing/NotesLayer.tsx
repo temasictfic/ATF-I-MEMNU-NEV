@@ -7,7 +7,7 @@
 // it, dragging the body moves it, and dragging one of 8 handles resizes it.
 // Highlights remain passive markings (click to select only).
 
-import { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type { Note, NoteKind, NoteQuad } from '../../stores/notes-store'
 import {
   DEFAULT_CALLOUT_FONT_SIZE,
@@ -52,7 +52,7 @@ type Handle = (typeof HANDLES)[number]
 // size it could have been drawn at.
 const MIN_CALLOUT_SIZE_PX = 8
 
-export function NotesLayer({
+export const NotesLayer = React.memo(function NotesLayer({
   notes,
   scale,
   activeKind,
@@ -238,7 +238,7 @@ export function NotesLayer({
       )}
     </div>
   )
-}
+})
 
 interface HighlightBoxProps {
   note: Note

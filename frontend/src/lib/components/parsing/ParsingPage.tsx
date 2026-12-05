@@ -67,8 +67,9 @@ import { PARSE_FIELD_DEBOUNCE_MS } from "../../constants/timings";
 import styles from "./ParsingPage.module.css";
 import { hostAPI } from "../../host/bridge";
 
-// Stable empty list so NotesLayer props don't change identity per render.
+// Stable empty lists so selectors & NotesLayer props don't change identity per render.
 const EMPTY_NOTES: never[] = [];
+const EMPTY_SOURCES: SourceRectangle[] = [];
 
 const statusOrder: Record<string, number> = {
   approved: 0,
@@ -104,10 +105,19 @@ export default function ParsingPage() {
   // as the cursor moves over them, so we count to know when we've truly left.
   const dragCounterRef = useRef(0);
 
-  const sourcesByPdf = useSourcesStore((s) => s.sourcesByPdf);
-  const historyByPdf = useSourcesStore((s) => s.historyByPdf);
+  const sources = useSourcesStore((s) =>
+    selectedPdfId ? (s.sourcesByPdf[selectedPdfId] ?? EMPTY_SOURCES) : EMPTY_SOURCES,
+  );
+  const canRevertSources = useSourcesStore((s) =>
+    selectedPdfId ? (s.historyByPdf[selectedPdfId]?.length ?? 0) > 0 : false,
+  );
 
-  const notesByPdf = useNotesStore((s) => s.notesByPdf);
+  const notes = useNotesStore((s) =>
+    selectedPdfId ? (s.notesByPdf[selectedPdfId] ?? EMPTY_NOTES) : EMPTY_NOTES,
+  );
+  const canRevertNotesForCurrent = useNotesStore((s) =>
+    selectedPdfId ? (s.notesHistoryByPdf[selectedPdfId]?.length ?? 0) > 0 : false,
+  );
   const activeNoteKind = useNotesStore((s) => s.activeKind);
   const activeNoteColor = useNotesStore((s) => s.activeColor);
   const calloutOpacity = useNotesStore((s) => s.calloutOpacity);
@@ -121,10 +131,6 @@ export default function ParsingPage() {
     (s) => s.settings.auto_callout_text_citation ?? "",
   );
   const updateSetting = useSettingsStore((s) => s.updateSetting);
-  const notes = useMemo(
-    () => (selectedPdfId ? (notesByPdf[selectedPdfId] ?? []) : []),
-    [notesByPdf, selectedPdfId],
-  );
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   // Bumped every time the user clicks a note (even re-clicks the same one),
   // so the focus effect below re-runs and returns focus to the text editor.
@@ -243,29 +249,12 @@ export default function ParsingPage() {
     () => allPdfs.find((p) => p.id === selectedPdfId),
     [allPdfs, selectedPdfId],
   );
-  const sources = useMemo(
-    () => (selectedPdfId ? (sourcesByPdf[selectedPdfId] ?? []) : []),
-    [sourcesByPdf, selectedPdfId],
-  );
-  const notesHistoryByPdf = useNotesStore((s) => s.notesHistoryByPdf);
-  const canRevertSources = useMemo(() => {
-    if (!selectedPdfId) return false;
-    const h = historyByPdf[selectedPdfId];
-    return h ? h.length > 0 : false;
-  }, [historyByPdf, selectedPdfId]);
-  const canRevertNotesForCurrent = useMemo(() => {
-    if (!selectedPdfId) return false;
-    const h = notesHistoryByPdf[selectedPdfId];
-    return h ? h.length > 0 : false;
-  }, [notesHistoryByPdf, selectedPdfId]);
   // Which history the Undo/Reset buttons act on depends on the active
   // right-panel tab: Notes mode → notes history, Source Detail → sources.
   const canRevertCurrent =
     activeNoteKind !== null ? canRevertNotesForCurrent : canRevertSources;
   const canResetCurrent =
-    activeNoteKind !== null
-      ? (selectedPdfId ? (notesByPdf[selectedPdfId]?.length ?? 0) > 0 : false)
-      : sources.length > 0;
+    activeNoteKind !== null ? notes.length > 0 : sources.length > 0;
   const isApproved = selectedPdf?.status === "approved";
 
   // Local state
@@ -492,7 +481,13 @@ export default function ParsingPage() {
         void loadPdfPages(pdfId);
       }
     } else {
+      loadGenerationRef.current++;
+      setLoadingPages(false);
       setPages([]);
+      setPdfDoc(null);
+      pinDocument(null);
+      setSelectedSourceId(null);
+      setSelectedNoteId(null);
       loadedPdfIdRef.current = null;
     }
   }, [selectedPdfId, selectedPdf?.status]);
@@ -513,6 +508,7 @@ export default function ParsingPage() {
 
     setLoadingPages(true);
     setSelectedSourceId(null);
+    setSelectedNoteId(null);
     // NOTE: we do NOT clear pdfDoc/pages here. Leaving the previous view
     // mounted avoids a blank-flash on switch and lets React.memo preserve
     // unrelated children. When the new doc is ready we swap in a single
@@ -1153,13 +1149,18 @@ export default function ParsingPage() {
   const windowInteractionCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => { windowInteractionCleanupRef.current?.(); }, []);
 
-  function onRectMouseDown(e: React.MouseEvent, source: SourceRectangle) {
+  function onRectMouseDown(
+    e: React.MouseEvent,
+    source: SourceRectangle,
+    draggable = true,
+  ) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     pageRootRef.current?.focus({ preventScroll: true });
     suppressPageClickRef.current = true;
     setSelectedSourceId(source.id);
+    if (!draggable) return;
     const pdfId = selectedPdfIdRef.current;
     if (!pdfId) return;
     dragIntentRef.current = {
@@ -1500,6 +1501,7 @@ export default function ParsingPage() {
     const text = selectedSource?.text;
     if (!selectedSource || !text) {
       setParsedFields(null);
+      setParsedFieldsLoading(false);
       return;
     }
 
@@ -1829,7 +1831,7 @@ export default function ParsingPage() {
                               height: (bbox.y1 - bbox.y0) * scale,
                             }}
                             title={source.text || t("parsing.noText")}
-                            onMouseDown={(e) => onRectMouseDown(e, source)}
+                            onMouseDown={(e) => onRectMouseDown(e, source, false)}
                           />
                         ),
                       )}
