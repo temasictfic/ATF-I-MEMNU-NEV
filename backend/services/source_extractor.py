@@ -13,6 +13,7 @@ from utils.text_cleaning import (
     YEAR_PATTERN,
     is_valid_year,
     normalize_author_conjunctions,
+    normalize_citation_spacing,
     split_authors_by_comma,
     strip_source_noise,
 )
@@ -48,6 +49,7 @@ async def extract_source_fields(raw_text: str, *, already_clean: bool = False) -
     # text (the verification pipeline, the UI's displayed text) pass
     # already_clean=True.
     cleaned_text = raw_text if already_clean else strip_source_noise(raw_text)
+    cleaned_text = normalize_citation_spacing(cleaned_text)
 
     ner_result = await extract_fields_ner(cleaned_text)
     if ner_result is not None and ner_result.parse_confidence >= LOW_PARSE_CONFIDENCE_THRESHOLD:
@@ -63,6 +65,7 @@ def _extract_source_fields_regex(raw_text: str, *, already_clean: bool = False) 
     # Strip leading numbering and access-date noise before parsing fields
     # (once; see extract_source_fields).
     text = raw_text if already_clean else strip_source_noise(raw_text)
+    text = normalize_citation_spacing(text)
 
     # Strip a leading inline parenthetical citation that some refs
     # duplicate before the real author list, e.g.

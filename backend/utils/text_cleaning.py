@@ -64,6 +64,44 @@ def strip_source_noise(text: str) -> str:
 _UPPER_CLS = "A-Z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).isupper())
 _LOWER_CLS = "a-z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).islower())
 
+# Protected identifier spans that must never have spaces injected after periods.
+_PROTECTED_SPAN_RE = re.compile(
+    r"(https?://\S+|www\.\S+|10\.\d{4,9}/\S+|\barXiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?)",
+    re.IGNORECASE,
+)
+# Safe sentence-boundary repairs for missing spaces after punctuation
+# (e.g. "...Title.Journal.", "(2021).Title", "Title?Journal", "Journal.2021;").
+# Requiring >=2 lowercase letters before '.' leaves initials ("J.A."),
+# acronyms ("U.S.A.", "Ph.D."), decimals ("v2.3"), and domains untouched.
+_PERIOD_BEFORE_UPPER_RE = re.compile(rf"(?<=[{_LOWER_CLS}]{{2}})\.(?=[{_UPPER_CLS}])")
+_PAREN_PERIOD_BEFORE_UPPER_RE = re.compile(rf"(?<=\))\.(?=[{_UPPER_CLS}])")
+_QMARK_BANG_BEFORE_UPPER_RE = re.compile(rf"(?<=[{_UPPER_CLS}{_LOWER_CLS}])([?!])(?=[{_UPPER_CLS}])")
+_PERIOD_BEFORE_YEAR_OR_VOL_RE = re.compile(
+    rf"(?<=[{_LOWER_CLS}]{{2}})\.(?=(?:19|20)\d{{2}}\b|\d{{1,4}}\s*[,(:;])"
+)
+
+
+def normalize_citation_spacing(text: str) -> str:
+    """Insert missing spaces after sentence punctuation without touching URLs, DOIs, or initials.
+
+    Idempotent — safe to run on both raw and already-cleaned citation strings
+    before NER or regex field extraction.
+    """
+    if not text:
+        return text
+
+    parts = _PROTECTED_SPAN_RE.split(text)
+    for idx in range(0, len(parts), 2):
+        seg = parts[idx]
+        if not seg:
+            continue
+        seg = _PERIOD_BEFORE_UPPER_RE.sub(". ", seg)
+        seg = _PAREN_PERIOD_BEFORE_UPPER_RE.sub(". ", seg)
+        seg = _QMARK_BANG_BEFORE_UPPER_RE.sub(r"\1 ", seg)
+        seg = _PERIOD_BEFORE_YEAR_OR_VOL_RE.sub(". ", seg)
+        parts[idx] = seg
+    return "".join(parts)
+
 # Complete "Surname Initial(s)" Vancouver entry or leading-initial IEEE entry ("G. Liu").
 _COMPLETE_VANC_RE = re.compile(
     rf"^[{_UPPER_CLS}][{_LOWER_CLS}]+(?:[-\s][{_UPPER_CLS}][{_LOWER_CLS}]+)*"

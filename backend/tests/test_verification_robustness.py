@@ -273,6 +273,40 @@ def test_extract_fields_cleans_once() -> None:
     assert parsed.raw_text.startswith("3-D")
 
 
+def test_normalize_citation_spacing_repairs_concatenation_and_preserves_identifiers() -> None:
+    from services.source_extractor import _extract_source_fields_regex
+    from utils.text_cleaning import normalize_citation_spacing
+
+    # Title.Journal, (Year).Title, Title?Journal, Journal.Year/Vol
+    assert (
+        normalize_citation_spacing(
+            "Demir, K., & Sahin, B. (2019).Makine ogrenmesi ile ariza tahmini.Muhendislik Bilimleri Dergisi.2019;25(1), 10-20."
+        )
+        == "Demir, K., & Sahin, B. (2019). Makine ogrenmesi ile ariza tahmini. Muhendislik Bilimleri Dergisi. 2019;25(1), 10-20."
+    )
+    assert (
+        normalize_citation_spacing("Lee, S. (2021). What is AI?Nature Medicine.22(5):10-20.")
+        == "Lee, S. (2021). What is AI? Nature Medicine. 22(5):10-20."
+    )
+    # Initials, acronyms, Ph.D., decimals, URLs, DOIs, arXiv IDs must be untouched
+    protected = (
+        "Smith, J.A., & Doe, B.C. (2021). U.S.A. Ph.D. study of v2.3 at "
+        "https://example.org/Foo.Bar and 10.1016/j.JMedChem.2020.01 arXiv:2103.12345v2."
+    )
+    assert normalize_citation_spacing(protected) == protected
+    # Idempotent
+    fixed = normalize_citation_spacing("Author, A. (2020). Short title.Nature, 10(2), 1-5.")
+    assert normalize_citation_spacing(fixed) == fixed
+
+    # Regex extractor now separates concatenated Title.Journal cleanly
+    parsed = _extract_source_fields_regex(
+        "Smith, J. (2021). Deep learning for medical image analysis.Nature Medicine, 27(3), 412-420.",
+        already_clean=True,
+    )
+    assert parsed.title == "Deep learning for medical image analysis"
+    assert parsed.journal == "Nature Medicine"
+
+
 # --- item 12: DNS rebinding is blocked at connect time ---------------------------
 
 
