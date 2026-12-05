@@ -213,33 +213,69 @@ async function pollTick(current: PollingState): Promise<void> {
           const resultResp = await api.verifyResults(pdfId)
           if (!isActive()) return
           const newResults = resultResp.results
-          const prevResults = useVerificationStore.getState().resultsByPdf[pdfId] ?? {}
+          const latestState = useVerificationStore.getState()
+          const prevResults = latestState.resultsByPdf[pdfId] ?? {}
 
-          const newKeys = Object.keys(newResults)
-          const prevKeys = Object.keys(prevResults)
-          const hasChanges =
-            newKeys.length !== prevKeys.length ||
-            newKeys.some(k => {
-              const n = newResults[k]
-              const p = prevResults[k]
-              return !p || n.status !== p.status
-            })
+          // Merge per sourceId instead of replacing wholesale so we never
+          // clobber locally cancelled sources or newer in_progress runs from
+          // a different jobId.
+          const mergedResults: Record<string, VerificationResult> = { ...prevResults }
+          let hasChanges = false
+          const settledIds: string[] = []
+          for (const [sid, incoming] of Object.entries(newResults)) {
+            if (latestState.cancelledSourceIds.has(sid)) continue
+            const prev = prevResults[sid]
+            const activeJob = latestState.activeJobIdBySource[sid]
+            if (
+              prev?.status === 'in_progress'
+              && activeJob
+              && activeJob !== current.jobId
+            ) {
+              continue
+            }
+            if (
+              !prev
+              || incoming.status !== prev.status
+              || (incoming.databases_searched?.length ?? 0) !== (prev.databases_searched?.length ?? 0)
+              || (incoming.best_match?.score ?? null) !== (prev.best_match?.score ?? null)
+            ) {
+              mergedResults[sid] = incoming
+              hasChanges = true
+              if (incoming.status !== 'in_progress') settledIds.push(sid)
+            }
+          }
 
           if (hasChanges) {
             const backendSummary = statusResp.pdfs.find(s => s.pdf_id === pdfId)
-            useVerificationStore.setState(state => ({
-              resultsByPdf: { ...state.resultsByPdf, [pdfId]: newResults },
-              summaries: backendSummary
-                ? {
-                    ...state.summaries,
-                    [pdfId]: {
-                      ...backendSummary,
-                      completed: backendSummary.completed
-                        && Object.values(newResults).every(r => r.status !== 'in_progress'),
-                    },
-                  }
-                : state.summaries,
-            }))
+            useVerificationStore.setState(state => {
+              const nextPrior = state.priorResultsByPdf[pdfId]
+                ? { ...state.priorResultsByPdf[pdfId] }
+                : undefined
+              const nextProgress = { ...state.sourceProgress }
+              for (const sid of settledIds) {
+                if (nextPrior) delete nextPrior[sid]
+                if (nextProgress[sid]?.currentDb) {
+                  nextProgress[sid] = { ...nextProgress[sid], currentDb: null }
+                }
+              }
+              return {
+                resultsByPdf: { ...state.resultsByPdf, [pdfId]: mergedResults },
+                sourceProgress: nextProgress,
+                priorResultsByPdf: nextPrior
+                  ? { ...state.priorResultsByPdf, [pdfId]: nextPrior }
+                  : state.priorResultsByPdf,
+                summaries: backendSummary
+                  ? {
+                      ...state.summaries,
+                      [pdfId]: {
+                        ...backendSummary,
+                        completed: backendSummary.completed
+                          && Object.values(mergedResults).every(r => r.status !== 'in_progress'),
+                      },
+                    }
+                  : state.summaries,
+              }
+            })
           }
         } catch {
           // Individual PDF result fetch failed, skip
@@ -1878,6 +1914,7 @@ export function initVerificationListeners(): () => void {
         const high = (data.high as number | undefined) ?? state.summaries[pdfId].high
         const medium = (data.medium as number | undefined) ?? state.summaries[pdfId].medium
         const low = (data.low as number | undefined) ?? state.summaries[pdfId].low
+        const inProgress = state.summaries[pdfId].in_progress
         return {
           summaries: {
             ...state.summaries,
@@ -1886,7 +1923,7 @@ export function initVerificationListeners(): () => void {
               high,
               medium,
               low,
-              total: high + medium + low,
+              total: high + medium + low + inProgress,
             },
           },
         }

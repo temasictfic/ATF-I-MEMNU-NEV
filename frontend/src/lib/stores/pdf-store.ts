@@ -186,7 +186,7 @@ export const usePdfStore = create<PdfState>()((set, _get) => ({
       await processPdfBatch(filePaths)
     } catch (e) {
       console.error('Failed to parse files:', e)
-      set({ loading: false })
+      set({ loading: activeBatches > 0 })
     }
   },
 }))

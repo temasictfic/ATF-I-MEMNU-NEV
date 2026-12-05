@@ -8,11 +8,16 @@ export type { SessionPdfEntry }
 interface SessionPdfsState {
   lastSessionPdfs: SessionPdfEntry[]
   recordImport: (paths: string[]) => void
+  removeFromCurrentSession: (path: string) => void
   removeFromLastSession: (path: string) => void
 }
 
 function nameFromPath(filePath: string): string {
   return filePath.split(/[/\\]/).pop() ?? filePath
+}
+
+function normalizePathKey(filePath: string): string {
+  return filePath.replace(/\\/g, '/').toLowerCase()
 }
 
 // Persistence moved from localStorage to the host: the UI origin now
@@ -29,17 +34,28 @@ export const useSessionPdfsStore = create<SessionPdfsState>((set) => ({
   recordImport: (paths) => {
     if (paths.length === 0) return
     const now = Date.now()
-    const seen = new Set(currentSession.map(e => e.path))
+    const seen = new Set(currentSession.map(e => normalizePathKey(e.path)))
     for (const path of paths) {
-      if (seen.has(path)) continue
+      const key = normalizePathKey(path)
+      if (seen.has(key)) continue
       currentSession.push({ path, name: nameFromPath(path), importedAt: now })
-      seen.add(path)
+      seen.add(key)
     }
     hostAPI.saveSessionPdfs(currentSession)
   },
 
-  removeFromLastSession: (path) =>
+  removeFromCurrentSession: (path) => {
+    const key = normalizePathKey(path)
+    const next = currentSession.filter(e => normalizePathKey(e.path) !== key)
+    if (next.length === currentSession.length) return
+    currentSession = next
+    hostAPI.saveSessionPdfs(currentSession)
+  },
+
+  removeFromLastSession: (path) => {
+    const key = normalizePathKey(path)
     set(state => ({
-      lastSessionPdfs: state.lastSessionPdfs.filter(e => e.path !== path),
-    })),
+      lastSessionPdfs: state.lastSessionPdfs.filter(e => normalizePathKey(e.path) !== key),
+    }))
+  },
 }))

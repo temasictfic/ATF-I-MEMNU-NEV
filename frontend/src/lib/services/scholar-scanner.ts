@@ -259,7 +259,7 @@ function quickTitleScore(candTitle: string, refText: string): number {
   const norm = (s: string): string[] =>
     s
       .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
       .split(/\s+/)
       .filter(Boolean)
   const a = norm(candTitle)
@@ -465,6 +465,9 @@ export class ScholarScanner {
 
     if (superseded()) return
 
+    await this.enrichTopCandidate(candidates, item.searchText, superseded)
+    if (superseded()) return
+
     // Always score, even with an empty candidate list, so the backend records
     // "Google Scholar" in databases_searched and the UI gets its GS link.
     let updated = false
@@ -545,34 +548,8 @@ export class ScholarScanner {
         return // Will resume from resumeAfterCaptcha()
       }
 
-      // Pick the single best candidate via cheap token-overlap similarity
-      // and, only if its scraped data is truncated ("…" in title/authors/
-      // journal), pay one extra Scholar request to fetch its APA citation.
-      // Previous behaviour enriched top 5 — that multiplied Scholar traffic
-      // by ~6x and drove CAPTCHA frequency up; this targets the 0-1 fetches
-      // that actually matter for scoring accuracy.
-      let enrichedCount = 0
-      if (candidates.length > 0) {
-        let topIdx = 0
-        let topScore = -1
-        for (let i = 0; i < candidates.length; i++) {
-          const s = quickTitleScore(candidates[i].title, item.searchText)
-          if (s > topScore) {
-            topScore = s
-            topIdx = i
-          }
-        }
-        const top = candidates[topIdx]
-        if (top.scraped_truncated && top.cid) {
-          await this.rateLimiter.waitForFollowUp()
-          if (superseded()) return
-          const apa = await this.fetchApaForCid(top.cid)
-          if (apa) {
-            top.apa_citation = apa
-            enrichedCount = 1
-          }
-        }
-      }
+      const enrichedCount = await this.enrichTopCandidate(candidates, item.searchText, superseded)
+      if (superseded()) return
       console.log(`[Scholar] Got ${candidates.length} candidates (${enrichedCount} with APA)`)
 
       // Kick off scoring in the background. Crucially, we also pre-reserve
@@ -614,6 +591,34 @@ export class ScholarScanner {
     if (!superseded()) this.setStatus('done')
   }
 
+  private async enrichTopCandidate(
+    candidates: ScholarCandidate[],
+    searchText: string,
+    superseded: () => boolean,
+  ): Promise<number> {
+    if (candidates.length === 0) return 0
+    let topIdx = 0
+    let topScore = -1
+    for (let i = 0; i < candidates.length; i++) {
+      const s = quickTitleScore(candidates[i].title, searchText)
+      if (s > topScore) {
+        topScore = s
+        topIdx = i
+      }
+    }
+    const top = candidates[topIdx]
+    if (top.scraped_truncated && top.cid) {
+      await this.rateLimiter.waitForFollowUp()
+      if (superseded()) return 0
+      const apa = await this.fetchApaForCid(top.cid)
+      if (apa) {
+        top.apa_citation = apa
+        return 1
+      }
+    }
+    return 0
+  }
+
   // Fetch APA citation for one cid via a short same-origin request inside
   // the active webview. Returns '' on timeout / CAPTCHA / parse failure —
   // caller falls back to scraped fields. Budgeted to 10 s so a stalled
@@ -623,9 +628,7 @@ export class ScholarScanner {
     if (!view || typeof view.executeJavaScript !== 'function') return ''
     try {
       const script = buildFetchApaScript(cid)
-      const run = view.executeJavaScript(script) as Promise<string>
-      const timeout = new Promise<string>((resolve) => setTimeout(() => resolve(''), 10000))
-      const result = await Promise.race([run, timeout])
+      const result = await executeWithTimeout<string>(view, script, 10_000)
       return typeof result === 'string' ? result : ''
     } catch {
       return ''
@@ -733,13 +736,17 @@ export class ScholarScanner {
             resolve(extraction.results)
             return
           }
-          // Unexpected shape — dump the page and return empty
-          const debugInfo = await view.executeJavaScript(`({
+          // Unexpected shape — dump the page (bounded by timeout) and return empty
+          const debugInfo = await executeWithTimeout<unknown>(
+            view,
+            `({
             url: window.location.href,
             title: document.title,
             bodyLen: document.body?.innerText?.length || 0,
             html: document.documentElement.outerHTML.substring(0, 500)
-          })`)
+          })`,
+            5_000,
+          )
           if (isStale()) {
             resolve([])
             return

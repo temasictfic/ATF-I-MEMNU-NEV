@@ -352,6 +352,12 @@ export async function saveSources(pdfId: string): Promise<void> {
           await api.updateSources(pdfId, sources)
         } catch (e) {
           console.error(`[saveSources] ✗ ${pdfId}:`, e)
+          // If a newer edit landed while this PUT failed, retry once with the
+          // newer snapshot instead of silently dropping it.
+          if (_savePending.has(pdfId)) {
+            _savePending.delete(pdfId)
+            continue
+          }
           throw e
         }
         if (!_savePending.has(pdfId)) break
@@ -373,6 +379,7 @@ export async function approveSources(pdfId: string): Promise<void> {
     await api.approvePdf(pdfId)
   } catch (e) {
     console.error('Failed to approve sources:', e)
+    throw e
   }
 }
 
@@ -382,6 +389,7 @@ export async function unapproveSources(pdfId: string): Promise<void> {
     await loadSources(pdfId)
   } catch (e) {
     console.error('Failed to unapprove sources:', e)
+    throw e
   }
 }
 

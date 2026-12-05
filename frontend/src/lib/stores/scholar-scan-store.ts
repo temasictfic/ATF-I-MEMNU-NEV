@@ -127,7 +127,7 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
       // explicit `sourceIds` argument and bypass every Muaf check —
       // which let a Muaf card slip through when a stale pendingRef
       // queued it from an earlier individual-verify click.
-      const text = verStore.verifyTexts[s.id] ?? s.text ?? ''
+      const text = verStore.verifyTexts[s.id] ?? sanitizeSourceText(s.text)
       const info = computeExclusion(text, enabledSources[s.id], exclusionEntries, muafReasons)
       if (info.excluded) return false
       if (sourceIds) return sourceIds.includes(s.id)
@@ -190,8 +190,18 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
       lastDoneUpdated: null,
     })
 
-    const queue = await buildQueue(request.pdfId, request.sourceIds, generation)
-    preparingScan = false
+    let queue: ScholarQueueItem[] = []
+    try {
+      queue = await buildQueue(request.pdfId, request.sourceIds, generation)
+    } catch (err) {
+      console.error('[Scholar] Failed to build scan queue:', err)
+      activeScanPdfId = null
+      set({ status: 'idle', captchaUrl: null })
+      queueMicrotask(() => void runNextScan())
+      return
+    } finally {
+      preparingScan = false
+    }
     if (generation !== scanGeneration) return
 
     if (queue.length === 0) {
@@ -246,6 +256,8 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
       scanGeneration++
       preparingScan = false
       activeScanPdfId = null
+      get().closeOverlayFn?.()
+      set({ captchaUrl: null })
       scholarScanner.cancel()
     },
 

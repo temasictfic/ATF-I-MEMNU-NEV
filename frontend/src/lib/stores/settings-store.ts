@@ -134,7 +134,14 @@ function _debouncedSave(
     const settings = get().settings
     const patch: Partial<AppSettings> = {}
     for (const f of fields) {
-      ;(patch as Record<string, unknown>)[f] = settings[f]
+      if (f === 'api_keys') {
+        // OpenAIRE token is managed exclusively via /settings/openaire/{validate,disconnect}.
+        // Stripping it here prevents an in-flight API-key edit from resurrecting a disconnected token.
+        const { openaire: _ignored, ...otherKeys } = settings.api_keys ?? {}
+        patch.api_keys = otherKeys
+      } else {
+        ;(patch as Record<string, unknown>)[f] = settings[f]
+      }
     }
     try {
       const s = await api.updateSettings(patch)
@@ -168,6 +175,7 @@ let _exclusionReloadSeq = 0
 // renderer can't replace the on-disk order with the seed.
 async function _runDatabaseOp(call: () => Promise<AppSettings>) {
   if (_savedTimer) clearTimeout(_savedTimer)
+  const prevDatabases = useSettingsStore.getState().settings.databases
   useSettingsStore.setState({ saveStatus: 'saving' })
   const seq = ++_dbOpSeq
   _dbOpsInFlight++
@@ -177,21 +185,38 @@ async function _runDatabaseOp(call: () => Promise<AppSettings>) {
     // A newer operation is (or was) in flight: its optimistic state and its
     // own response are authoritative, so drop this stale echo.
     if (seq !== _dbOpSeq) return
-    useSettingsStore.setState({ settings: _mergeServerSettings(s), saveStatus: 'saved' })
-    _savedTimer = setTimeout(
-      () => useSettingsStore.setState({ saveStatus: 'idle' }),
-      SETTINGS_SAVED_FLASH_MS,
-    )
+    const hasPending = _pendingFields.size > 0
+    useSettingsStore.setState({
+      settings: _mergeServerSettings(s),
+      saveStatus: hasPending ? 'saving' : 'saved',
+    })
+    if (!hasPending) {
+      _savedTimer = setTimeout(
+        () => {
+          if (_pendingFields.size === 0) useSettingsStore.setState({ saveStatus: 'idle' })
+        },
+        SETTINGS_SAVED_FLASH_MS,
+      )
+    }
   } catch (e) {
     _dbOpsInFlight--
     console.error('Failed database settings op:', e)
-    useSettingsStore.setState({ saveStatus: 'error' })
+    if (seq === _dbOpSeq) {
+      useSettingsStore.setState(state => ({
+        settings: { ...state.settings, databases: prevDatabases },
+        saveStatus: 'error',
+      }))
+    } else {
+      useSettingsStore.setState({ saveStatus: 'error' })
+    }
     _savedTimer = setTimeout(
       () => useSettingsStore.setState({ saveStatus: 'idle' }),
       SETTINGS_ERROR_FLASH_MS,
     )
   }
 }
+
+let _loadSettingsInFlight: Promise<void> | null = null
 
 export const useSettingsStore = create<SettingsState>()((set, get) => ({
   saveStatus: 'idle' as const,
@@ -218,27 +243,26 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   },
 
   loadSettings: async () => {
-    // Idempotent: subsequent calls after the first successful load are
-    // no-ops. Stops a remount or duplicate caller from clobbering live
-    // user edits with a stale server snapshot.
+    // Idempotent and deduplicated: concurrent callers share one fetch so a
+    // late duplicate response cannot overwrite live user edits.
     if (get().settingsLoaded) return
-    try {
-      const s = await api.getSettings()
-      set({ settings: s, settingsLoaded: true })
-      if (s.language && i18n.language !== s.language) {
-        i18n.changeLanguage(s.language)
+    if (_loadSettingsInFlight) return _loadSettingsInFlight
+    _loadSettingsInFlight = (async () => {
+      try {
+        const s = await api.getSettings()
+        if (get().settingsLoaded) return
+        set({ settings: s, settingsLoaded: true })
+        if (s.language && i18n.language !== s.language) {
+          i18n.changeLanguage(s.language)
+        }
+        void get().reloadExclusionList()
+      } catch {
+        // Don't flip settingsLoaded on failure.
+      } finally {
+        _loadSettingsInFlight = null
       }
-      // Fetch the exclusion list from the configured URL (or default).
-      // Any failure is non-fatal — the renderer just treats the list as
-      // empty and surfaces the error in the settings page.
-      void get().reloadExclusionList()
-    } catch {
-      // Don't flip settingsLoaded on failure. While the renderer doesn't
-      // know the on-disk state we MUST NOT autosave — a save with the
-      // seed defaults would overwrite the file. App.tsx re-invokes this
-      // whenever the WebSocket (re)connects, so a backend cold-start or
-      // mid-session hiccup eventually resolves into a successful load.
-    }
+    })()
+    return _loadSettingsInFlight
   },
 
   updateSetting: (key, value) => {
