@@ -62,14 +62,14 @@ export default function App() {
   // ready to answer. This is how we recover from a cold-start race
   // without an explicit retry loop in the store.
   useEffect(() => {
-    wsClient.connect()
     const cleanupPdf = initPdfListeners()
     const cleanupVerify = initVerificationListeners()
     const reloadSettings = () => {
       useSettingsStore.getState().loadSettings()
     }
-    reloadSettings()
     const cleanupWsConnect = wsClient.on('ws:connected', reloadSettings)
+    wsClient.connect()
+    reloadSettings()
     return () => {
       cleanupPdf()
       cleanupVerify()
@@ -135,7 +135,9 @@ export default function App() {
           className={styles['scroll-top-btn']}
           onClick={() => {
             document.querySelectorAll('[data-scrollable]').forEach(el => {
-              el.scrollTo({ top: 0, behavior: 'smooth' })
+              if (el.getClientRects().length > 0) {
+                el.scrollTo({ top: 0, behavior: 'smooth' })
+              }
             })
           }}
           title={t('app.scrollToTop')}

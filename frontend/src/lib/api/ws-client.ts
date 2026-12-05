@@ -17,6 +17,10 @@ class WebSocketClient {
 
   connect(): void {
     if (this.ws?.readyState === WebSocket.OPEN || this.ws?.readyState === WebSocket.CONNECTING) return
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
 
     this.intentionalClose = false
     this.connectInternal()
@@ -42,8 +46,12 @@ class WebSocketClient {
       socket.onmessage = (event) => {
         if (socket !== this.ws) return
         try {
-          const msg: WsEvent = JSON.parse(event.data)
-          this.emit(msg.type, msg.data)
+          const msg = JSON.parse(event.data) as Partial<WsEvent> | null
+          if (!msg || typeof msg.type !== 'string' || !msg.data || typeof msg.data !== 'object') {
+            console.warn('[WS] Ignoring malformed message:', msg)
+            return
+          }
+          this.emit(msg.type, msg.data as Record<string, unknown>)
         } catch (e) {
           console.error('[WS] Parse error:', e)
         }
@@ -101,6 +109,7 @@ class WebSocketClient {
 
   disconnect(): void {
     this.intentionalClose = true
+    this.reconnectDelay = 1000
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null

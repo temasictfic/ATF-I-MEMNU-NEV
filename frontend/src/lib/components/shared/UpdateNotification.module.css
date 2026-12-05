@@ -93,10 +93,12 @@
   pointer-events: none;
   transition: opacity 0.15s;
 }
-.hover-area:hover .base-label {
+.hover-area:hover .base-label,
+.hover-area:focus-within .base-label {
   opacity: 0;
 }
-.hover-area:hover .hover-action {
+.hover-area:hover .hover-action,
+.hover-area:focus-within .hover-action {
   opacity: 1;
   pointer-events: auto;
 }
@@ -139,10 +141,4 @@
 
 .close-btn:hover {
   background: rgba(255, 255, 255, 0.2);
-}
-
-@media (max-width: 980px) {
-  .close-btn {
-    display: none;
-  }
 }

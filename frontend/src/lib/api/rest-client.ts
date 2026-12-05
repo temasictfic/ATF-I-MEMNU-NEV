@@ -22,6 +22,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return res.json()
 }
 
+const enc = encodeURIComponent
+
 export const api = {
   // Source cache persistence — the backend no longer parses PDFs; these
   // endpoints read and write the `{output_dir}/cache/{pdf_id}.json` files
@@ -36,7 +38,7 @@ export const api = {
       // PDF parse (the renderer otherwise reads bytes + re-runs pdfjs just
       // to learn the page count).
       page_count?: number
-    }>('GET', `/api/parse/sources/${pdfId}`),
+    }>('GET', `/api/parse/sources/${enc(pdfId)}`),
 
   updateSources: (
     pdfId: string,
@@ -44,17 +46,17 @@ export const api = {
     numbered?: boolean,
     pageCount?: number,
   ) =>
-    request<{ success: boolean }>('PUT', `/api/parse/sources/${pdfId}`, {
+    request<{ success: boolean }>('PUT', `/api/parse/sources/${enc(pdfId)}`, {
       sources,
       ...(numbered !== undefined ? { numbered } : {}),
       ...(pageCount !== undefined ? { page_count: pageCount } : {}),
     }),
 
   approvePdf: (pdfId: string) =>
-    request<{ success: boolean }>('POST', `/api/parse/approve/${pdfId}`),
+    request<{ success: boolean }>('POST', `/api/parse/approve/${enc(pdfId)}`),
 
   unapprovePdf: (pdfId: string) =>
-    request<{ success: boolean }>('POST', `/api/parse/unapprove/${pdfId}`),
+    request<{ success: boolean }>('POST', `/api/parse/unapprove/${enc(pdfId)}`),
 
   // NER field extraction — the only remaining backend-side PDF-ish work.
   // alreadyClean: the text is the UI's displayed/edited (already cleaned)
@@ -70,31 +72,31 @@ export const api = {
     request<{ job_id: string }>('POST', '/api/verify/batch', { pdf_ids: pdfIds, texts, excluded_ids: excludedIds }),
 
   verifySource: (pdfId: string, sourceId: string, text?: string) =>
-    request<{ job_id: string }>('POST', `/api/verify/source/${pdfId}/${sourceId}`, { text }),
+    request<{ job_id: string }>('POST', `/api/verify/source/${enc(pdfId)}/${enc(sourceId)}`, { text }),
 
   cancelVerification: () =>
     request<{ success: boolean }>('POST', '/api/verify/cancel'),
 
   cancelPdfVerification: (pdfId: string) =>
-    request<{ success: boolean }>('POST', `/api/verify/cancel/pdf/${pdfId}`),
+    request<{ success: boolean }>('POST', `/api/verify/cancel/pdf/${enc(pdfId)}`),
 
   cancelSourceVerification: (sourceId: string) =>
-    request<{ success: boolean }>('POST', `/api/verify/cancel/source/${sourceId}`),
+    request<{ success: boolean }>('POST', `/api/verify/cancel/source/${enc(sourceId)}`),
 
   verifyStatus: (jobId: string) =>
-    request<{ pdfs: Array<import('./types').PdfVerificationSummary> }>('GET', `/api/verify/status/${jobId}`),
+    request<{ pdfs: Array<import('./types').PdfVerificationSummary> }>('GET', `/api/verify/status/${enc(jobId)}`),
 
   verifyResults: (pdfId: string) =>
-    request<{ results: Record<string, import('./types').VerificationResult> }>('GET', `/api/verify/results/${pdfId}`),
+    request<{ results: Record<string, import('./types').VerificationResult> }>('GET', `/api/verify/results/${enc(pdfId)}`),
 
   overrideStatus: (pdfId: string, sourceId: string, status: 'high' | 'medium' | 'low') =>
-    request<{ success: boolean }>('PUT', `/api/verify/override/${pdfId}/${sourceId}`, { status }),
+    request<{ success: boolean }>('PUT', `/api/verify/override/${enc(pdfId)}/${enc(sourceId)}`, { status }),
 
   setTagOverride: (pdfId: string, sourceId: string, tag: string, state: boolean | null) =>
-    request<{ success: boolean }>('POST', `/api/verify/tag-override/${pdfId}/${sourceId}`, { tag, state }),
+    request<{ success: boolean }>('POST', `/api/verify/tag-override/${enc(pdfId)}/${enc(sourceId)}`, { tag, state }),
 
   setDecisionOverride: (pdfId: string, sourceId: string, decision: import('./types').DecisionTag | null) =>
-    request<{ success: boolean }>('POST', `/api/verify/decision-override/${pdfId}/${sourceId}`, { decision }),
+    request<{ success: boolean }>('POST', `/api/verify/decision-override/${enc(pdfId)}/${enc(sourceId)}`, { decision }),
 
   scoreScholar: (
     pdfId: string,
@@ -127,7 +129,7 @@ export const api = {
   // backend applies to its current list — the renderer never sends the
   // whole list, so it can't accidentally replace it.
   setDatabaseEnabled: (dbId: string, enabled: boolean) =>
-    request<import('./types').AppSettings>('PUT', `/api/settings/databases/${dbId}`, { enabled }),
+    request<import('./types').AppSettings>('PUT', `/api/settings/databases/${enc(dbId)}`, { enabled }),
 
   reorderDatabase: (id: string, afterId: string | null) =>
     request<import('./types').AppSettings>('POST', '/api/settings/databases/reorder', {
@@ -136,7 +138,7 @@ export const api = {
     }),
 
   removeDatabase: (dbId: string) =>
-    request<import('./types').AppSettings>('DELETE', `/api/settings/databases/${dbId}`),
+    request<import('./types').AppSettings>('DELETE', `/api/settings/databases/${enc(dbId)}`),
 
   // OpenAIRE auth — validates by exchanging the refresh token against
   // OpenAIRE; on success the backend persists it and returns the updated

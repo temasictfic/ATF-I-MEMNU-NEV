@@ -160,9 +160,13 @@ export default function SettingsPage() {
   const [dragDbId, setDragDbId] = useState<string | null>(null)
   const [dragOverDbId, setDragOverDbId] = useState<string | null>(null)
   const [exclusionMessage, setExclusionMessage] = useState<string | null>(null)
+  const [exclusionBusy, setExclusionBusy] = useState(false)
   const exclusionMessageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       if (exclusionMessageTimerRef.current) clearTimeout(exclusionMessageTimerRef.current)
     }
   }, [])
@@ -243,22 +247,31 @@ export default function SettingsPage() {
   }
 
   const handleUpdateExclusionList = async () => {
+    if (exclusionBusy) return
+    setExclusionBusy(true)
     setExclusionMessage(t('settings.exclusionList.updating'))
-    await reloadExclusionList()
-    const state = useSettingsStore.getState()
-    if (state.exclusionLoadError) {
-      if (state.exclusionFromCache) {
-        setExclusionMessage(t('settings.exclusionList.fetchFailedCached'))
+    try {
+      await reloadExclusionList()
+      if (!mountedRef.current) return
+      const state = useSettingsStore.getState()
+      if (state.exclusionLoadError) {
+        if (state.exclusionFromCache) {
+          setExclusionMessage(t('settings.exclusionList.fetchFailedCached'))
+        } else {
+          setExclusionMessage(t('settings.exclusionList.fetchFailed'))
+        }
       } else {
-        setExclusionMessage(t('settings.exclusionList.fetchFailed'))
+        setExclusionMessage(t('settings.exclusionList.updated'))
       }
-    } else {
-      setExclusionMessage(t('settings.exclusionList.updated'))
+      // Clear any previous message timer so a second click's message isn't
+      // wiped early by the first click's timer.
+      if (exclusionMessageTimerRef.current) clearTimeout(exclusionMessageTimerRef.current)
+      exclusionMessageTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setExclusionMessage(null)
+      }, 3000)
+    } finally {
+      if (mountedRef.current) setExclusionBusy(false)
     }
-    // Clear any previous message timer so a second click's message isn't
-    // wiped early by the first click's timer.
-    if (exclusionMessageTimerRef.current) clearTimeout(exclusionMessageTimerRef.current)
-    exclusionMessageTimerRef.current = setTimeout(() => setExclusionMessage(null), 3000)
   }
 
   const handleOpenCacheFolder = async () => {
@@ -304,8 +317,8 @@ export default function SettingsPage() {
   }
 
   const handleApplyExclusionUrls = () => {
-    updateSetting('exclusion_list_url', modalListUrl)
-    updateSetting('exclusion_edit_url', modalEditUrl)
+    updateSetting('exclusion_list_url', modalListUrl.trim())
+    updateSetting('exclusion_edit_url', modalEditUrl.trim())
     setExclusionModalOpen(false)
   }
 
@@ -315,7 +328,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className={styles['settings-page']}>
+    <div className={styles['settings-page']} data-scrollable>
       <div className={styles['settings-container']}>
         <div className={styles['save-toast']}>
           {saveStatus !== 'idle' && (
@@ -403,7 +416,8 @@ export default function SettingsPage() {
                     e.dataTransfer.dropEffect = 'move'
                     if (dragOverDbId !== db.id) setDragOverDbId(db.id)
                   }}
-                  onDragLeave={() => {
+                  onDragLeave={e => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
                     setDragOverDbId(prev => (prev === db.id ? null : prev))
                   }}
                   onDrop={e => {
@@ -828,8 +842,12 @@ export default function SettingsPage() {
                 type="button"
                 className={styles['action-button']}
                 onClick={async () => {
-                  const dir = await hostAPI.selectDirectory(settings.exported_pdf_dir ?? '')
-                  if (dir) updateSetting('exported_pdf_dir', dir)
+                  try {
+                    const dir = await hostAPI.selectDirectory(settings.exported_pdf_dir ?? '')
+                    if (dir) updateSetting('exported_pdf_dir', dir)
+                  } catch (err) {
+                    console.error('Failed to select export directory:', err)
+                  }
                 }}
               >
                 {t('common.browse')}
@@ -912,6 +930,7 @@ export default function SettingsPage() {
                 type="button"
                 className={styles['action-button']}
                 onClick={handleUpdateExclusionList}
+                disabled={exclusionBusy}
               >
                 {t('settings.exclusionList.update')}
               </button>
@@ -922,13 +941,14 @@ export default function SettingsPage() {
           {exclusionModalOpen && (
             <div
               className={styles['modal-overlay']}
-              onClick={() => setExclusionModalOpen(false)}
+              onMouseDown={e => {
+                if (e.target === e.currentTarget) setExclusionModalOpen(false)
+              }}
             >
               <div
                 className={styles['modal-card']}
                 role="dialog"
                 aria-modal="true"
-                onClick={e => e.stopPropagation()}
                 onKeyDown={e => {
                   // Enter applies only from the text fields; on a button it
                   // activates that button (Cancel, Default, ×) as usual.

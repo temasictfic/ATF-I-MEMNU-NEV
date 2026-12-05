@@ -84,6 +84,7 @@ export class AtfiWebviewElement extends HTMLElement {
   private lastSent = ''
   private resizeObserver: ResizeObserver | null = null
   private pollTimer: number | null = null
+  private boundsRaf: number | null = null
   private trackingCleanup: (() => void) | null = null
   private findRequestId = 0
   private iframe: HTMLIFrameElement | null = null
@@ -123,6 +124,7 @@ export class AtfiWebviewElement extends HTMLElement {
     this.stopTracking()
     if (!this.native) return
     const id = this.viewId
+    this.viewId = ''
     if (id) registry.delete(id)
     this.destroyed = true
     const created = this.created
@@ -140,6 +142,12 @@ export class AtfiWebviewElement extends HTMLElement {
 
   set src(value: string) {
     if (!value) return
+    if (!this.native) {
+      this.state.url = value
+      if (this.iframe) this.iframe.src = value
+      else this.pendingSrc = value
+      return
+    }
     if (!this.isConnected || !this.created) {
       this.pendingSrc = value
       this.state.url = value
@@ -152,8 +160,12 @@ export class AtfiWebviewElement extends HTMLElement {
 
   async executeJavaScript(code: string): Promise<any> {
     if (!this.native) throw new Error('executeJavaScript is unavailable without the desktop host')
+    const id = this.viewId
     await this.ready()
-    return nativeViews.call(this.viewId, 'executeJavaScript', code)
+    if (this.destroyed || !id || this.viewId !== id) {
+      throw new Error('webview was destroyed')
+    }
+    return nativeViews.call(id, 'executeJavaScript', code)
   }
 
   async loadURL(url: string): Promise<void> {
@@ -162,8 +174,10 @@ export class AtfiWebviewElement extends HTMLElement {
       if (this.iframe) this.iframe.src = url
       return
     }
+    const id = this.viewId
     await this.ready()
-    await nativeViews.call(this.viewId, 'loadURL', url)
+    if (this.destroyed || !id || this.viewId !== id) return
+    await nativeViews.call(id, 'loadURL', url)
   }
 
   getURL(): string {
@@ -235,19 +249,34 @@ export class AtfiWebviewElement extends HTMLElement {
   }
 
   private fire(method: string, ...args: unknown[]): void {
-    if (!this.native || !this.created) return
-    void this.created.then(() => nativeViews.call(this.viewId, method, ...args)).catch((err) => {
-      console.warn(`[atfi-webview] ${method} failed:`, err)
+    const id = this.viewId
+    if (!this.native || !this.created || !id || this.destroyed) return
+    void this.created
+      .then(() => {
+        if (!this.destroyed && this.viewId === id) {
+          return nativeViews.call(id, method, ...args)
+        }
+      })
+      .catch((err) => {
+        console.warn(`[atfi-webview] ${method} failed:`, err)
+      })
+  }
+
+  private scheduleBounds(): void {
+    if (this.boundsRaf !== null) return
+    this.boundsRaf = window.requestAnimationFrame(() => {
+      this.boundsRaf = null
+      this.sendBounds()
     })
   }
 
   private startTracking(): void {
     if (this.hasAttribute('background')) return // host keeps it off-screen
-    const update = () => this.sendBounds()
+    const update = () => this.scheduleBounds()
     this.resizeObserver = new ResizeObserver(update)
     this.resizeObserver.observe(this)
     window.addEventListener('resize', update)
-    window.addEventListener('scroll', update, true)
+    window.addEventListener('scroll', update, { capture: true, passive: true })
     document.addEventListener('visibilitychange', update)
     // Position can change without a size change (layout shifts above us);
     // a cheap poll catches those. Only changes are sent to the host.
@@ -257,7 +286,7 @@ export class AtfiWebviewElement extends HTMLElement {
       window.removeEventListener('scroll', update, true)
       document.removeEventListener('visibilitychange', update)
     }
-    update()
+    this.sendBounds()
   }
 
   private stopTracking(): void {
@@ -265,6 +294,8 @@ export class AtfiWebviewElement extends HTMLElement {
     this.resizeObserver = null
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer)
     this.pollTimer = null
+    if (this.boundsRaf !== null) window.cancelAnimationFrame(this.boundsRaf)
+    this.boundsRaf = null
     this.trackingCleanup?.()
     this.trackingCleanup = null
   }

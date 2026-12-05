@@ -5,25 +5,27 @@ interface Props {
 }
 
 interface State {
-  error: Error | null
+  hasError: boolean
+  error: unknown
 }
 
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { error: null }
+  state: State = { hasError: false, error: null }
 
-  static getDerivedStateFromError(error: Error): State {
-    return { error }
+  static getDerivedStateFromError(error: unknown): State {
+    return { hasError: true, error }
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo): void {
+  componentDidCatch(error: unknown, info: ErrorInfo): void {
     console.error('[ErrorBoundary] Unhandled render error:', error, info.componentStack)
   }
 
   render(): ReactNode {
-    const { error } = this.state
-    if (!error) return this.props.children
+    const { hasError, error } = this.state
+    if (!hasError) return this.props.children
 
     const isTr = (document.documentElement.lang || '').toLowerCase().startsWith('tr')
+    const message = error instanceof Error ? (error.message || String(error)) : String(error)
     return (
       <div
         role="alert"
@@ -57,23 +59,40 @@ export class ErrorBoundary extends Component<Props, State> {
             wordBreak: 'break-word',
           }}
         >
-          {error.message || String(error)}
+          {message}
         </pre>
-        <button
-          type="button"
-          onClick={() => window.location.reload()}
-          style={{
-            padding: '8px 16px',
-            borderRadius: '6px',
-            border: '1px solid rgba(148, 163, 184, 0.4)',
-            background: 'rgba(59, 130, 246, 0.2)',
-            color: 'inherit',
-            cursor: 'pointer',
-            fontSize: '0.9rem',
-          }}
-        >
-          {isTr ? 'Yeniden Yükle' : 'Reload'}
-        </button>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, error: null })}
+            style={{
+              padding: '8px 16px',
+              borderRadius: '6px',
+              border: '1px solid rgba(148, 163, 184, 0.4)',
+              background: 'rgba(148, 163, 184, 0.16)',
+              color: 'inherit',
+              cursor: 'pointer',
+              fontSize: '0.9rem',
+            }}
+          >
+            {isTr ? 'Tekrar Dene' : 'Try again'}
+          </button>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{
+              padding: '8px 16px',
+              borderRadius: '6px',
+              border: '1px solid rgba(148, 163, 184, 0.4)',
+              background: 'rgba(59, 130, 246, 0.2)',
+              color: 'inherit',
+              cursor: 'pointer',
+              fontSize: '0.9rem',
+            }}
+          >
+            {isTr ? 'Yeniden Yükle' : 'Reload'}
+          </button>
+        </div>
       </div>
     )
   }
