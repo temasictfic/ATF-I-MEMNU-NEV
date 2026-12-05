@@ -178,6 +178,15 @@ def _supports_api_key_argument(search_fn: Any) -> bool:
 
 
 @functools.cache
+def _supports_timeout_argument(search_fn: Any) -> bool:
+    """Check whether a verifier accepts a ``timeout`` keyword argument."""
+    try:
+        return "timeout" in inspect.signature(search_fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+@functools.cache
 def _verifier_registry() -> dict[str, tuple[str, Any]]:
     """Database id → (display name, search function), built once.
 
@@ -699,13 +708,15 @@ async def _run_tier1_apis(
                         "job_id": job_id,
                     })
 
+                    call_kwargs: dict[str, Any] = {}
                     if _supports_api_key_argument(search_fn):
-                        result = await asyncio.wait_for(
-                            search_fn(parsed, api_key=api_key or None),
-                            timeout=search_timeout,
-                        )
-                    else:
-                        result = await asyncio.wait_for(search_fn(parsed), timeout=search_timeout)
+                        call_kwargs["api_key"] = api_key or None
+                    if _supports_timeout_argument(search_fn):
+                        call_kwargs["timeout"] = search_timeout
+                    result = await asyncio.wait_for(
+                        search_fn(parsed, **call_kwargs),
+                        timeout=search_timeout,
+                    )
 
                     searched.append(name)
                     score = result.score if result is not None else 0.0

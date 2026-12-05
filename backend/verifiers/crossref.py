@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -15,7 +16,10 @@ from services.scoring_constants import (
     HIGH_PARSE_CONFIDENCE_THRESHOLD,
     TITLE_MATCH_THRESHOLD,
 )
-from services.search_settings import get_polite_pool_email
+from services.search_settings import (
+    get_polite_pool_email,
+    get_search_timeout_seconds,
+)
 from services.search_urls import build_search_url
 
 from verifiers._http import (
@@ -39,6 +43,12 @@ _HOST = "api.crossref.org"
 # headroom for Cloudflare's burst shaping without tripping 429s. The
 # anonymous path defers to the limiter's conservative 1.0 s default.
 _POLITE_POOL_PACE_SECONDS = 0.35
+# Reserve a small margin under the orchestrator's outer asyncio.wait_for budget
+# so Crossref self-times-out with asyncio.TimeoutError (preserving any `best`
+# match from earlier variants) instead of being externally cancelled with
+# CancelledError and losing `best`.
+_TIMEOUT_MARGIN_SECONDS = 0.75
+_CROSSREF_ROWS = 10
 
 
 def _crossref_pace_seconds() -> float | None:
@@ -72,19 +82,31 @@ async def search_by_doi(source: ParsedSource) -> MatchResult | None:
         return _item_to_match(item, source)
 
 
-async def search(source: ParsedSource) -> MatchResult | None:
+async def search(
+    source: ParsedSource,
+    *,
+    timeout: float | None = None,
+) -> MatchResult | None:
     """Search Crossref — tries DOI lookup first, then NER-title search.
 
     Every search is driven by the NER-extracted title. Author, container-title
     and year filters layer on for disambiguation so a re-edition of the same
     work cannot shadow the originally cited one.
     """
+    effective_timeout = (
+        float(timeout) if timeout is not None else float(get_search_timeout_seconds())
+    )
+    deadline = time.monotonic() + max(0.5, effective_timeout - _TIMEOUT_MARGIN_SECONDS)
+
     # 1. DOI lookup takes priority — unambiguous when a DOI is present.
     # Retain a low-scoring DOI hit as fallback so a mismatched DOI still
     # surfaces the actual paper it resolves to if title search misses.
     doi_result: MatchResult | None = None
     if source.doi:
-        doi_result = await search_by_doi(source)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.1:
+            raise asyncio.TimeoutError
+        doi_result = await asyncio.wait_for(search_by_doi(source), timeout=remaining)
         if doi_result and doi_result.score >= DOI_MATCH_MIN_SCORE:
             return doi_result
 
@@ -96,7 +118,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
     params: dict[str, str] = {
         "query.bibliographic": query,
         "query.title": query,
-        "rows": "5",
+        "rows": str(_CROSSREF_ROWS),
     }
 
     # Add author disambiguation only when parsing is strong and citation
@@ -124,13 +146,19 @@ async def search(source: ParsedSource) -> MatchResult | None:
         )
 
     session = get_session()
-    # Variants, most constrained first: all present optional keys, then each
-    # one dropped on its own, then the bare title. Dropping two keys at once
-    # (the old full subset walk, up to 8 requests per source at 1 req/s)
-    # rarely found anything the single drops and the bare title missed.
+    # Up to 3 high-yield variants (most constrained -> drop noisiest filter ->
+    # bare title). Keeps anonymous 1 req/s pacing well within the per-DB timeout
+    # under 3-way source concurrency instead of queuing 5+ requests per source.
     optional_keys = ("query.container-title", "query.author", "filter")
     present = [k for k in optional_keys if k in params]
-    drops: list[tuple[str, ...]] = [(), *((k,) for k in present), tuple(present)]
+    drops: list[tuple[str, ...]] = [()]
+    if "query.container-title" in present:
+        drops.append(("query.container-title",))
+    elif "query.author" in present:
+        drops.append(("query.author",))
+    if present:
+        drops.append(tuple(present))
+
     variants: list[dict[str, str]] = []
     for drop in drops:
         variant = {k: v for k, v in params.items() if k not in drop}
@@ -138,14 +166,22 @@ async def search(source: ParsedSource) -> MatchResult | None:
             variants.append(variant)
 
     # Stop early when we already have a strong match (saturated score, or
-    # >= 0.90 with a matching title) so later variants don't waste rate-limit
-    # slots or risk timing out a short retry pass. Once any match is found,
-    # transient errors on subsequent variants return `best` instead of
-    # discarding it.
+    # >= 0.85 with a matching title) so later variants don't waste rate-limit
+    # slots or risk timing out. Once any match is found, transient errors or
+    # remaining-budget timeouts on subsequent variants return `best` instead
+    # of discarding it.
     best: MatchResult | None = doi_result
     for variant in variants:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.1:
+            if best is not None:
+                break
+            raise asyncio.TimeoutError
         try:
-            result = await _fetch_best_match(session, variant, source)
+            result = await asyncio.wait_for(
+                _fetch_best_match(session, variant, source),
+                timeout=remaining,
+            )
         except (RateLimitedError, UpstreamError, aiohttp.ClientError, asyncio.TimeoutError):
             if best is not None:
                 break
@@ -155,7 +191,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
         if best and (
             best.score >= 1.0
             or (
-                best.score >= 0.90
+                best.score >= 0.85
                 and best.match_details.title_similarity >= TITLE_MATCH_THRESHOLD
             )
         ):
@@ -180,7 +216,7 @@ async def _fetch_best_match(
             return None
         data = await read_json_dict(_HOST, resp)
         items = (data.get("message") or {}).get("items") or []
-        return select_best_match(items, lambda item: _item_to_match(item, source))
+        return select_best_match(items, lambda item: _item_to_match(item, source), limit=_CROSSREF_ROWS)
 
 
 def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | None:

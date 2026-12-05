@@ -366,7 +366,7 @@ def _crossref_source():
     )
 
 
-@pytest.mark.parametrize(("scores", "expected_calls"), [([0.4] * 8, 5), ([0.4, 1.0, 0.9], 2)])
+@pytest.mark.parametrize(("scores", "expected_calls"), [([0.4] * 5, 3), ([0.4, 1.0, 0.9], 2)])
 def test_crossref_variant_walk(monkeypatch, scores, expected_calls) -> None:
     from models.verification_result import MatchResult
     from verifiers import crossref
@@ -375,18 +375,42 @@ def test_crossref_variant_walk(monkeypatch, scores, expected_calls) -> None:
 
     async def fake_fetch(session, params, source):
         calls.append(params)
-        return MatchResult(database="crossref", score=scores[len(calls) - 1])
+        s = scores[len(calls) - 1]
+        return MatchResult(database="crossref", score=s, raw_score=s)
 
     monkeypatch.setattr(crossref, "_fetch_best_match", fake_fetch)
     monkeypatch.setattr(crossref, "get_session", lambda: None)
-    best = asyncio.run(crossref.search(_crossref_source()))
+    best = asyncio.run(crossref.search(_crossref_source(), timeout=10.0))
     assert len(calls) == expected_calls
     assert best is not None and best.score == max(scores[:expected_calls])
     optional = {"query.container-title", "query.author", "filter"}
     assert set(calls[0]) >= optional  # most constrained first
-    if expected_calls == 5:
+    assert calls[0]["rows"] == "10"
+    if expected_calls == 3:
+        assert "query.container-title" not in calls[1]
         assert not set(calls[-1]) & optional  # bare title last
-        assert len({tuple(sorted(c)) for c in calls}) == 5  # no duplicates
+        assert len({tuple(sorted(c)) for c in calls}) == 3  # no duplicates
+
+
+def test_crossref_timeout_preserves_best_from_earlier_variant(monkeypatch) -> None:
+    from models.verification_result import MatchResult
+    from verifiers import crossref
+
+    calls = 0
+
+    async def fake_fetch(session, params, source):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return MatchResult(database="Crossref", score=0.82, raw_score=0.82)
+        await asyncio.sleep(5)
+        return None
+
+    monkeypatch.setattr(crossref, "_fetch_best_match", fake_fetch)
+    monkeypatch.setattr(crossref, "get_session", lambda: None)
+    best = asyncio.run(crossref.search(_crossref_source(), timeout=1.3))
+    assert calls == 2
+    assert best is not None and best.score == 0.82
 
 
 # --- performance: cache and settings I/O off the event loop ----------------------
