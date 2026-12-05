@@ -25,6 +25,7 @@ from services.match_scorer import (
 )
 from services.scoring_constants import (
     LOW_PARSE_CONFIDENCE_THRESHOLD,
+    STATUS_HIGH_THRESHOLD,
     STATUS_MEDIUM_THRESHOLD,
     TITLE_MATCH_THRESHOLD,
 )
@@ -38,12 +39,15 @@ from services.settings_store import get_current_settings
 from services.source_extractor import extract_source_fields
 from services.url_checker import check_urls, is_doi_or_arxiv_url
 
-# Short-timeout retry pass: DBs that timed out on the main pass get one more
-# shot with a tight ceiling. 5 s is long enough for a healthy API to respond
-# (most DBs return in well under a second normally) but short enough that a
-# source with several timed-out DBs still finishes within a couple of seconds
-# of extra latency in the worst case.
-_RETRY_SEARCH_TIMEOUT_SECONDS = 5
+# Retry pass timeout: 12 s gives slower-paced DBs (e.g. anonymous Crossref at
+# 1 req/s under 3-way concurrency) enough budget to reach relaxed/bare-title
+# variants on retry instead of timing out again on variant 1.
+_RETRY_SEARCH_TIMEOUT_SECONDS = 12
+# Maximum remaining park window we are willing to wait out before retrying a
+# rate-limited DB when a source still has no high-confidence match. Covers
+# short reactive 429 parks (e.g. 10 s default) without ever waiting on long
+# buckets (Semantic Scholar 300 s anon park, OpenAIRE hourly window).
+_SHORT_PARK_WAIT_CAP_SECONDS = 12.0
 
 
 # Map DB id → rate-limiter host, used to check park state when deciding
@@ -220,6 +224,14 @@ def _verifier_registry() -> dict[str, tuple[str, Any]]:
     }
 
 
+def _db_park_remaining(db_id: str) -> float:
+    """Return seconds remaining on this DB's rate-limiter park (0.0 if cleared/unknown)."""
+    host = _DB_ID_TO_HOST.get(db_id)
+    if host is None:
+        return 0.0
+    return rate_limiter.parked_remaining(host)
+
+
 def _db_park_cleared(db_id: str) -> bool:
     """Return True if this DB's rate-limiter park window has fully elapsed.
 
@@ -230,10 +242,7 @@ def _db_park_cleared(db_id: str) -> bool:
     we have no way to check, so we let the retry try and the call will
     either succeed or fall back to its own error path.
     """
-    host = _DB_ID_TO_HOST.get(db_id)
-    if host is None:
-        return True
-    return rate_limiter.parked_remaining(host) <= 0.0
+    return _db_park_remaining(db_id) <= 0.0
 
 
 def _db_pacing_fits_retry(db_id: str) -> bool:
@@ -520,6 +529,29 @@ async def _verify_source(
         #
         # Short 5 s ceiling (vs the main-pass ~20 s) keeps worst-case
         # retry latency bounded even if everything fails again.
+        # If a source still has no high-confidence match and one or more DBs
+        # hit a short reactive 429 park (<= 12 s remaining, e.g. Crossref's
+        # default 10 s park), wait for the short park to clear so the retry
+        # pass can actually recover those records instead of abandoning them.
+        if (
+            tier1_results["rate_limited"]
+            and not any(m.score >= STATUS_HIGH_THRESHOLD for m in all_matches)
+        ):
+            short_parks = [
+                rem
+                for db_id in tier1_results["rate_limited"]
+                if 0.0 < (rem := _db_park_remaining(db_id)) <= _SHORT_PARK_WAIT_CAP_SECONDS
+            ]
+            if short_parks:
+                wait_sec = min(_SHORT_PARK_WAIT_CAP_SECONDS, max(short_parks)) + 0.05
+                await manager.send_log(
+                    "info",
+                    f"Waiting {wait_sec:.1f}s for short rate-limit cooldown before retry",
+                    pdf_id=pdf_id,
+                    source_id=source_id,
+                )
+                await asyncio.sleep(wait_sec)
+
         retriable_timeouts = {
             db_id
             for db_id in tier1_results["timeouts"]
