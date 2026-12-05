@@ -62,12 +62,14 @@ def _make_lifespan(on_loop_ready: LoopCallback | None):
         logger.info("Atf-ı Memnu backend shutting down")
         from services.background_tasks import cancel_all
         from services.ner_model_manager import shutdown_inference_executor
+        from services.url_checker import close_url_checker_session
         from services.verification_orchestrator import cancel_all_active
         from verifiers._http import close_session
 
         cancel_all_active()
         await cancel_all(timeout=5.0)
         await close_session()
+        await close_url_checker_session()
         shutdown_inference_executor()
         daily_quota.stop_background_flush()
 

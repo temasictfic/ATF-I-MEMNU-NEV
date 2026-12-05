@@ -325,7 +325,7 @@ def _is_specific_container_title(journal: str) -> bool:
     if not value:
         return False
 
-    normalized = re.sub(r"[^a-z]", "", value.lower())
+    normalized = "".join(ch for ch in value.lower() if ch.isalpha())
     if len(normalized) < 6:
         return False
 

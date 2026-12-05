@@ -12,6 +12,7 @@ from services.search_settings import get_polite_pool_email
 
 from verifiers._http import (
     UnauthorizedError,
+    build_headers,
     check_parked_url,
     check_rate_limit,
     check_unauthorized_cooldown,
@@ -45,7 +46,7 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
       rate limits and is the documented mechanism going forward. Free to
       register; we send it verbatim, never embedded in mailto.
     """
-    query = source.title
+    query = (source.title or "").strip()
     if not query:
         return None
 
@@ -91,7 +92,7 @@ async def _fetch_best_match(
     check_parked_url(OPENALEX_API)
     await rate_limiter.acquire(_HOST)
     check_parked_url(OPENALEX_API)
-    async with session.get(OPENALEX_API, params=params) as resp:
+    async with session.get(OPENALEX_API, params=params, headers=build_headers()) as resp:
         check_rate_limit(resp)
         if has_key and resp.status in (401, 403):
             record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)

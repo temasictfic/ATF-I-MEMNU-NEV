@@ -45,11 +45,18 @@ def _build_headers() -> dict[str, str]:
 
 
 def is_doi_or_arxiv_url(url: str) -> bool:
-    """Return True if the URL points to doi.org or arxiv.org."""
+    """Return True if the URL's host is doi.org or arxiv.org."""
     if not url:
         return False
-    lower = url.lower()
-    return "doi.org" in lower or "arxiv.org" in lower
+    try:
+        hostname = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return (
+        hostname in ("doi.org", "arxiv.org")
+        or hostname.endswith(".doi.org")
+        or hostname.endswith(".arxiv.org")
+    )
 
 
 def _ip_is_public(ip_str: str) -> bool:
@@ -143,8 +150,34 @@ async def _is_url_safe(url: str) -> bool:
     return True
 
 
+_liveness_session: aiohttp.ClientSession | None = None
+
+
+def _get_liveness_session() -> aiohttp.ClientSession:
+    global _liveness_session
+    if _liveness_session is None or _liveness_session.closed:
+        connector = aiohttp.TCPConnector(
+            ssl=create_ssl_context(), resolver=_PublicOnlyResolver(_proxy_hosts())
+        )
+        _liveness_session = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=15.0),
+            headers=_build_headers(),
+            connector=connector,
+            trust_env=True,
+        )
+    return _liveness_session
+
+
+async def close_url_checker_session() -> None:
+    """Close the shared URL-liveness session on backend shutdown."""
+    global _liveness_session
+    if _liveness_session is not None and not _liveness_session.closed:
+        await _liveness_session.close()
+    _liveness_session = None
+
+
 async def _follow_safe(
-    session: aiohttp.ClientSession, method: str, url: str
+    session: aiohttp.ClientSession, method: str, url: str, timeout: aiohttp.ClientTimeout
 ) -> int | None:
     """Issue `method url` and follow up to _MAX_REDIRECTS redirects, validating
     every hop with _is_url_safe. Returns the final HTTP status, or None if any
@@ -153,7 +186,7 @@ async def _follow_safe(
     for _ in range(_MAX_REDIRECTS + 1):
         if not await _is_url_safe(current):
             return None
-        async with session.request(method, current, allow_redirects=False) as resp:
+        async with session.request(method, current, allow_redirects=False, timeout=timeout) as resp:
             if resp.status < 300 or resp.status >= 400:
                 return resp.status
             location = resp.headers.get("Location")
@@ -163,7 +196,9 @@ async def _follow_safe(
     return None
 
 
-async def _check_url_with_session(session: aiohttp.ClientSession, url: str) -> bool:
+async def _check_url_with_session(
+    session: aiohttp.ClientSession, url: str, timeout: aiohttp.ClientTimeout
+) -> bool:
     """Check liveness of a single URL using a shared session.
 
     Tries HEAD first; falls back to GET if the server rejects HEAD or returns
@@ -176,7 +211,7 @@ async def _check_url_with_session(session: aiohttp.ClientSession, url: str) -> b
     try:
         # HEAD attempt
         try:
-            status = await _follow_safe(session, "HEAD", url)
+            status = await _follow_safe(session, "HEAD", url, timeout)
             if status is None:
                 # SSRF rejection or redirect limit exceeded — do not retry with GET.
                 return False
@@ -191,7 +226,7 @@ async def _check_url_with_session(session: aiohttp.ClientSession, url: str) -> b
 
         # GET fallback
         try:
-            status = await _follow_safe(session, "GET", url)
+            status = await _follow_safe(session, "GET", url, timeout)
             return status is not None and status < 400
         except aiohttp.ClientError:
             return False
@@ -209,24 +244,19 @@ async def check_urls(urls: list[str], timeout: float = 10.0) -> dict[str, bool]:
     DOI/arXiv URLs are skipped (validated separately by API verifiers).
     Returns {url: alive} for the URLs that were actually checked.
 
-    A single aiohttp.ClientSession is shared across all URLs in this call so
-    we reuse the connection pool instead of paying a TLS handshake per URL.
+    Reuses a process-wide SSRF-guarded ClientSession so TLS handshakes and
+    Windows proxy discovery are not repeated for every citation.
     """
     targets = [u for u in urls if u and not is_doi_or_arxiv_url(u)]
     if not targets:
         return {}
 
     client_timeout = aiohttp.ClientTimeout(total=timeout)
-    connector = aiohttp.TCPConnector(
-        ssl=create_ssl_context(), resolver=_PublicOnlyResolver(_proxy_hosts())
+    session = _get_liveness_session()
+    results = await asyncio.gather(
+        *(_check_url_with_session(session, u, client_timeout) for u in targets),
+        return_exceptions=True,
     )
-    async with aiohttp.ClientSession(
-        timeout=client_timeout, headers=_build_headers(), connector=connector, trust_env=True
-    ) as session:
-        results = await asyncio.gather(
-            *(_check_url_with_session(session, u) for u in targets),
-            return_exceptions=True,
-        )
 
     out: dict[str, bool] = {}
     for url, alive in zip(targets, results):

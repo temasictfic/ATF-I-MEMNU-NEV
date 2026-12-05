@@ -24,7 +24,7 @@ _PACING_MAX_WAIT_SECONDS = 4.0
 
 async def search(source: ParsedSource) -> MatchResult | None:
     """Search TRDizin by title via their JSON API."""
-    query = source.title
+    query = (source.title or "").strip()
     if not query:
         return None
 

@@ -19,6 +19,7 @@ from services.scoring_constants import DOI_MATCH_MIN_SCORE
 from verifiers._http import (
     RateLimitedError,
     UnauthorizedError,
+    build_headers,
     check_parked_url,
     check_rate_limit,
     check_unauthorized_cooldown,
@@ -145,9 +146,9 @@ async def _fetch_best_match(
         # slots queueing for pacing only to be refused by the window.
         rate_limiter.park(_HOST, wait)
         raise RateLimitedError(_HOST, retry_after=wait, status=429)
-    headers = (
-        {"Authorization": f"Bearer {access_token}"} if access_token else None
-    )
+    headers = build_headers()
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
     async with session.get(OPENAIRE_API, params=params, headers=headers) as resp:
         check_rate_limit(resp)
         if has_bearer and resp.status in (401, 403):

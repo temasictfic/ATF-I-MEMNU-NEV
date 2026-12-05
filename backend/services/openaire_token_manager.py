@@ -27,7 +27,7 @@ from typing import Literal
 import aiohttp
 
 from services.settings_store import get_current_settings, save_settings_async
-from verifiers._http import get_session
+from verifiers._http import build_headers, get_session
 
 REFRESH_ENDPOINT = (
     "https://services.openaire.eu/uoa-user-management/api/users/getAccessToken"
@@ -141,6 +141,7 @@ async def exchange_refresh_token(
         async with session.get(
             REFRESH_ENDPOINT,
             params=params,
+            headers=build_headers(),
             timeout=aiohttp.ClientTimeout(total=timeout),
         ) as resp:
             if resp.status == 401 or resp.status == 403:

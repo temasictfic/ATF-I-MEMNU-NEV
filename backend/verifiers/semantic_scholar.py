@@ -12,6 +12,7 @@ from services.match_scorer import score_match
 from verifiers._http import (
     RateLimitedError,
     UnauthorizedError,
+    build_headers,
     check_parked_url,
     check_rate_limit,
     check_unauthorized_cooldown,
@@ -49,7 +50,7 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     The ``year`` parameter restricts results to a ±1-year window when known.
     Optional ``api_key`` adds an ``x-api-key`` header for higher rate limits.
     """
-    query = source.title
+    query = (source.title or "").strip()
     if not query:
         return None
 
@@ -90,7 +91,8 @@ async def _fetch_best_match(
     check_parked_url(API_URL)
     await rate_limiter.acquire(_HOST)
     check_parked_url(API_URL)
-    async with session.get(API_URL, params=params, headers=headers or {}) as resp:
+    req_headers = {**build_headers(), **(headers or {})}
+    async with session.get(API_URL, params=params, headers=req_headers) as resp:
         try:
             check_rate_limit(resp, host=_HOST)
         except RateLimitedError:

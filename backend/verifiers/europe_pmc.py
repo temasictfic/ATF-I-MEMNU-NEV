@@ -10,6 +10,7 @@ from services.scoring_constants import DOI_MATCH_MIN_SCORE
 
 from verifiers._http import (
     acquire_or_rate_limited,
+    build_headers,
     check_parked_url,
     check_rate_limit,
     get_session,
@@ -62,7 +63,7 @@ async def _search_query(
     }
     check_parked_url(EUROPE_PMC_API)
     await acquire_or_rate_limited(_HOST, _PACING_MAX_WAIT_SECONDS)
-    async with session.get(EUROPE_PMC_API, params=params) as resp:
+    async with session.get(EUROPE_PMC_API, params=params, headers=build_headers()) as resp:
         check_rate_limit(resp)
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:

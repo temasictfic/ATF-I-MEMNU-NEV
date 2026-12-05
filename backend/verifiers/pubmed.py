@@ -21,6 +21,7 @@ from services.search_settings import get_polite_pool_email
 
 from verifiers._http import (
     UnauthorizedError,
+    build_headers,
     check_parked_url,
     check_rate_limit,
     check_unauthorized_cooldown,
@@ -125,7 +126,7 @@ async def _search_query(
     check_parked_url(ESEARCH_URL)
     await rate_limiter.acquire(_HOST, rate=_pubmed_pace_seconds(api_key))
     check_parked_url(ESEARCH_URL)
-    async with session.get(ESEARCH_URL, params=params) as resp:
+    async with session.get(ESEARCH_URL, params=params, headers=build_headers()) as resp:
         check_rate_limit(resp)
         if has_key and resp.status in (401, 403):
             record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
@@ -151,7 +152,7 @@ async def _search_query(
     check_parked_url(ESUMMARY_URL)
     await rate_limiter.acquire(_HOST, rate=_pubmed_pace_seconds(api_key))
     check_parked_url(ESUMMARY_URL)
-    async with session.get(ESUMMARY_URL, params=summary_params) as resp:
+    async with session.get(ESUMMARY_URL, params=summary_params, headers=build_headers()) as resp:
         check_rate_limit(resp)
         if has_key and resp.status in (401, 403):
             record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
