@@ -36,6 +36,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from . import net, paths
+from .atomic_io import atomic_write_text
 from .model_manager import ModelManager
 from .platform_base import Platform
 from .session_store import SessionStore
@@ -188,11 +189,7 @@ class HostServices:
             except OSError:
                 return {"text": None, "fromCache": False, "error": f"Fetch failed and no cache available: {exc}"}
         try:
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=cache_path.parent, prefix=".exclusion-", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(text)
-            os.replace(tmp, cache_path)
+            atomic_write_text(cache_path, text)
         except OSError:
             logger.warning("Could not write exclusion cache", exc_info=True)
         return {"text": text, "fromCache": False}

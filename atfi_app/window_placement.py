@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from .atomic_io import atomic_write_text
 
 logger = logging.getLogger("atfi.window")
 
@@ -146,10 +146,6 @@ class WindowStateStore:
             "maximized": maximized,
         }
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".window-", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh)
-            os.replace(tmp, self._path)
+            atomic_write_text(self._path, json.dumps(data))
         except OSError:
             logger.warning("could not save the window position", exc_info=True)

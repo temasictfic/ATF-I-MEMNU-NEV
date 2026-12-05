@@ -16,10 +16,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
 import threading
 from pathlib import Path
 from typing import Any
+
+from .atomic_io import atomic_write_text
 
 logger = logging.getLogger("atfi.session")
 
@@ -60,18 +61,10 @@ class SessionStore:
             return {}
 
     def _write(self, data: dict[str, Any]) -> None:
-        self._file.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self._file.parent, prefix=".session-", suffix=".tmp")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False)
-            os.replace(tmp, self._file)
+            atomic_write_text(self._file, json.dumps(data, ensure_ascii=False))
         except OSError:
             logger.exception("could not save session list")
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
 
     def rotate(self) -> list[dict[str, Any]]:
         """Start a new run: promote the previous run's imports to "last"."""
