@@ -7,6 +7,7 @@ from collections import defaultdict
 
 from models.source import ParsedSource
 from utils.doi_extractor import extract_arxiv_id, extract_doi
+from utils.text_cleaning import split_authors_by_comma as _split_authors_by_comma
 from utils.url_cleaner import clean_extracted_url, find_best_url
 
 logger = logging.getLogger(__name__)
@@ -224,61 +225,6 @@ def _parse_authors_from_raw(raw_text: str, entities: list[dict]) -> list[str]:
             authors.append(part)
 
     return authors[:20]
-
-
-def _split_authors_by_comma(text: str) -> list[str]:
-    """Split comma-separated author string, keeping 'Last, Init.' pairs together."""
-    # Filter empty parts from double-comma artifacts (e.g., "A., , B")
-    parts = [p.strip() for p in text.split(",") if p.strip()]
-    authors = []
-    upper_cls = "A-Z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).isupper())
-    lower_cls = "a-z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).islower())
-    # Recognize "Surname Init(s)" Vancouver-complete or "G. Liu" IEEE entry to avoid over-pairing.
-    complete_vanc_re = re.compile(
-        rf"^[{upper_cls}][{lower_cls}]+"
-        rf"(?:[-\s][{upper_cls}][{lower_cls}]+)*"
-        rf"\s+[{upper_cls}](?:\.?[{upper_cls}]){{0,3}}\.?$"
-    )
-    ieee_leading_re = re.compile(rf"^[{upper_cls}]\.\s+")
-    first_last_re = re.compile(
-        rf"^[{upper_cls}][{lower_cls}]+(?:\s+[{upper_cls}][{lower_cls}]+)+$"
-    )
-    i = 0
-    while i < len(parts):
-        part = parts[i]
-        if complete_vanc_re.match(part) or ieee_leading_re.match(part):
-            authors.append(part)
-            i += 1
-            continue
-        if i + 1 < len(parts):
-            next_part = parts[i + 1].strip()
-            if first_last_re.match(part) and first_last_re.match(next_part):
-                authors.append(part)
-                i += 1
-                continue
-            # Next part is initials (1-4 letters, dots/hyphens optional)
-            is_initials = bool(re.match(
-                rf"^[{upper_cls}](?:[.\-\s]*[{upper_cls}]){{0,3}}\.?$",
-                next_part,
-            ))
-            # Next part is a given-name section (plain, hyphenated with
-            # uppercase after hyphen like "Ying-Chun", or first + middle
-            # initial like "Julian P.")
-            is_first_name = bool(re.match(
-                rf"^[{upper_cls}][{lower_cls}]*"
-                rf"(?:-[{upper_cls}{lower_cls}]+)?"
-                rf"(?:\s+[{upper_cls}][{lower_cls}]*"
-                rf"(?:-[{upper_cls}{lower_cls}]+)?)?\.?$",
-                next_part,
-            ))
-            if is_initials or is_first_name:
-                authors.append(f"{part}, {next_part}")
-                i += 2
-                continue
-        if len(part) > 1:
-            authors.append(part)
-        i += 1
-    return authors
 
 
 def _parse_year(entities: list[dict], raw_text: str) -> int | None:

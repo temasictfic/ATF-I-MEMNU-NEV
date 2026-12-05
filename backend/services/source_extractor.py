@@ -13,6 +13,7 @@ from utils.text_cleaning import (
     YEAR_PATTERN,
     is_valid_year,
     normalize_author_conjunctions,
+    split_authors_by_comma,
     strip_source_noise,
 )
 from utils.url_cleaner import find_best_url
@@ -788,72 +789,8 @@ def _parse_standard_authors(author_text: str) -> list[str]:
     author_text = re.sub(r",?\s*vd\.?\s*$", "", author_text, flags=re.IGNORECASE).strip()
     author_text = re.sub(r",?\s*diğerleri\s*$", "", author_text, flags=re.IGNORECASE).strip()
 
-    # Split by comma
-    parts = [p.strip() for p in author_text.split(",") if p.strip()]
-
-    # Reassemble "Last, Initials" or "Last, First" pairs
-    # Kurallar Rule 12: ", K." = author; Rule 7: single letter + period = abbreviation
-    authors = []
-    # Build exact uppercase and lowercase Latin-Extended classes (0x00C0..0x024F)
-    # so uppercase Turkish/accented capitals (Ö, Ş, Ç, İ, Ü, À-Ö) are never
-    # treated as lowercase letters inside `is_initials`.
-    upper_cls = "A-Z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).isupper())
-    lower_cls = "a-z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).islower())
-    # Recognize a complete "Surname Initial(s)" Vancouver-style entry or an
-    # IEEE leading-initial entry ("G. Liu", "K. Y. Lee") so we don't over-pair.
-    complete_vanc_re = re.compile(
-        rf"^[{upper_cls}][{lower_cls}]+(?:[-\s][{upper_cls}][{lower_cls}]+)*"
-        rf"\s+[{upper_cls}](?:\.?[{upper_cls}]){{0,3}}\.?$"
-    )
-    ieee_leading_re = re.compile(rf"^[{upper_cls}]\.\s+")
-    first_last_re = re.compile(
-        rf"^[{upper_cls}][{lower_cls}]+(?:\s+[{upper_cls}][{lower_cls}]+)+$"
-    )
-    i = 0
-    while i < len(parts):
-        part = parts[i]
-        # If part is already "Surname Init" (Vancouver) or "G. Liu" (IEEE), don't pair.
-        if complete_vanc_re.match(part) or ieee_leading_re.match(part):
-            authors.append(part)
-            i += 1
-            continue
-        if i + 1 < len(parts):
-            next_part = parts[i + 1].strip()
-            # "First Last, First2 Last2" — both parts are already full multi-word names.
-            if first_last_re.match(part) and first_last_re.match(next_part):
-                authors.append(part)
-                i += 1
-                continue
-            # Check if next part is initials. Handles:
-            #   - plain / multi:     "A.", "A. S.", "C. J. C. H."
-            #   - hyphenated upper:  "R.-N.", "C.-Y."
-            #   - compound given:    "A.-r." (Abdel-rahman), "A. u." (Aziz ul)
-            #   - interleaved upper/lower: "C. d. S." (Brazilian), "J. P. d. S."
-            is_initials = bool(re.match(
-                rf"^[{upper_cls}]"
-                rf"(?:[.\-\s]+(?:[{upper_cls}]|[{lower_cls}]+))*"
-                rf"\.?$",
-                next_part,
-            ))
-            # Check if next part is a given-name section:
-            #   - plain first name: "John", "Alice"
-            #   - hyphenated given with uppercase: "Ying-Chun", "Bao-Liang"
-            #   - first name + middle initial: "Julian P.", "Buse N."
-            #   - multi-word given: "Buse Nur"
-            is_first_name = bool(re.match(
-                rf"^[{upper_cls}][{lower_cls}]*(?:-[{upper_cls}{lower_cls}]+)?"
-                rf"(?:\s+[{upper_cls}][{lower_cls}]*(?:-[{upper_cls}{lower_cls}]+)?)?\.?$",
-                next_part,
-            ))
-            if is_initials or is_first_name:
-                authors.append(f"{part}, {next_part}")
-                i += 2
-                continue
-        if len(part) > 1:  # Skip lone single-char initials (keep 2-char surnames like "Fu", "Li")
-            authors.append(part)
-        i += 1
-
-    return authors[:20]
+    # Split by comma and reassemble "Last, Initials" / "Last, First" pairs
+    return split_authors_by_comma(author_text)[:20]
 
 
 # ---------------------------------------------------------------------------

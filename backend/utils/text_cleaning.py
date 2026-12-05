@@ -56,3 +56,56 @@ def strip_source_noise(text: str) -> str:
 
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
+
+
+# Exact uppercase and lowercase Latin-Extended classes (0x00C0..0x024F) so
+# uppercase Turkish/accented capitals (Ö, Ş, Ç, İ, Ü, À-Ö) are never treated
+# as lowercase letters inside author-splitting patterns.
+_UPPER_CLS = "A-Z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).isupper())
+_LOWER_CLS = "a-z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).islower())
+
+# Complete "Surname Initial(s)" Vancouver entry or leading-initial IEEE entry ("G. Liu").
+_COMPLETE_VANC_RE = re.compile(
+    rf"^[{_UPPER_CLS}][{_LOWER_CLS}]+(?:[-\s][{_UPPER_CLS}][{_LOWER_CLS}]+)*"
+    rf"\s+[{_UPPER_CLS}](?:\.?[{_UPPER_CLS}]){{0,3}}\.?$"
+)
+_IEEE_LEADING_RE = re.compile(rf"^[{_UPPER_CLS}]\.\s+")
+_FIRST_LAST_RE = re.compile(
+    rf"^[{_UPPER_CLS}][{_LOWER_CLS}]+(?:\s+[{_UPPER_CLS}][{_LOWER_CLS}]+)+$"
+)
+# Initials: plain ("A.", "A. S."), hyphenated ("R.-N."), compound ("A.-r."), Brazilian ("C. d. S.").
+_INITIALS_RE = re.compile(
+    rf"^[{_UPPER_CLS}](?:[.\-\s]+(?:[{_UPPER_CLS}]|[{_LOWER_CLS}]+))*\.?$"
+)
+# Given-name section: plain ("John"), hyphenated ("Ying-Chun"), first + middle ("Julian P.", "Buse Nur").
+_FIRST_NAME_RE = re.compile(
+    rf"^[{_UPPER_CLS}][{_LOWER_CLS}]*(?:-[{_UPPER_CLS}{_LOWER_CLS}]+)?"
+    rf"(?:\s+[{_UPPER_CLS}][{_LOWER_CLS}]*(?:-[{_UPPER_CLS}{_LOWER_CLS}]+)?)?\.?$"
+)
+
+
+def split_authors_by_comma(text: str) -> list[str]:
+    """Split a comma-separated author string, keeping 'Last, Init.' and 'Last, First' pairs together."""
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    authors: list[str] = []
+    i = 0
+    while i < len(parts):
+        part = parts[i]
+        if _COMPLETE_VANC_RE.match(part) or _IEEE_LEADING_RE.match(part):
+            authors.append(part)
+            i += 1
+            continue
+        if i + 1 < len(parts):
+            next_part = parts[i + 1].strip()
+            if _FIRST_LAST_RE.match(part) and _FIRST_LAST_RE.match(next_part):
+                authors.append(part)
+                i += 1
+                continue
+            if _INITIALS_RE.match(next_part) or _FIRST_NAME_RE.match(next_part):
+                authors.append(f"{part}, {next_part}")
+                i += 2
+                continue
+        if len(part) > 1:
+            authors.append(part)
+        i += 1
+    return authors
