@@ -87,3 +87,51 @@ test('detectSources splits unnumbered APA references and tracks multi-page conti
   assert.equal(res.sources[1].bboxes?.[1].page, 1)
   assert.match(res.sources[2].text, /^Clark, R\./)
 })
+
+test('detectSources inserts space on font switch after period and de-hyphenates wrapped words', () => {
+  const pdf = makePdf([[
+    block('References', 100),
+    { text: '[1] Smith, A. (2021). Deep learn-', bbox: [60, 140, 260, 154], font_size: 11, font_name: 'Times-Roman' },
+    { text: 'ing for analysis.', bbox: [60, 158, 170, 172], font_size: 11, font_name: 'Times-Roman' },
+    { text: 'Nature Medicine, 27(3), 412-420.', bbox: [172, 158, 360, 172], font_size: 11, font_name: 'Times-Italic' },
+    { text: '[2] Doe, B. (2020). Paper with DOI https://doi.org/10.1038/s41598-', bbox: [60, 190, 420, 204], font_size: 11, font_name: 'Times-Roman' },
+    { text: '023-47595-7.', bbox: [60, 208, 160, 222], font_size: 11, font_name: 'Times-Roman' },
+  ]])
+
+  const res = detectSources(pdf)
+  assert.equal(res.sources.length, 2)
+  assert.equal(
+    res.sources[0].text,
+    '[1] Smith, A. (2021). Deep learning for analysis. Nature Medicine, 27(3), 412-420.'
+  )
+  // DOI tail hyphen must NOT be stripped
+  assert.match(res.sources[1].text, /s41598- 023-47595-7/)
+})
+
+test('shouldInsertInlineSpace handles standard word gaps and regular-to-italic period transitions', async () => {
+  const { shouldInsertInlineSpace } = await import('../src/lib/pdf/inline-spacing.ts')
+  // Standard 0.22em word space (below old 0.30 threshold) now inserts a space
+  assert.equal(
+    shouldInsertInlineSpace(
+      { text: 'Hello', x1: 100, fontHeight: 10, fontName: 'F1' },
+      { text: 'World', x0: 102.2, fontHeight: 10, fontName: 'F1' },
+    ),
+    true,
+  )
+  // Sub-word kerning split (0.08em) stays glued
+  assert.equal(
+    shouldInsertInlineSpace(
+      { text: 'fi', x1: 100, fontHeight: 10, fontName: 'F1' },
+      { text: 'nd', x0: 100.8, fontHeight: 10, fontName: 'F1' },
+    ),
+    false,
+  )
+  // Regular->italic transition after period inserts space even for tiny positive gap
+  assert.equal(
+    shouldInsertInlineSpace(
+      { text: 'analysis.', x1: 100, fontHeight: 10, fontName: 'Times-Roman' },
+      { text: 'Nature', x0: 100.5, fontHeight: 10, fontName: 'Times-Italic' },
+    ),
+    true,
+  )
+})

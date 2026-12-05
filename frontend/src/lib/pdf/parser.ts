@@ -5,16 +5,13 @@
 
 import type { PDFDocumentProxy, PDFPageProxy, TextItem } from 'pdfjs-dist/types/src/display/api'
 import { getPdfjs } from './pdfjs-setup'
+import { shouldInsertInlineSpace } from './inline-spacing'
 import { SCALE, type PageContent, type ParsedPdf, type TextBlock } from './types'
 
 // Two text items belong to the same line if their baseline y values differ
 // by less than this fraction of the line's font height. Tuned to match the
 // visual line grouping PyMuPDF produces.
 const LINE_Y_TOLERANCE = 0.5
-
-// Text items within a line are joined with a single space unless their
-// x-gap is smaller than this fraction of font height (glyphs abutting).
-const INLINE_SPACE_GAP_RATIO = 0.3
 
 interface TextItemBbox {
   text: string
@@ -133,10 +130,8 @@ function lineToTextBlock(line: TextItemBbox[], page: number): TextBlock {
   const parts: string[] = []
   let prev: TextItemBbox | null = null
   for (const item of line) {
-    if (prev) {
-      const gap = item.x0 - prev.x1
-      const avgHeight = (prev.fontHeight + item.fontHeight) / 2
-      if (gap > avgHeight * INLINE_SPACE_GAP_RATIO) parts.push(' ')
+    if (prev && shouldInsertInlineSpace(prev, item)) {
+      parts.push(' ')
     }
     parts.push(item.text)
     prev = item

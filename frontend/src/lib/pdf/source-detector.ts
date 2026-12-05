@@ -152,6 +152,25 @@ function extractRefNumber(text: string): number | null {
 // _merge_line_fragments
 // -------------------------------------------------------------------------
 
+const SOFT_HYPHEN_END_RE = /[a-zçğıöşüà-öø-ÿ]{2}-$/
+const LOWER_WORD_START_RE = /^[a-zçğıöşüà-öø-ÿ]{2}/
+const TRAILING_IDENT_RE = /(?:https?:\/\/\S+|10\.\d{4,9}\/\S+)$/i
+
+function joinContinuationText(prev: string, next: string): string {
+  const left = prev.trimEnd()
+  const right = next.trimStart()
+  if (!left) return right
+  if (!right) return left
+  if (
+    SOFT_HYPHEN_END_RE.test(left) &&
+    LOWER_WORD_START_RE.test(right) &&
+    !TRAILING_IDENT_RE.test(left)
+  ) {
+    return left.slice(0, -1) + right
+  }
+  return left + ' ' + right
+}
+
 function mergeLineFragments(blocks: TextBlock[]): TextBlock[] {
   if (blocks.length === 0) return blocks
 
@@ -183,10 +202,15 @@ function mergeLineFragments(blocks: TextBlock[]): TextBlock[] {
     const closeH = hGap >= -lineHeight * 0.5 && hGap < lineHeight * 3
 
     if (sameLine && closeH) {
+      const fontChangeAfterPunct =
+        Boolean(left.font_name && right.font_name && left.font_name !== right.font_name) &&
+        hGap > 0 &&
+        /[.,;:?!]$/.test(left.text) &&
+        !/^[\s.,;:?!)\]]/.test(right.text)
       const sep =
         left.text.endsWith('-')
           ? ''
-          : hGap < lineHeight * 0.25
+          : !fontChangeAfterPunct && hGap < lineHeight * 0.18
             ? ''
             : ' '
       current = {
@@ -339,7 +363,7 @@ function splitNumberedSources(blocks: PageBlock[], pdfId: string): SourceRectang
       currentBlocks = [[pageNum, block]]
     } else if (currentBlocks.length > 0) {
       if (isContinuation(currentBlocks, pageNum, block)) {
-        currentText += ' ' + text
+        currentText = joinContinuationText(currentText, text)
         currentBlocks.push([pageNum, block])
       }
     }
@@ -468,7 +492,7 @@ function splitByEmptyLines(blocks: PageBlock[], pdfId: string): SourceRectangle[
     const refText = refBlocks
       .map(([, blk]) => blk.text.trim())
       .filter(t => t.length > 0)
-      .join(' ')
+      .reduce((acc, part) => (acc ? joinContinuationText(acc, part) : part), '')
 
     if (!refText) continue
 
@@ -479,7 +503,7 @@ function splitByEmptyLines(blocks: PageBlock[], pdfId: string): SourceRectangle[
     if (refText.length < 30 && sources.length > 0) {
       const lastIdx = sources.length - 1
       const mergedBlocks = [...sourceBlocks[lastIdx], ...refBlocks]
-      const mergedText = sourceTexts[lastIdx] + ' ' + refText
+      const mergedText = joinContinuationText(sourceTexts[lastIdx], refText)
       const replacement = createSourceRectangle(
         mergedBlocks,
         mergedText,
@@ -524,7 +548,7 @@ function splitUnnumberedSources(blocks: PageBlock[], pdfId: string): SourceRecta
     // Very short fragments are always continuations
     if (text.length < 10 && currentBlocks.length > 0) {
       if (isContinuation(currentBlocks, pageNum, block)) {
-        currentText += ' ' + text
+        currentText = joinContinuationText(currentText, text)
         currentBlocks.push([pageNum, block])
         continue
       }
@@ -533,7 +557,7 @@ function splitUnnumberedSources(blocks: PageBlock[], pdfId: string): SourceRecta
     // "(YEAR). Title..." is a continuation
     if (looksLikeContinuation(text) && currentBlocks.length > 0) {
       if (isContinuation(currentBlocks, pageNum, block)) {
-        currentText += ' ' + text
+        currentText = joinContinuationText(currentText, text)
         currentBlocks.push([pageNum, block])
         continue
       }
@@ -551,7 +575,7 @@ function splitUnnumberedSources(blocks: PageBlock[], pdfId: string): SourceRecta
       currentBlocks = [[pageNum, block]]
     } else if (currentBlocks.length > 0) {
       if (isContinuation(currentBlocks, pageNum, block)) {
-        currentText += ' ' + text
+        currentText = joinContinuationText(currentText, text)
         currentBlocks.push([pageNum, block])
       } else {
         refCounter += 1
