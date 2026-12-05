@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
 import type { PDFDocumentProxy } from "pdfjs-dist/types/src/display/api";
@@ -36,7 +37,7 @@ interface ParsingNotesPanelProps {
   exportingPdf: boolean;
   exportSuccess: boolean;
   noteEditorRef: React.RefObject<HTMLTextAreaElement | null>;
-  onApplyColorChoice: (hex: string) => void;
+  onApplyColorChoice: (hex: string, skipHistory?: boolean) => void;
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
   onRunAutoAnnotate: (decisionTag: "fabricated" | "citation", calloutText: string) => void;
   onUpdateSelectedNoteText: (text: string) => void;
@@ -69,6 +70,19 @@ export function ParsingNotesPanel({
   onExportAnnotatedPdf,
 }: ParsingNotesPanelProps) {
   const { t } = useTranslation();
+  const noteColorSnapshottedRef = useRef(false);
+  const opacitySnapshottedRef = useRef(false);
+  const textColorSnapshottedRef = useRef(false);
+  const fontSizeSnapshottedRef = useRef(false);
+  const textSnapshottedRef = useRef(false);
+
+  useEffect(() => {
+    noteColorSnapshottedRef.current = false;
+    opacitySnapshottedRef.current = false;
+    textColorSnapshottedRef.current = false;
+    fontSizeSnapshottedRef.current = false;
+    textSnapshottedRef.current = false;
+  }, [selectedNote?.id, selectedPdfId]);
 
   return (
     <>
@@ -141,7 +155,20 @@ export function ParsingNotesPanel({
           <input
             type="color"
             value={displayNoteColor}
-            onChange={(e) => onApplyColorChoice(e.target.value)}
+            onPointerDown={() => {
+              noteColorSnapshottedRef.current = false;
+            }}
+            onFocus={() => {
+              noteColorSnapshottedRef.current = false;
+            }}
+            onBlur={() => {
+              noteColorSnapshottedRef.current = false;
+            }}
+            onChange={(e) => {
+              const skipHistory = noteColorSnapshottedRef.current;
+              noteColorSnapshottedRef.current = true;
+              onApplyColorChoice(e.target.value, skipHistory);
+            }}
             title={t("parsing.noteColor")}
             style={{
               width: 24,
@@ -190,6 +217,18 @@ export function ParsingNotesPanel({
               min={0}
               max={100}
               value={Math.round(displayCalloutOpacity * 100)}
+              onPointerDown={() => {
+                opacitySnapshottedRef.current = false;
+              }}
+              onFocus={() => {
+                opacitySnapshottedRef.current = false;
+              }}
+              onPointerUp={() => {
+                opacitySnapshottedRef.current = false;
+              }}
+              onBlur={() => {
+                opacitySnapshottedRef.current = false;
+              }}
               onChange={(e) => {
                 const next = Number(e.target.value) / 100;
                 setCalloutOpacity(next);
@@ -198,7 +237,10 @@ export function ParsingNotesPanel({
                   selectedNote &&
                   selectedNote.kind === "callout"
                 ) {
-                  beginNoteEdit(selectedPdfId);
+                  if (!opacitySnapshottedRef.current) {
+                    beginNoteEdit(selectedPdfId);
+                    opacitySnapshottedRef.current = true;
+                  }
                   updateNote(selectedPdfId, selectedNote.id, {
                     opacity: next,
                   });
@@ -242,6 +284,15 @@ export function ParsingNotesPanel({
               <input
                 type="color"
                 value={displayCalloutTextColor}
+                onPointerDown={() => {
+                  textColorSnapshottedRef.current = false;
+                }}
+                onFocus={() => {
+                  textColorSnapshottedRef.current = false;
+                }}
+                onBlur={() => {
+                  textColorSnapshottedRef.current = false;
+                }}
                 onChange={(e) => {
                   const next = e.target.value;
                   setCalloutTextColor(next);
@@ -250,7 +301,10 @@ export function ParsingNotesPanel({
                     selectedNote &&
                     selectedNote.kind === "callout"
                   ) {
-                    beginNoteEdit(selectedPdfId);
+                    if (!textColorSnapshottedRef.current) {
+                      beginNoteEdit(selectedPdfId);
+                      textColorSnapshottedRef.current = true;
+                    }
                     updateNote(selectedPdfId, selectedNote.id, {
                       textColor: next,
                     });
@@ -276,6 +330,12 @@ export function ParsingNotesPanel({
                 min={CALLOUT_FONT_SIZE_MIN}
                 max={CALLOUT_FONT_SIZE_MAX}
                 value={displayCalloutFontSize}
+                onFocus={() => {
+                  fontSizeSnapshottedRef.current = false;
+                }}
+                onBlur={() => {
+                  fontSizeSnapshottedRef.current = false;
+                }}
                 onChange={(e) => {
                   const next = Math.max(
                     CALLOUT_FONT_SIZE_MIN,
@@ -290,7 +350,10 @@ export function ParsingNotesPanel({
                     selectedNote &&
                     selectedNote.kind === "callout"
                   ) {
-                    beginNoteEdit(selectedPdfId);
+                    if (!fontSizeSnapshottedRef.current) {
+                      beginNoteEdit(selectedPdfId);
+                      fontSizeSnapshottedRef.current = true;
+                    }
                     updateNote(selectedPdfId, selectedNote.id, {
                       fontSize: next,
                     });
@@ -445,9 +508,18 @@ export function ParsingNotesPanel({
             {selectedNote.kind === "callout" && (
               <textarea
                 value={selectedNote.text}
-                onChange={(e) => onUpdateSelectedNoteText(e.target.value)}
                 onFocus={() => {
-                  if (selectedPdfId) beginNoteEdit(selectedPdfId);
+                  textSnapshottedRef.current = false;
+                }}
+                onBlur={() => {
+                  textSnapshottedRef.current = false;
+                }}
+                onChange={(e) => {
+                  if (selectedPdfId && !textSnapshottedRef.current) {
+                    beginNoteEdit(selectedPdfId);
+                    textSnapshottedRef.current = true;
+                  }
+                  onUpdateSelectedNoteText(e.target.value);
                 }}
                 placeholder={t("parsing.calloutTextPlaceholder")}
                 ref={noteEditorRef}

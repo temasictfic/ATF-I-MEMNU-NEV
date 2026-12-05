@@ -68,7 +68,32 @@ export function NotesLayer({
   onBeginNoteEdit,
 }: Props) {
   const [drawing, setDrawing] = useState<DrawState | null>(null)
+  const drawingRef = useRef<DrawState | null>(null)
+  const cleanupDrawRef = useRef<(() => void) | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const latestDrawPropsRef = useRef({
+    scale,
+    pageWidth,
+    pageHeight,
+    activeKind,
+    onCreateCallout,
+    onCreateHighlight,
+  })
+  latestDrawPropsRef.current = {
+    scale,
+    pageWidth,
+    pageHeight,
+    activeKind,
+    onCreateCallout,
+    onCreateHighlight,
+  }
+
+  useEffect(() => {
+    return () => {
+      cleanupDrawRef.current?.()
+      cleanupDrawRef.current = null
+    }
+  }, [])
 
   const isDrawKind = activeKind === 'callout' || activeKind === 'highlight'
 
@@ -80,34 +105,57 @@ export function NotesLayer({
     e.preventDefault()
     e.stopPropagation()
     const rect = container.getBoundingClientRect()
-    const x = (e.clientX - rect.left) / scale
-    const y = (e.clientY - rect.top) / scale
-    setDrawing({ startX: x, startY: y, currentX: x, currentY: y })
-  }
-
-  const onMouseMove = (e: React.MouseEvent) => {
-    if (!drawing) return
-    const container = containerRef.current
-    if (!container) return
-    const rect = container.getBoundingClientRect()
     const x = Math.max(0, Math.min(pageWidth, (e.clientX - rect.left) / scale))
     const y = Math.max(0, Math.min(pageHeight, (e.clientY - rect.top) / scale))
-    setDrawing({ ...drawing, currentX: x, currentY: y })
-  }
+    const initial: DrawState = { startX: x, startY: y, currentX: x, currentY: y }
+    drawingRef.current = initial
+    setDrawing(initial)
 
-  const onMouseUp = () => {
-    if (!drawing) return
-    const x0 = Math.min(drawing.startX, drawing.currentX)
-    const y0 = Math.min(drawing.startY, drawing.currentY)
-    const x1 = Math.max(drawing.startX, drawing.currentX)
-    const y1 = Math.max(drawing.startY, drawing.currentY)
-    setDrawing(null)
-    // Minimum area; a missed click shouldn't spawn a note.
-    if (x1 - x0 < MIN_CALLOUT_SIZE_PX || y1 - y0 < MIN_CALLOUT_SIZE_PX) return
-    if (activeKind === 'highlight') {
-      onCreateHighlight({ x0, y0, x1, y1 })
-    } else {
-      onCreateCallout({ x0, y0, x1, y1 })
+    cleanupDrawRef.current?.()
+    const onMove = (ev: MouseEvent) => {
+      if (ev.buttons === 0) {
+        onUp()
+        return
+      }
+      const cur = drawingRef.current
+      const el = containerRef.current
+      if (!cur || !el) return
+      const { scale: s, pageWidth: pw, pageHeight: ph } = latestDrawPropsRef.current
+      const r = el.getBoundingClientRect()
+      const nx = Math.max(0, Math.min(pw, (ev.clientX - r.left) / s))
+      const ny = Math.max(0, Math.min(ph, (ev.clientY - r.top) / s))
+      const next: DrawState = { ...cur, currentX: nx, currentY: ny }
+      drawingRef.current = next
+      setDrawing(next)
+    }
+    const onUp = () => {
+      cleanupDrawRef.current?.()
+      cleanupDrawRef.current = null
+      const cur = drawingRef.current
+      drawingRef.current = null
+      setDrawing(null)
+      if (!cur) return
+      const x0 = Math.min(cur.startX, cur.currentX)
+      const y0 = Math.min(cur.startY, cur.currentY)
+      const x1 = Math.max(cur.startX, cur.currentX)
+      const y1 = Math.max(cur.startY, cur.currentY)
+      // Minimum area; a missed click shouldn't spawn a note.
+      if (x1 - x0 < MIN_CALLOUT_SIZE_PX || y1 - y0 < MIN_CALLOUT_SIZE_PX) return
+      const { activeKind: kind, onCreateHighlight: createHl, onCreateCallout: createCo } =
+        latestDrawPropsRef.current
+      if (kind === 'highlight') {
+        createHl({ x0, y0, x1, y1 })
+      } else {
+        createCo({ x0, y0, x1, y1 })
+      }
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onUp)
+    cleanupDrawRef.current = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
     }
   }
 
@@ -139,9 +187,6 @@ export function NotesLayer({
         cursor: isDrawKind ? 'crosshair' : 'default',
       }}
       onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseUp={onMouseUp}
-      onMouseLeave={() => setDrawing(null)}
     >
       {/* Render highlights first, callouts second: later DOM nodes sit on
           top, so overlapping click targets resolve to the callout first —
@@ -253,7 +298,10 @@ interface DragState {
   startClientX: number
   startClientY: number
   origBbox: NoteQuad
+  didBeginEdit: boolean
 }
+
+const DRAG_THRESHOLD_PX = 3
 
 function CalloutBox({
   note,
@@ -279,6 +327,7 @@ function CalloutBox({
     pageHeight,
     onUpdateBbox,
     onMoveToPage,
+    onBeginEdit,
     containerRef,
   })
   latestRef.current = {
@@ -288,6 +337,7 @@ function CalloutBox({
     pageHeight,
     onUpdateBbox,
     onMoveToPage,
+    onBeginEdit,
     containerRef,
   }
 
@@ -309,14 +359,13 @@ function CalloutBox({
     e.preventDefault()
     e.stopPropagation()
     onSelect(note.id)
-    // Snapshot pre-drag state so the whole move/resize is one undo step.
-    onBeginEdit()
     dragRef.current = {
       mode,
       handle,
       startClientX: e.clientX,
       startClientY: e.clientY,
       origBbox: { ...note.bbox },
+      didBeginEdit: false,
     }
 
     // Attach window mouse listeners only for the lifetime of an active drag
@@ -329,6 +378,15 @@ function CalloutBox({
       }
       const state = dragRef.current
       if (!state) return
+      if (!state.didBeginEdit) {
+        if (Math.hypot(ev.clientX - state.startClientX, ev.clientY - state.startClientY) <= DRAG_THRESHOLD_PX) {
+          return
+        }
+        state.didBeginEdit = true
+        // Snapshot pre-drag state once the pointer actually starts dragging so
+        // simple selection clicks don't push no-op undo entries.
+        latestRef.current.onBeginEdit()
+      }
       const { scale: s, pageWidth: pw, pageHeight: ph } = latestRef.current
       const dxPx = (ev.clientX - state.startClientX) / s
       const dyPx = (ev.clientY - state.startClientY) / s
@@ -368,7 +426,7 @@ function CalloutBox({
       cleanupDragRef.current = null
       const state = dragRef.current
       dragRef.current = null
-      if (!state || state.mode !== 'move') return
+      if (!state || !state.didBeginEdit || state.mode !== 'move') return
       const {
         note: latestNote,
         scale: s,

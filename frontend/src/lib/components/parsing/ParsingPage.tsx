@@ -55,6 +55,7 @@ import {
   DEFAULT_CALLOUT_OPACITY,
 } from "../../stores/notes-store";
 import { generateAutoNotesForPdf } from "../../notes/auto-notes";
+import { effectiveDecisionTag } from "../../verification/tagState";
 import { useSettingsStore } from "../../stores/settings-store";
 import { NotesLayer } from "./NotesLayer";
 import { PdfPageCanvas } from "./PdfPageCanvas";
@@ -901,7 +902,7 @@ export default function ParsingPage() {
   // Shared handler for the main color picker + preset swatches: updates
   // the persisted per-kind default AND, when a note is selected, that
   // note's own color (snapshotting history first so Undo reverts both).
-  function applyColorChoice(color: string) {
+  function applyColorChoice(color: string, skipHistory = false) {
     setActiveColor(color);
     if (
       selectedPdfId &&
@@ -909,7 +910,7 @@ export default function ParsingPage() {
       ((activeNoteKind === "highlight" && selectedNote.kind === "highlight") ||
         (activeNoteKind === "callout" && selectedNote.kind === "callout"))
     ) {
-      beginNoteEdit(selectedPdfId);
+      if (!skipHistory) beginNoteEdit(selectedPdfId);
       updateNote(selectedPdfId, selectedNote.id, { color });
     }
   }
@@ -962,21 +963,35 @@ export default function ParsingPage() {
     calloutText: string,
   ) {
     if (!selectedPdfId) return;
-    beginNoteEdit(selectedPdfId);
     const results =
       useVerificationStore.getState().resultsByPdf[selectedPdfId] ?? {};
-    const stats = await generateAutoNotesForPdf({
-      pdfId: selectedPdfId,
-      pdfName: selectedPdf?.name ?? selectedPdfId,
-      sources,
-      resultsBySourceId: results,
-      pageHeightFor: (pageNum) => pages[pageNum]?.height ?? 0,
-      pageWidthFor: (pageNum) => pages[pageNum]?.width ?? 0,
-      decisionTag,
-      calloutText,
-    });
-    if (stats.highlightsAdded === 0 && stats.calloutsAdded === 0) {
+    const hasMatch = sources.some(
+      (s) => effectiveDecisionTag(results[s.id]) === decisionTag,
+    );
+    const hasExistingAuto = getNotes(selectedPdfId).some(
+      (n) => n.autoDecisionTag === decisionTag,
+    );
+    if (!hasMatch && !hasExistingAuto) {
       window.alert(t("parsing.autoAnnotateNoneMatched"));
+      return;
+    }
+    beginNoteEdit(selectedPdfId);
+    try {
+      const stats = await generateAutoNotesForPdf({
+        pdfId: selectedPdfId,
+        pdfName: selectedPdf?.name ?? selectedPdfId,
+        sources,
+        resultsBySourceId: results,
+        pageHeightFor: (pageNum) => pages[pageNum]?.height ?? 0,
+        pageWidthFor: (pageNum) => pages[pageNum]?.width ?? 0,
+        decisionTag,
+        calloutText,
+      });
+      if (stats.highlightsAdded === 0 && stats.calloutsAdded === 0) {
+        window.alert(t("parsing.autoAnnotateNoneMatched"));
+      }
+    } catch (err) {
+      console.error("[ParsingPage] auto-annotate failed", err);
     }
   }
 
