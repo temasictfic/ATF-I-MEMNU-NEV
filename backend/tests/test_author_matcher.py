@@ -377,3 +377,18 @@ def test_parse_author_punctuation_only_placeholder() -> None:
     for raw in ("..., ...", ". , .", "., ;", "...", " , "):
         assert parse_author(raw).last == ""
     assert author_score(["Tümer, A.", "Baybek, H."], ["..., ..."]) == 0.0
+
+
+def test_authors_match_transliteration_and_non_latin_scripts() -> None:
+    # Cyrillic <-> Latin transliteration
+    assert normalize_name("Иванов") == "ivanov"
+    assert authors_match(["Иванов, И."], ["Ivanov, I."])
+    assert authors_match(["Петров, А."], ["Alexey Petrov"])
+    # Greek <-> Latin transliteration
+    assert normalize_name("Παπαδόπουλος") == "papadopoulos"
+    assert authors_match(["Παπαδόπουλος, Ν."], ["Papadopoulos, N."])
+    # Non-Latin scripts without transliteration (e.g. CJK / Arabic) are preserved
+    # instead of stripped to "" so same-script citations still match.
+    assert normalize_name("张伟") == "张伟"
+    assert authors_match(["张伟"], ["张伟"])
+    assert not authors_match(["张伟"], ["李明"])

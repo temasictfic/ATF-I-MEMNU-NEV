@@ -65,6 +65,28 @@ def test_year_only_mismatch_remains_visible_as_a_problem_chip() -> None:
     assert problem_tags == ["!year"]
 
 
+def test_title_normalization_folds_turkish_diacritics_and_punctuation() -> None:
+    from services.match_scorer import score_match
+
+    src = ParsedSource(
+        raw_text="Yılmaz, A. (2022). İSTANBUL İKLİM DEĞİŞİKLİĞİ: BİR İNCELEME. Dergi.",
+        title="İSTANBUL İKLİM DEĞİŞİKLİĞİ: BİR İNCELEME.",
+        authors=["Yılmaz, A."],
+        year=2022,
+        journal="Dergi",
+    )
+    cand = {
+        "database": "Crossref",
+        "title": "Istanbul iklim degisikligi — bir inceleme",
+        "authors": ["Yilmaz, A."],
+        "year": 2022,
+        "journal": "Dergi",
+    }
+    m = score_match(src, cand)
+    assert m.match_details.title_similarity == 1.0
+    assert classify_decision(src, m) == "valid"
+
+
 if __name__ == "__main__":
     test_year_variations_do_not_change_a_valid_decision()
     test_year_only_mismatch_remains_visible_as_a_problem_chip()

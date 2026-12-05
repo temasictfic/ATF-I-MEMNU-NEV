@@ -42,7 +42,28 @@ _SPECIAL_MAP = str.maketrans({
     "ı": "i", "İ": "i",
 })
 
-_NON_ALNUM_SPACE_RE = re.compile(r"[^0-9a-z\s]+")
+# Lowercase Cyrillic & Greek transliteration to Latin so non-Latin citations
+# (e.g. "Иванов, И." or "Παπαδόπουλος, Ν.") match Latin-script API records
+# instead of being stripped to "". Applied after NFKD + combining strip + lower.
+_TRANSLIT_MAP = str.maketrans({
+    # Cyrillic (Russian / Ukrainian / Bulgarian / Serbian)
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    "є": "ye", "і": "i", "ї": "yi", "ґ": "g", "ў": "u",
+    "ј": "j", "љ": "lj", "њ": "nj", "ћ": "c", "ђ": "dj", "џ": "dz",
+    # Greek (monotonic / polytonic after combining diacritics are stripped)
+    "α": "a", "β": "b", "γ": "g", "δ": "d", "ε": "e", "ζ": "z", "η": "i",
+    "θ": "th", "ι": "i", "κ": "k", "λ": "l", "μ": "m", "ν": "n", "ξ": "x",
+    "ο": "o", "π": "p", "ρ": "r", "σ": "s", "ς": "s", "τ": "t", "υ": "y",
+    "φ": "f", "χ": "ch", "ψ": "ps", "ω": "o",
+})
+
+# Preserve Unicode word characters (Arabic, Hebrew, CJK, Hangul, etc.) while
+# stripping punctuation and underscores.
+_NON_ALNUM_SPACE_RE = re.compile(r"[^\w\s]+|_+", re.UNICODE)
 _WS_RE = re.compile(r"\s+")
 
 _INITIAL_TOKEN_RE = re.compile(r"[A-Za-zÇĞİÖŞÜçğıöşü]\.?")
@@ -98,13 +119,18 @@ def _normalize_initial(ch: str) -> str:
 
 
 def normalize_name(s: str) -> str:
-    """NFKD-normalize, strip diacritics, lowercase, collapse whitespace.
+    """NFKD-normalize, strip diacritics, transliterate Cyrillic/Greek, lowercase, collapse whitespace.
+
+    Other non-Latin scripts (Arabic, CJK, Hangul, etc.) are preserved instead
+    of stripped to empty strings so same-script citations still match.
 
     Examples:
-        "Öztürk"    -> "ozturk"
-        "Müller"    -> "muller"
-        "Łukasz"    -> "lukasz"
-        "Ş. Yılmaz" -> "s yilmaz"
+        "Öztürk"         -> "ozturk"
+        "Müller"         -> "muller"
+        "Łukasz"         -> "lukasz"
+        "Ş. Yılmaz"      -> "s yilmaz"
+        "Иванов"         -> "ivanov"
+        "Παπαδόπουλος"   -> "papadopoulos"
     """
     if not s:
         return ""
@@ -112,6 +138,9 @@ def normalize_name(s: str) -> str:
     s = unicodedata.normalize("NFKD", s)
     s = _COMBINING_RE.sub("", s)
     s = s.lower()
+    if "ου" in s:
+        s = s.replace("ου", "ou")
+    s = s.translate(_TRANSLIT_MAP)
     s = _NON_ALNUM_SPACE_RE.sub(" ", s)
     s = _WS_RE.sub(" ", s).strip()
     return s

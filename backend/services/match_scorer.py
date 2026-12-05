@@ -1,6 +1,7 @@
 """Score matches between source sources and search results using multi-signal approach."""
 
 import re
+import unicodedata
 from typing import Any
 
 from models.source import ParsedSource
@@ -42,6 +43,37 @@ __all__ = [
 ]
 
 
+_TITLE_SPECIAL_MAP = str.maketrans({
+    "ø": "o", "Ø": "o",
+    "ł": "l", "Ł": "l",
+    "ß": "ss",
+    "æ": "ae", "Æ": "ae",
+    "œ": "oe", "Œ": "oe",
+    "đ": "d", "Đ": "d",
+    "ı": "i", "İ": "i",
+})
+_TITLE_COMBINING_RE = re.compile(r"[\u0300-\u036f]")
+_TITLE_PUNCT_RE = re.compile(r"[^\w\s]+|_+", re.UNICODE)
+_TITLE_WS_RE = re.compile(r"\s+")
+
+
+def _normalize_title(text: str) -> str:
+    """Fold Turkish/Unicode diacritics and strip punctuation for title matching.
+
+    Preserves all Unicode alphanumeric scripts (Latin, Cyrillic, Greek, Arabic,
+    CJK) so same-script non-Latin titles still compare accurately.
+    """
+    if not text:
+        return ""
+    s = text.translate(_TITLE_SPECIAL_MAP)
+    s = unicodedata.normalize("NFKD", s)
+    s = _TITLE_COMBINING_RE.sub("", s)
+    s = s.lower()
+    s = _TITLE_PUNCT_RE.sub(" ", s)
+    s = _TITLE_WS_RE.sub(" ", s).strip()
+    return s or text.lower().strip()
+
+
 def score_to_band(score: float) -> VerifyStatus:
     """Classify a composite score into the canonical high/medium/low band."""
     if score >= STATUS_HIGH_THRESHOLD:
@@ -58,13 +90,13 @@ def score_match(source: ParsedSource, candidate: dict[str, Any]) -> MatchResult:
     """
     details = MatchDetails()
 
-    # 1. Title similarity (fuzzy)
+    # 1. Title similarity (fuzzy, with Turkish/Unicode folding & punctuation cleanup)
     title_score = 0.0
     if source.title and candidate.get("title"):
-        src_lower = source.title.lower()
-        cand_lower = candidate["title"].lower()
-        token_sort = fuzz.token_sort_ratio(src_lower, cand_lower) / 100.0
-        sequential = fuzz.ratio(src_lower, cand_lower) / 100.0
+        src_norm = _normalize_title(source.title)
+        cand_norm = _normalize_title(candidate["title"])
+        token_sort = fuzz.token_sort_ratio(src_norm, cand_norm) / 100.0
+        sequential = fuzz.ratio(src_norm, cand_norm) / 100.0
         title_score = TITLE_TOKEN_SORT_WEIGHT * token_sort + TITLE_SEQUENTIAL_WEIGHT * sequential
     details.title_similarity = round(title_score, 4)
 
