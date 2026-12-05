@@ -17,6 +17,12 @@ _AUTHOR_GAP_RE = re.compile(
     r"^[\s,;&.·•\-]*(?:(?:and|ve)\b[\s,;&.·•\-]*)?$",
     re.IGNORECASE,
 )
+# Bridge consecutive TITLE or JOURNAL NER spans separated only by short
+# punctuation/conjunction gaps (e.g. "Journal of Science" + " & " + "Engineering").
+_TEXT_SPAN_GAP_RE = re.compile(
+    r"^[\s,:;&.\-–—/]*(?:(?:and|ve|of|in|on|for|the|de|la|et)\b[\s,:;&.\-–—/]*)?$",
+    re.IGNORECASE,
+)
 
 
 async def extract_fields_ner(raw_text: str) -> ParsedSource | None:
@@ -65,8 +71,8 @@ def _extract(pipeline, raw_text: str) -> ParsedSource:
             "end": ent["end"],
         })
 
-    # --- Title ---
-    title = _best_text(by_label.get("TITLE", []))
+    # --- Title --- (merge adjacent/bridgeable spans around punctuation like ':' or '&')
+    title = _best_merged_text(raw_text, by_label.get("TITLE", []))
 
     # --- Authors ---
     authors = _parse_authors_from_raw(raw_text, by_label.get("AUTHORS", []))
@@ -75,7 +81,7 @@ def _extract(pipeline, raw_text: str) -> ParsedSource:
     year = _parse_year(by_label.get("PUBLICATION_YEAR", []) or by_label.get("YEAR", []), raw_text)
 
     # --- Source (journal/conference/publisher name) ---
-    source = _best_text(by_label.get("JOURNAL", []))
+    source = _best_merged_text(raw_text, by_label.get("JOURNAL", []))
 
     # --- Bibliographic extras (display-only, never feed into scoring).
     # Confidence floors are slightly above the default 0.3 because volume/
@@ -116,6 +122,63 @@ def _extract(pipeline, raw_text: str) -> ParsedSource:
         extraction_method="ner",
         parse_confidence=confidence,
     )
+
+
+def _best_merged_text(
+    raw_text: str,
+    entities: list[dict],
+    min_score: float = 0.3,
+) -> str | None:
+    """Merge adjacent/bridgeable NER spans and return the highest-scoring merged span.
+
+    SIRIS occasionally splits a single TITLE or JOURNAL across punctuation or
+    conjunctions (e.g. ``"Journal of Science"`` + ``" & "`` + ``"Engineering"``).
+    Bridging spans separated only by ``_TEXT_SPAN_GAP_RE`` (and at most 16 chars)
+    recovers the full field from ``raw_text`` offsets.
+    """
+    valid = [e for e in entities if e["score"] >= min_score and e["text"].strip()]
+    if not valid:
+        return None
+
+    valid.sort(key=lambda e: e["start"])
+    groups: list[dict] = []
+    cur_start = valid[0]["start"]
+    cur_end = valid[0]["end"]
+    cur_weighted_score = valid[0]["score"] * max(1, cur_end - cur_start)
+    cur_weight = max(1, cur_end - cur_start)
+
+    for ent in valid[1:]:
+        ent_weight = max(1, ent["end"] - ent["start"])
+        if ent["start"] <= cur_end:
+            cur_end = max(cur_end, ent["end"])
+            cur_weighted_score += ent["score"] * ent_weight
+            cur_weight += ent_weight
+            continue
+        gap = raw_text[cur_end:ent["start"]]
+        if len(gap) <= 16 and _TEXT_SPAN_GAP_RE.match(gap):
+            cur_end = max(cur_end, ent["end"])
+            cur_weighted_score += ent["score"] * ent_weight
+            cur_weight += ent_weight
+        else:
+            groups.append({
+                "text": raw_text[cur_start:cur_end].strip(),
+                "score": cur_weighted_score / cur_weight,
+            })
+            cur_start = ent["start"]
+            cur_end = ent["end"]
+            cur_weighted_score = ent["score"] * ent_weight
+            cur_weight = ent_weight
+
+    groups.append({
+        "text": raw_text[cur_start:cur_end].strip(),
+        "score": cur_weighted_score / cur_weight,
+    })
+
+    usable = [g for g in groups if len(g["text"]) > 1]
+    if not usable:
+        return None
+    best = max(usable, key=lambda g: g["score"])
+    return best["text"]
 
 
 def _best_text(entities: list[dict], min_score: float = 0.3) -> str | None:

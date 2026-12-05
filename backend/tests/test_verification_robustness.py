@@ -625,3 +625,61 @@ def test_retry_pass_waits_for_short_park_and_skips_long_park(monkeypatch, events
     assert calls[1] == (orch._RETRY_SEARCH_TIMEOUT_SECONDS, {"crossref"})
     assert store[pdf]["s1"].status == "high"
     assert store[pdf]["s1"].decision_tag == "valid"
+
+
+def test_ner_merges_fragmented_title_and_journal_spans() -> None:
+    from services.ner_extractor import _extract
+
+    raw = "Smith, J. (2021). Deep Learning: A Survey. Journal of Science & Engineering, 12(3), 1-10."
+
+    def fake_pipeline(text: str):
+        return [
+            {"entity_group": "AUTHORS", "score": 0.95, "start": 0, "end": 9},
+            {"entity_group": "PUBLICATION_YEAR", "score": 0.99, "start": 11, "end": 15},
+            # Fragmented TITLE around ": "
+            {"entity_group": "TITLE", "score": 0.92, "start": 18, "end": 31},
+            {"entity_group": "TITLE", "score": 0.90, "start": 33, "end": 41},
+            # Fragmented JOURNAL around " & "
+            {"entity_group": "JOURNAL", "score": 0.91, "start": 43, "end": 61},
+            {"entity_group": "JOURNAL", "score": 0.89, "start": 64, "end": 75},
+        ]
+
+    parsed = _extract(fake_pipeline, raw)
+    assert parsed.title == "Deep Learning: A Survey"
+    assert parsed.journal == "Journal of Science & Engineering"
+
+
+def test_backfill_missing_journal_uses_regex_then_publisher() -> None:
+    from models.source import ParsedSource
+    from services.source_extractor import _backfill_missing_journal
+
+    # 1. Regex fallback recovers journal when NER left journal=None
+    raw_article = "Smith, J. (2021). Deep learning for imaging. Nature Medicine, 27(3), 412-420."
+    ner_no_journal = ParsedSource(
+        raw_text=raw_article,
+        title="Deep learning for imaging",
+        authors=["Smith, J."],
+        year=2021,
+        journal=None,
+        extraction_method="ner",
+        parse_confidence=0.50,
+    )
+    filled = _backfill_missing_journal(ner_no_journal, raw_article)
+    assert filled.journal == "Nature Medicine"
+    assert filled.parse_confidence == 0.60
+
+    # 2. Publisher fallback recovers book/conference publisher when regex has no journal
+    raw_book = "Goodfellow, I., Bengio, Y. (2016). Deep Learning."
+    ner_pub = ParsedSource(
+        raw_text=raw_book,
+        title="Deep Learning",
+        authors=["Goodfellow, I.", "Bengio, Y."],
+        year=2016,
+        journal=None,
+        publisher="MIT Press",
+        extraction_method="ner",
+        parse_confidence=0.50,
+    )
+    filled_pub = _backfill_missing_journal(ner_pub, raw_book)
+    assert filled_pub.journal == "MIT Press"
+    assert filled_pub.parse_confidence == 0.60

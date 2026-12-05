@@ -32,6 +32,42 @@ _LEADING_INLINE_CITATION_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+# Publisher / venue patterns eligible to backfill a missing NER journal field
+# on book, chapter, or conference-proceedings citations.
+_VENUE_PUBLISHER_RE = re.compile(
+    r"\b(?:proceedings|proc\.?|conference|symposium|workshop|congress|"
+    r"kongre|sempozyum|bildiri|press|springer|elsevier|wiley|ieee|acm|"
+    r"taylor\s*&\s*francis|sage|routledge|oxford|cambridge|mcgraw|pearson|"
+    r"crc|mit|publishing|publications|yay[ıi]n(?:lar[ıi]|evi)?|kitabevi)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _backfill_missing_journal(ner_result: ParsedSource, cleaned_text: str) -> ParsedSource:
+    """When NER returned no journal, try targeted regex or book/conference publisher fallback."""
+    if (ner_result.journal or "").strip():
+        return ner_result
+
+    title_lower = (ner_result.title or "").strip().lower()
+
+    regex_result = _extract_source_fields_regex(cleaned_text, already_clean=True)
+    regex_journal = (regex_result.journal or "").strip()
+    if len(regex_journal) >= 3 and (not title_lower or regex_journal.lower() not in title_lower):
+        ner_result.journal = regex_journal
+        ner_result.parse_confidence = min(round(ner_result.parse_confidence + 0.10, 2), 1.0)
+        return ner_result
+
+    publisher = (ner_result.publisher or "").strip()
+    if (
+        len(publisher) >= 3
+        and _VENUE_PUBLISHER_RE.search(publisher)
+        and (not title_lower or publisher.lower() not in title_lower)
+    ):
+        ner_result.journal = publisher
+        ner_result.parse_confidence = min(round(ner_result.parse_confidence + 0.10, 2), 1.0)
+
+    return ner_result
+
 
 async def extract_source_fields(raw_text: str, *, already_clean: bool = False) -> ParsedSource:
     """Parse raw source text into structured fields.
@@ -53,7 +89,7 @@ async def extract_source_fields(raw_text: str, *, already_clean: bool = False) -
 
     ner_result = await extract_fields_ner(cleaned_text)
     if ner_result is not None and ner_result.parse_confidence >= LOW_PARSE_CONFIDENCE_THRESHOLD:
-        return ner_result
+        return _backfill_missing_journal(ner_result, cleaned_text)
 
     return _extract_source_fields_regex(cleaned_text, already_clean=True)
 
