@@ -125,9 +125,14 @@ class NerPipeline:
         self._input_names = {i.name for i in session.get_inputs()}
 
     def __call__(self, text: str) -> list[dict]:
+        if not text or not text.strip():
+            return []
+
         import numpy as np
 
         enc = self.tokenizer.encode(text)
+        if not enc.ids:
+            return []
 
         input_ids = np.array([enc.ids], dtype=np.int64)
         attention_mask = np.array([enc.attention_mask], dtype=np.int64)

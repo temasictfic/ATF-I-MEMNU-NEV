@@ -88,11 +88,12 @@ def score_match(source: ParsedSource, candidate: dict[str, Any]) -> MatchResult:
     # match, so this is a binary float that mirrors url_match for visibility.
     details.doi_arxiv_similarity = 1.0 if details.url_match else 0.0
 
-    # 5. Journal / venue similarity (informational — venue *threshold* lives
-    # in _venues_match for problem-tag logic; here we surface the raw score).
-    details.journal_similarity = round(
-        _venue_similarity_score(source.journal or "", candidate.get("journal") or ""), 4
-    )
+    # 5. Journal / venue similarity (computed once and reused for the venue
+    # field-match bonus below).
+    src_venue = (source.journal or "").strip()
+    cand_venue = (candidate.get("journal") or "").strip()
+    venue_sim = _venue_similarity_score(src_venue, cand_venue)
+    details.journal_similarity = round(venue_sim, 4)
 
     # Base composite — title+author weighted mix, falling back to title-only
     # when the source was parsed with low confidence or has no authors.
@@ -108,9 +109,7 @@ def score_match(source: ParsedSource, candidate: dict[str, Any]) -> MatchResult:
     if source.year and candidate.get("year") and abs(source.year - candidate["year"]) <= 1:
         bonus += FIELD_MATCH_BONUS
 
-    src_venue = (source.journal or "").strip()
-    cand_venue = (candidate.get("journal") or "").strip()
-    if src_venue and cand_venue and _venues_match(src_venue, cand_venue):
+    if src_venue and cand_venue and venue_sim >= VENUE_FUZZY_MATCH_THRESHOLD:
         bonus += FIELD_MATCH_BONUS
 
     if (source.doi or source.arxiv_id) and details.url_match:
@@ -308,6 +307,21 @@ def classify_decision(
         return "fabricated"
 
 
+_ARXIV_VERSION_RE = re.compile(r"v\d+$")
+_PARENS_RE = re.compile(r"\s*\([^)]*\)\s*")
+_VENUE_LEADING_RE = re.compile(
+    r"^\s*(in\s*[:\-]?\s*|in\s+proceedings\s+of\s+(the\s+)?|"
+    r"proceedings\s+of\s+(the\s+)?|proc\.?\s+of\s+(the\s+)?|"
+    r"the\s+)"
+)
+_VENUE_VOL_RE = re.compile(r",?\s*\b(vol|volume|no|issue|pp|pages?|edition)\b\.?\s*[\w\-]*")
+_VENUE_EDITION_RE = re.compile(r",?\s*\b\d{1,2}(st|nd|rd|th)\s+ed\b\.?")
+_VENUE_YEAR_RE = re.compile(r",?\s*\b(19|20)\d{2}\b")
+_VENUE_SPLIT_RE = re.compile(r"[\s/,;]+")
+_ALPHA_WORD_RE = re.compile(r"[A-Za-z]+")
+_NON_ALPHA_RE = re.compile(r"[^A-Za-z]")
+
+
 def _url_match_score(source: ParsedSource, candidate: dict[str, Any]) -> float:
     """Check for matching identifiers embedded in URLs."""
     source_url = source.url or ""
@@ -319,8 +333,8 @@ def _url_match_score(source: ParsedSource, candidate: dict[str, Any]) -> float:
     s_arxiv = extract_arxiv_id(source_url) or extract_arxiv_id(source.raw_text)
     c_arxiv = extract_arxiv_id(cand_url) or extract_arxiv_id(candidate.get("doi") or "")
     if s_arxiv and c_arxiv:
-        s_base = re.sub(r"v\d+$", "", s_arxiv)
-        c_base = re.sub(r"v\d+$", "", c_arxiv)
+        s_base = _ARXIV_VERSION_RE.sub("", s_arxiv)
+        c_base = _ARXIV_VERSION_RE.sub("", c_arxiv)
         if s_base and c_base and s_base == c_base:
             return 1.0
 
@@ -367,26 +381,24 @@ _VENUE_ABBREV = {
 }
 
 def _strip_parens(text: str) -> str:
-    return re.sub(r"\s*\([^)]*\)\s*", " ", text)
+    return _PARENS_RE.sub(" ", text)
 
 
 def _canonicalise_venue(text: str) -> str:
     s = text.lower()
     s = _strip_parens(s)
     # Drop common leading framings
-    s = re.sub(r"^\s*(in\s*[:\-]?\s*|in\s+proceedings\s+of\s+(the\s+)?|"
-               r"proceedings\s+of\s+(the\s+)?|proc\.?\s+of\s+(the\s+)?|"
-               r"the\s+)", "", s)
+    s = _VENUE_LEADING_RE.sub("", s)
     # Drop trailing volume / issue / edition / year noise (word-bounded so
     # tokens like "notes" or "noise" aren't eaten by the "no" alternative).
-    s = re.sub(r",?\s*\b(vol|volume|no|issue|pp|pages?|edition)\b\.?\s*[\w\-]*", " ", s)
-    s = re.sub(r",?\s*\b\d{1,2}(st|nd|rd|th)\s+ed\b\.?", " ", s)
-    s = re.sub(r",?\s*\b(19|20)\d{2}\b", " ", s)
+    s = _VENUE_VOL_RE.sub(" ", s)
+    s = _VENUE_EDITION_RE.sub(" ", s)
+    s = _VENUE_YEAR_RE.sub(" ", s)
     # Strip subtitle after a colon — keep the head only
     s = s.split(":", 1)[0]
     # Expand abbreviations token by token
     tokens = []
-    for tok in re.split(r"[\s/,;]+", s):
+    for tok in _VENUE_SPLIT_RE.split(s):
         bare = tok.strip(".·•—-")
         if not bare:
             continue
@@ -398,7 +410,7 @@ _INITIALS_STOPWORDS = {"and", "of", "the", "in", "for", "on", "to", "a", "an", "
 
 
 def _initials(text: str) -> str:
-    words = [w for w in re.findall(r"[A-Za-z]+", text) if w.lower() not in _INITIALS_STOPWORDS]
+    words = [w for w in _ALPHA_WORD_RE.findall(text) if w.lower() not in _INITIALS_STOPWORDS]
     return "".join(w[0] for w in words)
 
 
@@ -423,7 +435,7 @@ def _venue_similarity_score(source_venue: str, cand_journal: str) -> float:
 
     # Initialism: short/all-caps acronym vs expanded title
     short, long = (src_raw, cand_raw) if len(src_raw) <= len(cand_raw) else (cand_raw, src_raw)
-    short_clean = re.sub(r"[^A-Za-z]", "", short)
+    short_clean = _NON_ALPHA_RE.sub("", short)
     if (
         2 <= len(short_clean) <= 8
         and short_clean.isupper()
