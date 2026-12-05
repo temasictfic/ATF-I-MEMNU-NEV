@@ -43,6 +43,7 @@ class DailyQuota:
     def __init__(self, state_path: Path):
         self._state_path = state_path
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._date: str = _utc_today_iso()
         self._counters: dict[str, int] = {}
         self._dirty: bool = False
@@ -102,18 +103,19 @@ class DailyQuota:
 
     def flush(self) -> None:
         """Persist the state file if dirty. Atomic via tmp + rename."""
-        with self._lock:
-            if not self._dirty:
-                return
-            payload = {"date": self._date, "counters": dict(self._counters)}
-            self._dirty = False
-        try:
-            atomic_write_text(
-                self._state_path, json.dumps(payload, ensure_ascii=False)
-            )
-        except OSError:
+        with self._write_lock:
             with self._lock:
-                self._dirty = True
+                if not self._dirty:
+                    return
+                payload = {"date": self._date, "counters": dict(self._counters)}
+                self._dirty = False
+            try:
+                atomic_write_text(
+                    self._state_path, json.dumps(payload, ensure_ascii=False)
+                )
+            except OSError:
+                with self._lock:
+                    self._dirty = True
 
     def start_background_flush(self) -> None:
         """Start the periodic flush thread. Idempotent."""

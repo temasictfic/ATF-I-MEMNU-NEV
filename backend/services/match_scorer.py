@@ -220,7 +220,12 @@ def determine_verification_status(
         tags.append("!journal")
 
     src_has_ident = bool(source.doi or source.arxiv_id)
-    bm_has_ident = bool(best_match.doi) or "arxiv.org" in (best_match.url or "")
+    bm_url = best_match.url or ""
+    bm_has_ident = bool(
+        best_match.doi
+        or extract_arxiv_id(bm_url)
+        or ("doi.org" in bm_url.lower() and normalize_doi(bm_url))
+    )
     if src_has_ident and bm_has_ident:
         if not best_match.match_details.url_match:
             tags.append("!doi/arXiv")
@@ -285,7 +290,12 @@ def classify_decision(
         source_matches = not src_has_venue and not bm_has_venue
 
     src_has_ident = bool(source.doi or source.arxiv_id)
-    bm_has_ident = bool(best_match.doi) or "arxiv.org" in (best_match.url or "")
+    bm_url = best_match.url or ""
+    bm_has_ident = bool(
+        best_match.doi
+        or extract_arxiv_id(bm_url)
+        or ("doi.org" in bm_url.lower() and normalize_doi(bm_url))
+    )
     if src_has_ident and bm_has_ident:
         doi_matches = best_match.match_details.url_match
     else:
@@ -307,9 +317,10 @@ def _url_match_score(source: ParsedSource, candidate: dict[str, Any]) -> float:
     cand_url = candidate.get("url", "")
 
     # arXiv ID matching — strip version suffix before comparing so that
-    # "2010.11929" (source, no version) matches "2010.11929v2" (candidate).
+    # "2010.11929" (source, no version) matches "2010.11929v2" (candidate),
+    # and also check arXiv DOIs (10.48550/arxiv.*) stored in candidate["doi"].
     s_arxiv = extract_arxiv_id(source_url) or extract_arxiv_id(source.raw_text)
-    c_arxiv = extract_arxiv_id(cand_url)
+    c_arxiv = extract_arxiv_id(cand_url) or extract_arxiv_id(candidate.get("doi") or "")
     if s_arxiv and c_arxiv:
         s_base = re.sub(r"v\d+$", "", s_arxiv)
         c_base = re.sub(r"v\d+$", "", c_arxiv)

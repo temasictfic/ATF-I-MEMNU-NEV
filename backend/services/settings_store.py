@@ -34,11 +34,14 @@ def _load_settings() -> AppSettings:
         _current_settings = AppSettings.default()
         return _current_settings
 
+    read_failed = False
     try:
         data = json.loads(settings_path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
+        read_failed = True
         data = {}
     if not isinstance(data, dict):
+        read_failed = True
         data = {}
 
     # Per-field load: one invalid/renamed field shouldn't wipe the rest of
@@ -49,8 +52,8 @@ def _load_settings() -> AppSettings:
         if key not in AppSettings.model_fields:
             continue
         try:
-            AppSettings.model_validate({key: value})
-            valid[key] = value
+            validated = AppSettings.model_validate({key: value})
+            valid[key] = getattr(validated, key)
         except Exception:  # noqa: BLE001, S112
             continue
 
@@ -62,13 +65,15 @@ def _load_settings() -> AppSettings:
     try:
         _current_settings = AppSettings(**valid)
     except Exception:  # noqa: BLE001
+        read_failed = True
         _current_settings = AppSettings.default()
-    _current_settings = _migrate_databases(_current_settings)
+    # Never overwrite an existing settings.json after a read/parse error
+    # (e.g. transient AV lock on Windows), or stored API keys would be wiped.
+    _current_settings = _migrate_databases(_current_settings, persist=not read_failed)
     return _current_settings
 
 
-
-def _migrate_databases(s: AppSettings) -> AppSettings:
+def _migrate_databases(s: AppSettings, *, persist: bool = True) -> AppSettings:
     """Reconcile stored databases with current defaults.
 
     Preserves the user's chosen order and enabled state. New defaults are
@@ -114,7 +119,7 @@ def _migrate_databases(s: AppSettings) -> AppSettings:
         s.max_concurrent_sources_per_pdf = sanitized_source_concurrent
         changed = True
 
-    if changed:
+    if changed and persist:
         save_settings(s)
 
     return s

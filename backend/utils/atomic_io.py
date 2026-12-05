@@ -15,7 +15,11 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 from pathlib import Path
+
+_REPLACE_ATTEMPTS = 5
+_REPLACE_BACKOFF_BASE_SEC = 0.02
 
 
 def atomic_write_bytes(path: Path | str, data: bytes) -> None:
@@ -27,7 +31,15 @@ def atomic_write_bytes(path: Path | str, data: bytes) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_name, target)
+        for attempt in range(_REPLACE_ATTEMPTS):
+            try:
+                os.replace(tmp_name, target)
+                break
+            except PermissionError:
+                # Transient sharing violations (AV / Search Indexer) on Windows/NTFS.
+                if attempt == _REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(_REPLACE_BACKOFF_BASE_SEC * (attempt + 1))
     except BaseException:
         try:
             os.unlink(tmp_name)

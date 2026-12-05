@@ -37,29 +37,48 @@ _SEND_TIMEOUT_SECONDS = 2.0
 class ConnectionManager:
     def __init__(self):
         self.connections: list[WebSocket] = []
-        self._send_lock = asyncio.Lock()
+        self._locks: dict[WebSocket, asyncio.Lock] = {}
 
     async def connect(self, websocket: WebSocket):
         await websocket.accept()
         self.connections.append(websocket)
+        self._locks[websocket] = asyncio.Lock()
 
     def disconnect(self, websocket: WebSocket):
         if websocket in self.connections:
             self.connections.remove(websocket)
+        self._locks.pop(websocket, None)
+
+    async def _send_one(self, ws: WebSocket, message: str) -> bool:
+        lock = self._locks.get(ws)
+        if lock is None:
+            return False
+        try:
+            async with lock:
+                await asyncio.wait_for(ws.send_text(message), timeout=_SEND_TIMEOUT_SECONDS)
+            return True
+        except asyncio.CancelledError:
+            self.disconnect(ws)
+            raise
+        except Exception:  # noqa: BLE001
+            return False
 
     async def broadcast(self, event_type: str, data: dict[str, Any]):
+        targets = list(self.connections)
+        if not targets:
+            return
         message = json.dumps({"type": event_type, "data": data})
-        disconnected = []
-        async with self._send_lock:
-            # Iterate over a snapshot: disconnect() can mutate the list while
-            # we await a send, which made the loop skip a client.
-            for ws in list(self.connections):
+        results = await asyncio.gather(
+            *(self._send_one(ws, message) for ws in targets),
+            return_exceptions=True,
+        )
+        for ws, ok in zip(targets, results):
+            if ok is not True:
+                self.disconnect(ws)
                 try:
-                    await asyncio.wait_for(ws.send_text(message), timeout=_SEND_TIMEOUT_SECONDS)
-                except Exception:  # noqa: BLE001
-                    disconnected.append(ws)
-        for ws in disconnected:
-            self.disconnect(ws)
+                    await asyncio.wait_for(ws.close(), timeout=1.0)
+                except Exception:  # noqa: BLE001, S110
+                    pass
 
     async def send_log(self, level: str, message: str, **kwargs):
         """Record a backend progress/log line.

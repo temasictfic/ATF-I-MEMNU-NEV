@@ -55,10 +55,17 @@ async def update_settings(patch: dict[str, Any]):
         if key not in AppSettings.model_fields:
             continue
         try:
-            AppSettings.model_validate({key: value})
+            validated = AppSettings.model_validate({key: value})
         except Exception:  # noqa: BLE001, S112
             continue
-        updates[key] = value
+        coerced = getattr(validated, key)
+        if key == "search_timeout":
+            coerced = max(5, min(int(coerced), 300))
+        elif key == "max_concurrent_apis":
+            coerced = max(1, min(int(coerced), 50))
+        elif key == "max_concurrent_sources_per_pdf":
+            coerced = max(1, min(int(coerced), 20))
+        updates[key] = coerced
 
     if "api_keys" in updates:
         # Per-key merge: existing keys not listed in the patch survive,
