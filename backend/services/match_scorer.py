@@ -158,7 +158,6 @@ def _urls_match(source: ParsedSource, candidate: dict[str, Any]) -> bool:
 def determine_verification_status(
     source: ParsedSource,
     best_match: MatchResult | None,
-    url_liveness: dict[str, bool] | None = None,
 ) -> tuple[VerifyStatus, list[str]]:
     """Score-banded status + per-signal problem tags.
 
@@ -177,8 +176,6 @@ def determine_verification_status(
 
     A missing source-side field emits no tag (nothing to disagree with).
     """
-    url_liveness = url_liveness or {}
-
     if best_match is None:
         return "low", []
 

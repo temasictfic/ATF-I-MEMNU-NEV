@@ -2741,7 +2741,6 @@ export default function VerificationPage() {
 
       {/* Right Panel: Source Detail */}
       <VerificationDetailPanel
-        effectivePdfId={effectivePdfId}
         selectedSourceId={selectedSourceId}
         currentSource={currentSource}
         currentResult={currentResult}

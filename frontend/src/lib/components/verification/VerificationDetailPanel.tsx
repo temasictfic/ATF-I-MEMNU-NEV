@@ -7,7 +7,6 @@ import { effectiveDecisionTag } from '../../verification/tagState'
 import styles from './VerificationPage.module.css'
 
 interface VerificationDetailPanelProps {
-  effectivePdfId: string | null
   selectedSourceId: string | null
   currentSource: SourceRectangle | undefined
   currentResult: VerificationResult | undefined

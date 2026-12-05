@@ -15,7 +15,7 @@ import threading
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 
 from .version import __version__
@@ -209,10 +209,3 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
-
-
-def is_transient_network_error(exc: BaseException) -> bool:
-    """Equivalent of Electron's IGNORED_UPDATE_ERRORS for background checks."""
-    if isinstance(exc, HTTPError):
-        return exc.code in (403, 404, 429) or exc.code >= 500
-    return isinstance(exc, (URLError, TimeoutError, ConnectionError, ssl.SSLError, OSError))

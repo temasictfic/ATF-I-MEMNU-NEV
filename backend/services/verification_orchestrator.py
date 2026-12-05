@@ -912,7 +912,7 @@ async def _finalize_result(
 
     if parsed is not None:
         status, problem_tags = determine_verification_status(
-            parsed, best_match, url_liveness
+            parsed, best_match
         )
         decision_tag = classify_decision(parsed, best_match)
     else:

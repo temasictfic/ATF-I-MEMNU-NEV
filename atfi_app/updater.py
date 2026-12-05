@@ -27,7 +27,7 @@ import logging
 import re
 import subprocess
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -94,7 +94,6 @@ class UpdateState:
     asset_url: str | None = None
     checksums_url: str | None = None
     asset_name: str | None = None
-    extra: dict[str, Any] = field(default_factory=dict)
 
 
 class Updater:

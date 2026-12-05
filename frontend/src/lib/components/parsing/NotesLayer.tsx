@@ -220,7 +220,6 @@ export const NotesLayer = React.memo(function NotesLayer({
               onUpdateBbox={onUpdateNoteBbox}
               onMoveToPage={onMoveNoteToPage}
               onBeginEdit={onBeginNoteEdit}
-              containerRef={containerRef}
             />
           ),
       )}
@@ -289,7 +288,6 @@ interface CalloutBoxProps {
   onUpdateBbox: (noteId: string, bbox: NoteQuad) => void
   onMoveToPage: (noteId: string, pageNum: number, bbox: NoteQuad) => void
   onBeginEdit: () => void
-  containerRef: React.RefObject<HTMLDivElement | null>
 }
 
 interface DragState {
@@ -315,7 +313,6 @@ function CalloutBox({
   onUpdateBbox,
   onMoveToPage,
   onBeginEdit,
-  containerRef,
 }: CalloutBoxProps) {
   // Drag/resize state and latest props live on refs so the window-level
   // mousemove/mouseup listeners always see fresh values without re-binding.
@@ -328,7 +325,6 @@ function CalloutBox({
     onUpdateBbox,
     onMoveToPage,
     onBeginEdit,
-    containerRef,
   })
   latestRef.current = {
     note,
@@ -338,7 +334,6 @@ function CalloutBox({
     onUpdateBbox,
     onMoveToPage,
     onBeginEdit,
-    containerRef,
   }
 
   const cleanupDragRef = useRef<(() => void) | null>(null)

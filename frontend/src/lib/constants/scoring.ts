@@ -13,4 +13,3 @@
 export const STATUS_HIGH_THRESHOLD = 0.75
 export const STATUS_MEDIUM_THRESHOLD = 0.5
 export const TITLE_MATCH_THRESHOLD = 0.85
-export const DOI_MATCH_MIN_SCORE = 0.5

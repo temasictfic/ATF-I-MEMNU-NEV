@@ -562,7 +562,7 @@ async def score_scholar(request: ScoreScholarRequest):
     # so an empty or non-winning Scholar run does not clobber a manual override.
     if existing.best_match is not previous_best:
         status, problem_tags = determine_verification_status(
-            parsed, existing.best_match, existing.url_liveness
+            parsed, existing.best_match
         )
         decision_tag = classify_decision(parsed, existing.best_match)
         existing.status = status

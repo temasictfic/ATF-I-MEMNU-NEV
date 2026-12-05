@@ -534,7 +534,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
     const trackedSources: string[] = []
     const trackedPdfs: string[] = pdfIds.slice()
     try {
-      const { verifyTexts, enabledSources, sourceOrder } = get()
+      const { verifyTexts, enabledSources } = get()
       const texts: Record<string, string> = {}
       // verifyTexts are already cleaned (sanitized once when initialised
       // from the source, or edited by the user). Cleaning them again here ate
@@ -565,17 +565,6 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         }
       }
       const excludedIds = Array.from(excludedSet)
-
-      // Count total enabled sources for logging
-      let totalEnabled = 0
-      for (const pdfId of pdfIds) {
-        const order = sourceOrder[pdfId] ?? []
-        for (const sourceId of order) {
-          if (!excludedSet.has(sourceId)) totalEnabled++
-        }
-      }
-
-      // Initialize verify log batch
 
       // Sentinel job_id installed synchronously *before* the API call so any
       // late events from a superseded run can't sneak through the WS-handler
