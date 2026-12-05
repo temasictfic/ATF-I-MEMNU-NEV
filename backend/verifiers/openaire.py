@@ -81,10 +81,11 @@ async def search(source: ParsedSource) -> MatchResult | None:
     session = get_session()
 
     # Priority 1: DOI via persistent identifier filter (pid covers DOI, PMID, etc.)
+    doi_result: MatchResult | None = None
     if source.doi:
-        result = await _fetch_best_match(session, {"pid": source.doi, "pageSize": "5"}, source)
-        if result and result.score >= DOI_MATCH_MIN_SCORE:
-            return result
+        doi_result = await _fetch_best_match(session, {"pid": source.doi, "pageSize": "5"}, source)
+        if doi_result and doi_result.score >= DOI_MATCH_MIN_SCORE:
+            return doi_result
 
     # Priority 2: Title search. `mainTitle` is the structured title filter on
     # v2 — Lucene-backed, so a stray ``(`` (e.g. titles ending with "...
@@ -92,7 +93,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
     # as 400. Strip the Lucene special chars before sending.
     query = strip_lucene_special(source.title or "")
     if not query:
-        return None
+        return doi_result
 
     params: dict[str, str] = {
         "mainTitle": query,
@@ -106,11 +107,14 @@ async def search(source: ParsedSource) -> MatchResult | None:
         params["fromPublicationDate"] = f"{source.year - 1}-01-01"
         params["toPublicationDate"] = f"{source.year + 1}-12-31"
 
-    return await fetch_with_year_fallback(
+    title_result = await fetch_with_year_fallback(
         lambda p: _fetch_best_match(session, p, source),
         params,
         {"fromPublicationDate", "toPublicationDate"},
     )
+    if title_result and (doi_result is None or title_result.raw_score > doi_result.raw_score):
+        return title_result
+    return doi_result
 
 
 async def _fetch_best_match(

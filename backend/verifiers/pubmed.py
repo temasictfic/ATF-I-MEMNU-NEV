@@ -68,12 +68,13 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     """
     session = get_session()
     # Priority 1: DOI lookup (quoted and sanitized for Entrez field syntax)
+    doi_result: MatchResult | None = None
     if source.doi:
         safe_doi = strip_phrase_chars(strip_pubmed_field_chars(source.doi))
         if safe_doi:
-            result = await _search_query(session, f'"{safe_doi}"[doi]', source, api_key)
-            if result and result.score >= DOI_MATCH_MIN_SCORE:
-                return result
+            doi_result = await _search_query(session, f'"{safe_doi}"[doi]', source, api_key)
+            if doi_result and doi_result.score >= DOI_MATCH_MIN_SCORE:
+                return doi_result
 
     # Priority 2: Title search. Strip ``[`` ``]`` ``"`` ``\`` so brackets or
     # quotes in the title cannot break Entrez query parsing. Try an exact
@@ -81,12 +82,14 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     # of minor OCR punctuation/word differences.
     query = strip_phrase_chars(strip_pubmed_field_chars(source.title or ""))
     if not query:
-        return None
+        return doi_result
 
-    result = await _search_query(session, f'"{query}"[Title]', source, api_key)
-    if result is not None:
-        return result
-    return await _search_query(session, f'{query}[Title]', source, api_key)
+    title_result = await _search_query(session, f'"{query}"[Title]', source, api_key)
+    if title_result is None:
+        title_result = await _search_query(session, f'{query}[Title]', source, api_key)
+    if title_result and (doi_result is None or title_result.raw_score > doi_result.raw_score):
+        return title_result
+    return doi_result
 
 
 async def _search_query(

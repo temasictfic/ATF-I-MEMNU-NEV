@@ -78,6 +78,9 @@ async def search(source: ParsedSource) -> MatchResult | None:
     work cannot shadow the originally cited one.
     """
     # 1. DOI lookup takes priority — unambiguous when a DOI is present.
+    # Retain a low-scoring DOI hit as fallback so a mismatched DOI still
+    # surfaces the actual paper it resolves to if title search misses.
+    doi_result: MatchResult | None = None
     if source.doi:
         doi_result = await search_by_doi(source)
         if doi_result and doi_result.score >= DOI_MATCH_MIN_SCORE:
@@ -86,7 +89,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
     # 2. Title-based query. Without a title there is nothing to search with.
     query = (source.title or "").strip()
     if not query:
-        return None
+        return doi_result
 
     params: dict[str, str] = {
         "query.bibliographic": query,
@@ -137,7 +140,7 @@ async def search(source: ParsedSource) -> MatchResult | None:
     # slots or risk timing out a short retry pass. Once any match is found,
     # transient errors on subsequent variants return `best` instead of
     # discarding it.
-    best: MatchResult | None = None
+    best: MatchResult | None = doi_result
     for variant in variants:
         try:
             result = await _fetch_best_match(session, variant, source)

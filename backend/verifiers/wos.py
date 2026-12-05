@@ -141,24 +141,25 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     session = get_session()
     headers = {**build_headers(), "X-ApiKey": api_key}
 
+    doi_result: MatchResult | None = None
     if source.doi:
         safe_doi = strip_phrase_chars(source.doi)
         if safe_doi:
             params = {"q": f'DO="{safe_doi}"', "db": "WOS", "limit": "5"}
-            result = await _query(session, params, source, headers)
-            if result and result.score >= DOI_MATCH_MIN_SCORE:
-                return result
+            doi_result = await _query(session, params, source, headers)
+            if doi_result and doi_result.score >= DOI_MATCH_MIN_SCORE:
+                return doi_result
 
     title = (source.title or "").strip()
     if not title:
-        return None
+        return doi_result
 
     # WoS query: TI for the title field, wrapped in a quoted phrase. Strip
     # ``"`` and ``\`` — the only chars that can break the phrase syntax —
     # and collapse whitespace via the shared sanitiser.
     safe_title = strip_phrase_chars(title)
     if not safe_title:
-        return None
+        return doi_result
     base_q = f'TI="{safe_title}"'
 
     base_params: dict[str, str] = {"q": base_q, "db": "WOS", "limit": "5"}
@@ -168,6 +169,7 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     # exact-year ``PY=`` matches in queries; ranges go through the dedicated
     # parameter (format ``yyyy-mm-dd yyyy-mm-dd``, the ``+`` separator in
     # the docs is just the URL-encoded form of the space).
+    title_result: MatchResult | None = None
     if source.year:
         params_with_year = {
             **base_params,
@@ -175,11 +177,13 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
                 f"{source.year - 1}-01-01 {source.year + 1}-12-31"
             ),
         }
-        result = await _query(session, params_with_year, source, headers)
-        if result is not None:
-            return result
+        title_result = await _query(session, params_with_year, source, headers)
 
-    return await _query(session, base_params, source, headers)
+    if title_result is None:
+        title_result = await _query(session, base_params, source, headers)
+    if title_result and (doi_result is None or title_result.raw_score > doi_result.raw_score):
+        return title_result
+    return doi_result
 
 
 async def _query(

@@ -30,21 +30,25 @@ async def search(source: ParsedSource) -> MatchResult | None:
     """Search Europe PMC by title (or DOI if available)."""
     session = get_session()
     # Priority 1: DOI lookup
+    doi_result: MatchResult | None = None
     if source.doi:
         safe_doi = strip_phrase_chars(source.doi)
         if safe_doi:
-            result = await _search_query(session, f'DOI:"{safe_doi}"', source)
-            if result and result.score >= DOI_MATCH_MIN_SCORE:
-                return result
+            doi_result = await _search_query(session, f'DOI:"{safe_doi}"', source)
+            if doi_result and doi_result.score >= DOI_MATCH_MIN_SCORE:
+                return doi_result
 
     # Priority 2: Title search. Sanitise the title before wrapping in a
     # quoted Lucene phrase — embedded ``"`` or ``\`` would unbalance it
     # and surface as a 400 from Europe PMC.
     query = strip_phrase_chars(source.title or "")
     if not query:
-        return None
+        return doi_result
 
-    return await _search_query(session, f'TITLE:"{query}"', source)
+    title_result = await _search_query(session, f'TITLE:"{query}"', source)
+    if title_result and (doi_result is None or title_result.raw_score > doi_result.raw_score):
+        return title_result
+    return doi_result
 
 
 async def _search_query(
