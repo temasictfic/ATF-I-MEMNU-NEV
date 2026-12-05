@@ -42,34 +42,52 @@ logger = logging.getLogger("atfi.native")
 _SMOKE_TIMEOUT_S = 120
 
 
+_DROP_TTL_S = 30.0
+
+
 class _DropQueue:
     """Paths of files dropped on the page, handed over by WebView2.
 
     The page posts ``"FilesDropped"`` with the File objects attached
     (``postMessageWithAdditionalObjects``), then asks for the paths over
     HTTP. The two travel on different channels, so the request waits
-    (bounded) until the paths have arrived.
+    (bounded) until the paths have arrived. Entries expire after
+    ``_DROP_TTL_S`` seconds so an abandoned drop cannot leak into a later one.
     """
 
-    def __init__(self) -> None:
-        self._paths: deque[str] = deque()
+    def __init__(self, ttl_s: float = _DROP_TTL_S) -> None:
+        self._paths: deque[tuple[float, str]] = deque()
+        self._ttl_s = ttl_s
         self._cond = threading.Condition()
 
+    def _prune_locked(self, now: float) -> None:
+        cutoff = now - self._ttl_s
+        while self._paths and self._paths[0][0] < cutoff:
+            self._paths.popleft()
+
     def push(self, paths: list[str]) -> None:
+        now = time.monotonic()
         with self._cond:
-            self._paths.extend(paths)
+            self._prune_locked(now)
+            for p in paths:
+                self._paths.append((now, p))
             self._cond.notify_all()
 
     def take(self, count: int, timeout: float) -> list[str]:
         deadline = time.monotonic() + timeout
         with self._cond:
-            while len(self._paths) < count:
-                remaining = deadline - time.monotonic()
+            while True:
+                now = time.monotonic()
+                self._prune_locked(now)
+                if len(self._paths) >= count:
+                    break
+                remaining = deadline - now
                 if remaining <= 0:
                     break
                 self._cond.wait(remaining)
+            self._prune_locked(time.monotonic())
             n = min(count, len(self._paths))
-            return [self._paths.popleft() for _ in range(n)]
+            return [self._paths.popleft()[1] for _ in range(n)]
 
 
 class WebView2Platform:
