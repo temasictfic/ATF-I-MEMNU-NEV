@@ -147,7 +147,7 @@ export const SourceCard = memo(function SourceCard({
               onClick={(e) => {
                 e.stopPropagation()
                 actions.select(source.id)
-                navigator.clipboard.writeText(text)
+                navigator.clipboard.writeText(text).catch(() => {})
               }}
               title={t('verification.copyText')}
             >

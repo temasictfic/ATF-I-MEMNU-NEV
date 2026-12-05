@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import i18n from '../../i18n'
 import { usePdfStore } from '../../stores/pdf-store'
@@ -530,17 +530,19 @@ export default function VerificationPage() {
   // Load results before initSourceVerifyState so stale result IDs from the
   // cache are pruned against the latest source list.
   useEffect(() => {
-    if (effectivePdfId) {
-      const { loadResults, initSourceVerifyState } = useVerificationStore.getState()
-      ;(async () => {
-        await Promise.all([
-          loadSourcesFn(effectivePdfId),
-          loadResults(effectivePdfId),
-        ])
-        const s = useSourcesStore.getState().sourcesByPdf[effectivePdfId] ?? []
-        initSourceVerifyState(effectivePdfId, s)
-      })()
-    }
+    if (!effectivePdfId) return
+    let cancelled = false
+    const { loadResults, initSourceVerifyState } = useVerificationStore.getState()
+    ;(async () => {
+      await Promise.all([
+        loadSourcesFn(effectivePdfId),
+        loadResults(effectivePdfId),
+      ])
+      if (cancelled || !usePdfStore.getState().pdfs.some(p => p.id === effectivePdfId)) return
+      const s = useSourcesStore.getState().sourcesByPdf[effectivePdfId] ?? []
+      initSourceVerifyState(effectivePdfId, s)
+    })()
+    return () => { cancelled = true }
   }, [effectivePdfId])
 
   // Drop any stale source selection when the active PDF changes — otherwise
@@ -560,6 +562,10 @@ export default function VerificationPage() {
   // to click each PDF first.
   const autoLoadedPdfIdsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
+    const currentIds = new Set(pdfs.map(p => p.id))
+    for (const id of Array.from(autoLoadedPdfIdsRef.current)) {
+      if (!currentIds.has(id)) autoLoadedPdfIdsRef.current.delete(id)
+    }
     if (pdfs.length === 0) return
     const pending = pdfs.filter(p => !autoLoadedPdfIdsRef.current.has(p.id))
     if (pending.length === 0) return
@@ -567,9 +573,11 @@ export default function VerificationPage() {
     const { loadResults } = useVerificationStore.getState()
     ;(async () => {
       for (const pdf of pending) {
+        if (!usePdfStore.getState().pdfs.some(p => p.id === pdf.id)) continue
         if (!useSourcesStore.getState().sourcesByPdf[pdf.id]) {
           await loadSourcesFn(pdf.id)
         }
+        if (!usePdfStore.getState().pdfs.some(p => p.id === pdf.id)) continue
         await loadResults(pdf.id)
       }
     })()
@@ -1205,14 +1213,14 @@ export default function VerificationPage() {
       return
     }
 
-    const configuredDir = useSettingsStore.getState().settings.exported_pdf_dir?.trim()
-    const dir = configuredDir || (await hostAPI.selectDirectory())
-    if (!dir) return
-
     setExportingReport(true)
     let exported = 0
     let failed = 0
     try {
+      const configuredDir = useSettingsStore.getState().settings.exported_pdf_dir?.trim()
+      const dir = configuredDir || (await hostAPI.selectDirectory())
+      if (!dir) return
+
       for (const pdf of candidates) {
         try {
           const built = await buildVerificationReportForPdf(pdf.id)
@@ -1233,6 +1241,9 @@ export default function VerificationPage() {
       if (failed > 0 && exported === 0) {
         window.alert(t('verification.exportBatchFailed', { count: failed }))
       }
+    } catch (err) {
+      console.error('[VerificationPage] batch report PDF export failed:', err)
+      window.alert(t('verification.exportFailed', { error: err instanceof Error ? err.message : String(err) }))
     } finally {
       setExportingReport(false)
     }
@@ -1381,6 +1392,8 @@ export default function VerificationPage() {
   const lastSourceFailure = useVerificationStore(s => s.lastSourceFailure)
   useEffect(() => {
     if (!lastSourceFailure) return
+    pendingSingleSourceGsRef.current.delete(lastSourceFailure.sourceId)
+    cancelScheduledScholarStart(lastSourceFailure.sourceId)
     const source = (sourcesByPdf[lastSourceFailure.pdfId] ?? []).find(s => s.id === lastSourceFailure.sourceId)
     if (verifyToastTimerRef.current) clearTimeout(verifyToastTimerRef.current)
     setVerifyToast(t('verification.sourceVerifyFailed', {
@@ -1388,7 +1401,7 @@ export default function VerificationPage() {
       error: lastSourceFailure.message,
     }))
     verifyToastTimerRef.current = setTimeout(() => setVerifyToast(null), VERIFY_TOAST_DURATION_MS)
-  }, [lastSourceFailure?.seq])
+  }, [lastSourceFailure?.seq, cancelScheduledScholarStart])
 
   // Show each deferred verification-complete toast only after the Scholar
   // scan for that same PDF has finished (including an empty scan queue).
@@ -1939,14 +1952,18 @@ export default function VerificationPage() {
 
   // "Collapsed" = user has dragged the overlay down to just the chrome strip,
   // so the webview area is effectively gone. Chrome height is resizer + header
-  // (+ optional captcha banner); below ~40px of webview visible, we swap the
-  // zoom controls out for a maximize button.
-  const isOverlayCollapsed = (() => {
+  // (+ optional captcha banner); measured in useLayoutEffect rather than
+  // during render to avoid synchronous layout reflow on every render.
+  const [overlayChromeHeight, setOverlayChromeHeight] = useState(66)
+  useLayoutEffect(() => {
+    if (!browserOverlayOpen) return
+    const fallback = scholarStatus === 'captcha' ? 96 : 66
     const overlayEl = browserOverlayRef.current
     const webviewWrap = overlayEl?.querySelector<HTMLElement>(`.${styles['scholar-overlay-webview-wrap']}`)
-    const chromeHeight = webviewWrap?.offsetTop ?? (scholarStatus === 'captcha' ? 96 : 66)
-    return browserOverlayHeight - chromeHeight < 40
-  })()
+    const measured = webviewWrap?.offsetTop
+    setOverlayChromeHeight(measured && measured > 0 ? measured : fallback)
+  }, [browserOverlayOpen, scholarStatus])
+  const isOverlayCollapsed = browserOverlayHeight - overlayChromeHeight < 40
 
   useEffect(() => {
     if (!browserOverlayOpen) return
@@ -2217,14 +2234,20 @@ export default function VerificationPage() {
     }
   }, [overlayResizing])
 
+  const sortedPdfsRef = useRef(sortedPdfs)
+  sortedPdfsRef.current = sortedPdfs
+  const verifyCutoffIndexRef = useRef(verifyCutoffIndex)
+  verifyCutoffIndexRef.current = verifyCutoffIndex
+
   useEffect(() => {
     if (!cutoffDragging) return
 
     const computeSlotFromY = (clientY: number): number => {
-      const n = sortedPdfs.length
+      const list = sortedPdfsRef.current
+      const n = list.length
       if (n === 0) return 0
       for (let i = 0; i < n; i++) {
-        const el = pdfItemRefs.current.get(sortedPdfs[i].id)
+        const el = pdfItemRefs.current.get(list[i].id)
         if (!el) continue
         const r = el.getBoundingClientRect()
         if (clientY < r.top + r.height / 2) return i
@@ -2236,7 +2259,7 @@ export default function VerificationPage() {
     // movement that actually changes the cutoff slot, so a stray
     // mousedown that doesn't drag won't switch sort modes.
     let didFreeze = false
-    const startCutoff = Math.min(verifyCutoffIndex, sortedPdfs.length)
+    const startCutoff = Math.min(verifyCutoffIndexRef.current, sortedPdfsRef.current.length)
 
     const onMouseMove = (e: MouseEvent) => {
       if (e.buttons === 0) {
@@ -2246,7 +2269,7 @@ export default function VerificationPage() {
       const next = computeSlotFromY(e.clientY)
       if (!didFreeze && next !== startCutoff) {
         didFreeze = true
-        useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
+        useVerificationStore.getState().freezePdfOrder(sortedPdfsRef.current.map(p => p.id))
       }
       setVerifyCutoffIndex(next)
     }
@@ -2260,7 +2283,7 @@ export default function VerificationPage() {
       window.removeEventListener('mouseup', stop)
       window.removeEventListener('blur', stop)
     }
-  }, [cutoffDragging, sortedPdfs, verifyCutoffIndex, setVerifyCutoffIndex])
+  }, [cutoffDragging, setVerifyCutoffIndex])
 
   // Re-sync native WebView2 occluder cutout whenever floating overlays toggle.
   useEffect(() => {
@@ -2272,8 +2295,14 @@ export default function VerificationPage() {
     <div className={styles['verify-page']}>
       {/* Verification completion toast */}
       {verifyToast && (
-        <div className={styles['verify-toast']} onClick={() => setVerifyToast(null)}>
-          <span className={styles['verify-toast-inner']} data-webview-occluder="">{verifyToast}</span>
+        <div className={styles['verify-toast']}>
+          <span
+            className={styles['verify-toast-inner']}
+            data-webview-occluder=""
+            onClick={() => setVerifyToast(null)}
+          >
+            {verifyToast}
+          </span>
         </div>
       )}
 

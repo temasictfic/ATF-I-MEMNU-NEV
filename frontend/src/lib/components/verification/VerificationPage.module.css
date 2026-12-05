@@ -1452,6 +1452,8 @@
   animation: verify-toast-in 0.25s ease-out;
 }
 .verify-toast-inner {
+  pointer-events: auto;
+  cursor: pointer;
   font-size: 13px;
   font-weight: 600;
   padding: 6px 20px;

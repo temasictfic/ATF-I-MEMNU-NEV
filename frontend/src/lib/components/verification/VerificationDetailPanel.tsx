@@ -59,7 +59,14 @@ export function VerificationDetailPanel({
   const { t } = useTranslation()
 
   return (
-    <aside className={styles['verify-right']} onMouseDownCapture={() => browserOverlayOpen && onCloseOverlay()}>
+    <aside
+      className={styles['verify-right']}
+      onMouseDownCapture={(e) => {
+        if (!browserOverlayOpen) return
+        if ((e.target as HTMLElement | null)?.closest('[data-keeps-overlay]')) return
+        onCloseOverlay()
+      }}
+    >
       {selectedSourceId && (
         <div className={styles['detail-top-row']}>
           <button
@@ -135,12 +142,14 @@ export function VerificationDetailPanel({
               <div className={styles['detail-search-actions']}>
                 <button
                   className={`${styles['action-btn']} ${styles['detail-search-btn']}`}
+                  data-keeps-overlay=""
                   onClick={onOpenScholarOverlay}
                   disabled={!selectedTitleOrText}
                   title={t('verification.openGoogleScholar')}
                 >{t('verification.googleScholar')}</button>
                 <button
                   className={`${styles['action-btn']} ${styles['detail-search-btn']}`}
+                  data-keeps-overlay=""
                   onClick={onOpenGoogleOverlay}
                   disabled={!selectedTitleOrText}
                   title={t('verification.openGoogleSearch')}
@@ -148,13 +157,21 @@ export function VerificationDetailPanel({
               </div>
               <div className={styles['section-title']}>{t('verification.databaseResults')}</div>
 
-              {hasCompletedResult && r && (
+              {hasCompletedResult && r && (() => {
+                const allResults = r.all_results ?? []
+                const databasesSearched = r.databases_searched ?? []
+                const dbList =
+                  databasesSearched.includes('Google Scholar') && !enabledDatabases.includes('Google Scholar')
+                    ? [...enabledDatabases, 'Google Scholar']
+                    : enabledDatabases
+                return (
                 <>
-                  {r.all_results.length > 0 ? (
+                  {allResults.length > 0 ? (
                     (() => {
-                      const bestDb = r.all_results[0].database
+                      const bestDb = allResults[0].database
                       const activeDb = selectedMatchDb ?? bestDb
-                      const bm = r.all_results.find(m => m.database === activeDb) ?? r.all_results[0]
+                      const bm = allResults.find(m => m.database === activeDb) ?? allResults[0]
+                      const bmAuthors = bm.authors ?? []
                       const isBestVisible = bm.database === bestDb
                       const extras: { key: string; label: string; value: string }[] = []
                       if (bm.volume) extras.push({ key: 'volume', label: t('verification.volume'), value: bm.volume })
@@ -169,9 +186,9 @@ export function VerificationDetailPanel({
                       const hasExtras = extras.length > 0
                       return (
                         <div className={styles['match-card-carousel']}>
-                          {r.all_results.length > 1 && (
+                          {allResults.length > 1 && (
                             <div className={styles['match-card-dots']} role="tablist">
-                              {r.all_results.map(m => {
+                              {allResults.map(m => {
                                 const isActive = m.database === bm.database
                                 const isBest = m.database === bestDb
                                 const dotStyle = { '--dot-color': dbScoreColor(m.score) } as React.CSSProperties
@@ -197,8 +214,8 @@ export function VerificationDetailPanel({
                               </span>
                             )}
                             <div className={styles['match-title']}>{bm.title}</div>
-                            {bm.authors.length > 0 && (
-                              <div className={styles['match-meta']}>{bm.authors.join(', ')}</div>
+                            {bmAuthors.length > 0 && (
+                              <div className={styles['match-meta']}>{bmAuthors.join(', ')}</div>
                             )}
                             {bm.journal && (
                               <div className={styles['match-source']}>{bm.journal}</div>
@@ -211,6 +228,7 @@ export function VerificationDetailPanel({
                               {bm.url ? (
                                 <button
                                   type="button"
+                                  data-keeps-overlay=""
                                   className={styles['match-pill']}
                                   onClick={() => onOpenOverlayWithUrl(bm.url)}
                                   title={bm.url}
@@ -259,9 +277,9 @@ export function VerificationDetailPanel({
                   )}
 
                   <div className={styles['detail-db-list']}>
-                    {[...enabledDatabases, ...(r.databases_searched.includes('Google Scholar') ? ['Google Scholar'] : [])].map(db => {
-                      const match = r.all_results.find((m: MatchResult) => m.database === db)
-                      const searched = r.databases_searched.includes(db)
+                    {dbList.map(db => {
+                      const match = allResults.find((m: MatchResult) => m.database === db)
+                      const searched = databasesSearched.includes(db)
                       const dbCheck = selectedProgress?.checkedDbs.find(d => d.name === db)
                       const searchText = selectedParsedTitle || verifyTextForSelected || currentSource?.text || ''
                       const linkUrl = match?.search_url || dbCheck?.searchUrl || buildDbSearchUrl(db, searchText)
@@ -271,7 +289,7 @@ export function VerificationDetailPanel({
                             {match ? dbScoreIcon(match.score) : searched ? '\u2013' : '\u25CB'}
                           </span>
                           {linkUrl ? (
-                            <button className={`${styles['db-name']} ${styles['db-link']} ${!searched && !match ? styles['db-link-unsearched'] : ''}`} onClick={() => onOpenOverlayWithUrl(linkUrl)}>{db}</button>
+                            <button data-keeps-overlay="" className={`${styles['db-name']} ${styles['db-link']} ${!searched && !match ? styles['db-link-unsearched'] : ''}`} onClick={() => onOpenOverlayWithUrl(linkUrl)}>{db}</button>
                           ) : (
                             <span className={styles['db-name']}>{db}</span>
                           )}
@@ -296,7 +314,7 @@ export function VerificationDetailPanel({
                               style={{ background: alive ? STATUS_HEX.high : STATUS_HEX.low }}
                               title={alive ? t('verification.urlReachable') : t('verification.urlDead')}
                             />
-                            <button className={styles['url-link']} onClick={() => onOpenOverlayWithUrl(url)} title={url}>
+                            <button data-keeps-overlay="" className={styles['url-link']} onClick={() => onOpenOverlayWithUrl(url)} title={url}>
                               {url.length > 50 ? url.slice(0, 50) + '\u2026' : url}
                             </button>
                           </li>
@@ -305,7 +323,8 @@ export function VerificationDetailPanel({
                     </div>
                   )}
                 </>
-              )}
+                )
+              })()}
             </>
           )
         })() : (
