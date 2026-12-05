@@ -180,6 +180,23 @@ def parse_author(raw: str) -> ParsedName:
     if len(tokens) == 1:
         return ParsedName(normalize_name(tokens[0]), (), None, raw)
 
+    # Case C (dotted leading initials) — IEEE "G. Liu" / "K. Y. Lee" / "J. LI":
+    # check leading dotted initials *before* Vancouver tail so short ALL-CAPS
+    # surnames ("J. LI", "A. CAN", "M. ÖZ") are not misparsed as Vancouver initials.
+    def is_initial_token(tok: str) -> bool:
+        return bool(_INITIAL_TOKEN_RE.fullmatch(tok))
+
+    if tokens[0].endswith(".") and is_initial_token(tokens[0]):
+        i = 0
+        while i < len(tokens) - 1 and is_initial_token(tokens[i]):
+            i += 1
+        if i > 0:
+            initials = tuple(
+                x for x in (_normalize_initial(tokens[k][0]) for k in range(i)) if x
+            )
+            last = normalize_name(" ".join(tokens[i:]))
+            return ParsedName(last, initials, None, raw)
+
     # Case B — Vancouver-ish "Smith JA" / "Öztürk Ş" / "Poehlman J.M.":
     # last token is 1-3 uppercase letters, optionally dot-separated.
     if _VANCOUVER_TAIL_RE.fullmatch(tokens[-1]) or _DOTTED_INITIALS_RE.fullmatch(tokens[-1]):
@@ -200,11 +217,7 @@ def parse_author(raw: str) -> ParsedName:
         last = normalize_name(" ".join(tokens[1:]))
         return ParsedName(last, initials, None, raw)
 
-    # Case C — IEEE "G. Liu" / "K. Y. Lee":
-    # one or more leading initial tokens, then the surname.
-    def is_initial_token(tok: str) -> bool:
-        return bool(_INITIAL_TOKEN_RE.fullmatch(tok))
-
+    # Case C' — undotted single-letter leading initials "G Liu" / "K Y Lee":
     i = 0
     while i < len(tokens) - 1 and is_initial_token(tokens[i]):
         i += 1
@@ -359,30 +372,36 @@ def authors_match(source_authors: list[str], candidate_authors: list[str]) -> bo
     else:
         smaller, larger = cand, src
 
-    # First pass: count surname-only matches (ignoring initials).
+    # First pass: count one-to-one surname-only matches (ignoring initials).
+    surname_used: set[int] = set()
     surname_matches = 0
     for s in smaller:
-        for c in larger:
+        for idx, c in enumerate(larger):
+            if idx in surname_used:
+                continue
             if _last_names_match(s.last, c.last):
+                surname_used.add(idx)
                 surname_matches += 1
                 break
 
     # Decide whether to enforce initial disambiguation.
-    # With >=2 surname matches the risk of coincidence is negligible;
+    # With >=2 distinct surname matches the risk of coincidence is negligible;
     # wrong initials are far more likely extraction noise.
     use_initials = surname_matches < 2
 
-    matched = 0
-    for s in smaller:
-        for c in larger:
-            if use_initials:
+    if use_initials:
+        used: set[int] = set()
+        matched = 0
+        for s in smaller:
+            for idx, c in enumerate(larger):
+                if idx in used:
+                    continue
                 if _name_pair_matches(s, c):
+                    used.add(idx)
                     matched += 1
                     break
-            else:
-                if _last_names_match(s.last, c.last):
-                    matched += 1
-                    break
+    else:
+        matched = surname_matches
 
     if len(smaller) <= 2:
         return matched == len(smaller)

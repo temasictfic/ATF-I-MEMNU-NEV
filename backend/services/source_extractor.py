@@ -794,29 +794,36 @@ def _parse_standard_authors(author_text: str) -> list[str]:
     # Reassemble "Last, Initials" or "Last, First" pairs
     # Kurallar Rule 12: ", K." = author; Rule 7: single letter + period = abbreviation
     authors = []
-    # Latin Extended A/B (À-ɏ) covers diacritic letters used across
-    # European citations: Czech (ř, š), Spanish (á, ú, ñ), Portuguese (ã, ç),
-    # Hungarian (ő, ű), Polish (ł, ż), Scandinavian (å, ø), French (é, è),
-    # German (ä, ö, ü), plus Turkish. Without it "Borovec, Jiří" splits
-    # because "Jiří" doesn't match the lowercase class.
-    upper_cls = r"A-ZÇĞİÖŞÜÀ-ɏ"
-    lower_cls = r"a-zçğıöşüÀ-ɏ"
-    # Recognize a complete "Surname Initial(s)" Vancouver-style entry so
-    # we don't over-pair (e.g. "Savran A." shouldn't grab "Sankur B").
+    # Build exact uppercase and lowercase Latin-Extended classes (0x00C0..0x024F)
+    # so uppercase Turkish/accented capitals (Ö, Ş, Ç, İ, Ü, À-Ö) are never
+    # treated as lowercase letters inside `is_initials`.
+    upper_cls = "A-Z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).isupper())
+    lower_cls = "a-z" + "".join(chr(c) for c in range(0x00C0, 0x0250) if chr(c).islower())
+    # Recognize a complete "Surname Initial(s)" Vancouver-style entry or an
+    # IEEE leading-initial entry ("G. Liu", "K. Y. Lee") so we don't over-pair.
     complete_vanc_re = re.compile(
         rf"^[{upper_cls}][{lower_cls}]+(?:[-\s][{upper_cls}][{lower_cls}]+)*"
         rf"\s+[{upper_cls}](?:\.?[{upper_cls}]){{0,3}}\.?$"
     )
+    ieee_leading_re = re.compile(rf"^[{upper_cls}]\.\s+")
+    first_last_re = re.compile(
+        rf"^[{upper_cls}][{lower_cls}]+(?:\s+[{upper_cls}][{lower_cls}]+)+$"
+    )
     i = 0
     while i < len(parts):
         part = parts[i]
-        # If part is already "Surname Init" (Vancouver-complete), don't pair.
-        if complete_vanc_re.match(part):
+        # If part is already "Surname Init" (Vancouver) or "G. Liu" (IEEE), don't pair.
+        if complete_vanc_re.match(part) or ieee_leading_re.match(part):
             authors.append(part)
             i += 1
             continue
         if i + 1 < len(parts):
             next_part = parts[i + 1].strip()
+            # "First Last, First2 Last2" — both parts are already full multi-word names.
+            if first_last_re.match(part) and first_last_re.match(next_part):
+                authors.append(part)
+                i += 1
+                continue
             # Check if next part is initials. Handles:
             #   - plain / multi:     "A.", "A. S.", "C. J. C. H."
             #   - hyphenated upper:  "R.-N.", "C.-Y."
