@@ -219,10 +219,62 @@ async def _fetch_best_match(
         return select_best_match(items, lambda item: _item_to_match(item, source), limit=_CROSSREF_ROWS)
 
 
+def _collect_candidate_titles(item: dict[str, Any]) -> list[str]:
+    """Collect all unique non-empty title variants from a Crossref work item.
+
+    Includes ``title`` entries, ``original-title`` entries (for translated /
+    multilingual works), and ``title + ": " + subtitle`` combinations when a
+    ``subtitle`` is present and not already part of the base title.
+    """
+    titles: list[str] = []
+    seen: set[str] = set()
+
+    def _add(value: Any) -> None:
+        if not isinstance(value, str):
+            return
+        cleaned = value.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            titles.append(cleaned)
+
+    raw_titles = item.get("title") or []
+    base_titles: list[str] = []
+    if isinstance(raw_titles, list):
+        for t in raw_titles:
+            _add(t)
+            if isinstance(t, str) and t.strip():
+                base_titles.append(t.strip())
+    elif isinstance(raw_titles, str):
+        _add(raw_titles)
+        if raw_titles.strip():
+            base_titles.append(raw_titles.strip())
+
+    raw_orig = item.get("original-title") or []
+    if isinstance(raw_orig, list):
+        for t in raw_orig:
+            _add(t)
+    elif isinstance(raw_orig, str):
+        _add(raw_orig)
+
+    raw_subs = item.get("subtitle") or []
+    subtitles = (
+        [s.strip() for s in raw_subs if isinstance(s, str) and s.strip()]
+        if isinstance(raw_subs, list)
+        else ([raw_subs.strip()] if isinstance(raw_subs, str) and raw_subs.strip() else [])
+    )
+    if base_titles and subtitles:
+        for base in base_titles:
+            base_lower = base.lower()
+            for sub in subtitles:
+                if sub.lower() not in base_lower:
+                    _add(f"{base}: {sub}")
+
+    return titles or [""]
+
+
 def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | None:
-    """Convert a Crossref work item to a MatchResult."""
-    title_parts = item.get("title") or []
-    title = (title_parts[0] or "") if isinstance(title_parts, list) and title_parts else ""
+    """Convert a Crossref work item to a MatchResult, scoring all title variants."""
+    candidate_titles = _collect_candidate_titles(item)
 
     authors = []
     for author in item.get("author") or []:
@@ -270,9 +322,8 @@ def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | 
     issn_list = [s for s in (item.get("ISSN") or []) if isinstance(s, str) and s]
     isbn_list = [s for s in (item.get("ISBN") or []) if isinstance(s, str) and s]
 
-    candidate = {
+    base_candidate = {
         "database": "Crossref",
-        "title": title,
         "authors": authors,
         "year": year,
         "doi": doi,
@@ -290,7 +341,12 @@ def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | 
         "isbn": isbn_list,
     }
 
-    return score_match(source, candidate)
+    best: MatchResult | None = None
+    for title in candidate_titles:
+        match = score_match(source, {**base_candidate, "title": title})
+        if match and (best is None or match.raw_score > best.raw_score):
+            best = match
+    return best
 
 
 def _build_author_query(authors: list[str]) -> str:

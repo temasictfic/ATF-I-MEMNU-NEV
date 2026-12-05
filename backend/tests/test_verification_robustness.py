@@ -413,6 +413,53 @@ def test_crossref_timeout_preserves_best_from_earlier_variant(monkeypatch) -> No
     assert best is not None and best.score == 0.82
 
 
+def test_crossref_scores_original_title_and_subtitle() -> None:
+    from models.source import ParsedSource
+    from verifiers.crossref import _item_to_match
+
+    # 1. original-title matches Turkish citation while primary title is English
+    src_tr = ParsedSource(
+        raw_text="Yilmaz, A. (2021). Yenilenebilir enerji politikalari. Enerji Dergisi.",
+        title="Yenilenebilir enerji politikalari",
+        authors=["Yilmaz, A."],
+        year=2021,
+        journal="Enerji Dergisi",
+    )
+    item_bilingual = {
+        "title": ["Renewable energy policies"],
+        "original-title": ["Yenilenebilir enerji politikalari"],
+        "author": [{"family": "Yilmaz", "given": "A."}],
+        "published-print": {"date-parts": [[2021]]},
+        "container-title": ["Enerji Dergisi"],
+        "DOI": "10.1000/bilingual",
+    }
+    m_tr = _item_to_match(item_bilingual, src_tr)
+    assert m_tr is not None
+    assert m_tr.title == "Yenilenebilir enerji politikalari"
+    assert m_tr.match_details.title_similarity == 1.0
+
+    # 2. title + ": " + subtitle matches full citation title
+    src_sub = ParsedSource(
+        raw_text="Smith, J. (2022). Deep learning: A comprehensive survey. Nature.",
+        title="Deep learning: A comprehensive survey",
+        authors=["Smith, J."],
+        year=2022,
+        journal="Nature",
+    )
+    item_sub = {
+        "title": ["Deep learning"],
+        "subtitle": ["A comprehensive survey"],
+        "author": [{"family": "Smith", "given": "J."}],
+        "published-print": {"date-parts": [[2022]]},
+        "container-title": ["Nature"],
+        "DOI": "10.1000/sub",
+    }
+    m_sub = _item_to_match(item_sub, src_sub)
+    assert m_sub is not None
+    assert m_sub.title == "Deep learning: A comprehensive survey"
+    assert m_sub.match_details.title_similarity == 1.0
+
+
 # --- performance: cache and settings I/O off the event loop ----------------------
 
 
