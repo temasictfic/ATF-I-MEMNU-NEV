@@ -20,6 +20,7 @@ const {
   effectiveTagOn,
   classifyDecisionFromTags,
   effectiveDecisionTag,
+  shouldAutoScholarScan,
 } = await import('../src/lib/verification/tagState.ts')
 
 const BASE_MATCH = {
@@ -102,4 +103,60 @@ test('effectiveDecisionTag prefers manual decision_tag_override over tag-derived
   }
   assert.equal(effectiveDecisionTag(res), 'valid')
   assert.equal(effectiveDecisionTag({ ...res, decision_tag_override: null }), 'fabricated')
+})
+
+test('shouldAutoScholarScan selects settled Citation and Fabricated sources regardless of status', () => {
+  // Missing or unsettled results are never auto-scanned
+  assert.equal(shouldAutoScholarScan(undefined), false)
+  assert.equal(shouldAutoScholarScan({ status: 'pending', problem_tags: [] }), false)
+  assert.equal(shouldAutoScholarScan({ status: 'in_progress', problem_tags: [] }), false)
+
+  // Valid sources are skipped even if status is medium or low
+  assert.equal(
+    shouldAutoScholarScan({ status: 'high', problem_tags: [], best_match: BASE_MATCH }),
+    false,
+  )
+  assert.equal(
+    shouldAutoScholarScan({ status: 'medium', problem_tags: ['!year'], best_match: BASE_MATCH }),
+    false,
+  )
+
+  // Citation sources are scanned even when status is high
+  assert.equal(
+    shouldAutoScholarScan({ status: 'high', problem_tags: ['!journal'], best_match: BASE_MATCH }),
+    true,
+  )
+
+  // Fabricated sources are scanned
+  assert.equal(
+    shouldAutoScholarScan({ status: 'low', problem_tags: [] }),
+    true,
+  )
+  assert.equal(
+    shouldAutoScholarScan({
+      status: 'medium',
+      problem_tags: ['!authors', '!title', '!journal', '!doi/arXiv'],
+      best_match: BASE_MATCH,
+    }),
+    true,
+  )
+
+  // Respects manual decision_tag_override
+  assert.equal(
+    shouldAutoScholarScan({
+      status: 'low',
+      problem_tags: [],
+      decision_tag_override: 'valid',
+    }),
+    false,
+  )
+  assert.equal(
+    shouldAutoScholarScan({
+      status: 'high',
+      problem_tags: [],
+      best_match: BASE_MATCH,
+      decision_tag_override: 'citation',
+    }),
+    true,
+  )
 })

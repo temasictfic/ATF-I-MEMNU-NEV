@@ -7,6 +7,7 @@ import { useSettingsStore } from './settings-store'
 import { sanitizeSourceText, sanitizeSourceTextForSearch } from '../utils/source-text'
 import { computeExclusion } from '../verification/exclusion'
 import { getMuafReasons } from '../verification/muaf-reasons'
+import { shouldAutoScholarScan } from '../verification/tagState'
 import { api } from '../api/rest-client'
 
 interface ScholarScanState {
@@ -127,8 +128,7 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
       const info = computeExclusion(text, enabledSources[s.id], exclusionEntries, muafReasons)
       if (info.excluded) return false
       if (sourceIds) return sourceIds.includes(s.id)
-      const r = results[s.id]
-      return r && (r.status === 'low' || r.status === 'medium')
+      return shouldAutoScholarScan(results[s.id])
     })
 
     const items = new Array<ScholarQueueItem>(selected.length)

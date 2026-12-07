@@ -110,7 +110,7 @@
       "concurrentSourcesLabel": "Concurrent Sources per PDF",
       "concurrentSourcesDesc": "How many sources verify in parallel for one PDF",
       "autoScholarLabel": "Auto Google Scholar After Verify",
-      "autoScholarDesc": "Automatically run Google Scholar scan for non-high sources after verification finishes",
+      "autoScholarDesc": "Automatically run Google Scholar scan for Citation and Fabricated sources after verification finishes",
       "strongMatchLabel": "Strong-Match Early Exit",
       "strongMatchDesc": "Skip remaining databases on a 100% score with ≥85% title similarity"
     },

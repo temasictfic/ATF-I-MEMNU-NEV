@@ -110,7 +110,7 @@
       "concurrentSourcesLabel": "PDF Başına Eş Zamanlı Kaynak Sayısı",
       "concurrentSourcesDesc": "Bir PDF için paralel olarak kaç kaynağın doğrulanacağı",
       "autoScholarLabel": "Doğrulama Sonrası Otomatik Google Scholar",
-      "autoScholarDesc": "Doğrulama bittikten sonra bulunamayan kaynaklar için otomatik olarak Google Scholar taraması çalıştır",
+      "autoScholarDesc": "Doğrulama bittikten sonra Künye ve Uydurma kaynaklar için otomatik olarak Google Scholar taraması çalıştır",
       "strongMatchLabel": "Güçlü Eşleşme Erken Çıkış",
       "strongMatchDesc": "%100 skor ve ≥%85 başlık benzerliğinde kalan veritabanlarını atla"
     },

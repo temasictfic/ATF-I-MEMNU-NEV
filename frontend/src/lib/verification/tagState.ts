@@ -1,4 +1,4 @@
-import type { TagKey, DecisionTag, VerificationResult } from '../api/types'
+import type { TagKey, DecisionTag, VerificationResult, VerifyStatus } from '../api/types'
 
 export const TAG_ORDER: TagKey[] = ['authors', 'year', 'title', 'journal', 'doi/arXiv']
 
@@ -73,6 +73,20 @@ export function effectiveDecisionTag(result: TagStateResultLike | undefined): De
   // re-classifies the source.
   if (result.decision_tag_override) return result.decision_tag_override
   return classifyDecisionFromTags(result)
+}
+
+/** Whether a verification result qualifies for an automatic Google Scholar
+ *  follow-up scan: only settled results whose effective decision is Citation
+ *  or Fabricated. */
+export function shouldAutoScholarScan(
+  result: (TagStateResultLike & { status?: VerifyStatus }) | undefined,
+): boolean {
+  if (!result) return false
+  if (result.status !== 'high' && result.status !== 'medium' && result.status !== 'low') {
+    return false
+  }
+  const decision = effectiveDecisionTag(result)
+  return decision === 'citation' || decision === 'fabricated'
 }
 
 export type { VerificationResult }
