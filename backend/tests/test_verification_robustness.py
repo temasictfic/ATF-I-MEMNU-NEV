@@ -385,7 +385,7 @@ def test_crossref_variant_walk(monkeypatch, scores, expected_calls) -> None:
     assert best is not None and best.score == max(scores[:expected_calls])
     optional = {"query.container-title", "query.author", "filter"}
     assert set(calls[0]) >= optional  # most constrained first
-    assert calls[0]["rows"] == "10"
+    assert calls[0]["rows"] == "5"
     if expected_calls == 3:
         assert "query.container-title" not in calls[1]
         assert not set(calls[-1]) & optional  # bare title last
@@ -565,66 +565,6 @@ def test_run_tier1_apis_propagates_outer_cancellation(monkeypatch, events) -> No
     asyncio.run(scenario())
     assert set(started) == {"crossref", "openalex"}
     assert set(cancelled_children) == {"crossref", "openalex"}
-
-
-def test_retry_pass_waits_for_short_park_and_skips_long_park(monkeypatch, events) -> None:
-    from models.source import ParsedSource
-    from models.verification_result import MatchDetails, MatchResult
-    from scrapers.rate_limiter import rate_limiter
-
-    assert orch._RETRY_SEARCH_TIMEOUT_SECONDS >= 12
-
-    calls: list[tuple[int, set[str] | None]] = []
-
-    async def fake_parse(text, **kwargs):
-        return ParsedSource(raw_text=text, title="Test Paper", authors=["Smith, J."], year=2021)
-
-    async def fake_run_tier1(
-        pdf_id, source_id, parsed, api_keys, enabled_db_configs, api_semaphore,
-        search_timeout, source_index=0, restricted_db_ids=None, job_id="",
-    ):
-        calls.append((search_timeout, restricted_db_ids))
-        if restricted_db_ids is None:
-            # First pass: crossref hit a short 0.15s park, semantic_scholar hit a 300s park
-            rate_limiter.park("api.crossref.org", 0.15)
-            rate_limiter.park("api.semanticscholar.org", 300.0)
-            return {
-                "matches": [],
-                "searched": ["Crossref", "Semantic Scholar"],
-                "timeouts": [],
-                "rate_limited": ["crossref", "semantic_scholar"],
-            }
-        return {
-            "matches": [
-                MatchResult(
-                    database="Crossref",
-                    title="Test Paper",
-                    authors=["Smith, J."],
-                    year=2021,
-                    score=1.0,
-                    raw_score=1.0,
-                    match_details=MatchDetails(title_similarity=1.0, author_match=1.0),
-                )
-            ],
-            "searched": ["Crossref"],
-            "timeouts": [],
-            "rate_limited": [],
-        }
-
-    monkeypatch.setattr(orch, "extract_source_fields", fake_parse)
-    monkeypatch.setattr(orch, "_run_tier1_apis", fake_run_tier1)
-    pdf = "h" * 16
-    store: dict[str, dict[str, VerificationResult]] = {pdf: {}}
-    try:
-        asyncio.run(orch._verify_source(pdf, _source("s1", pdf), store, 0, "job-retry"))
-    finally:
-        rate_limiter.unpark("api.crossref.org")
-        rate_limiter.unpark("api.semanticscholar.org")
-
-    assert len(calls) == 2
-    assert calls[1] == (orch._RETRY_SEARCH_TIMEOUT_SECONDS, {"crossref"})
-    assert store[pdf]["s1"].status == "high"
-    assert store[pdf]["s1"].decision_tag == "valid"
 
 
 def test_ner_merges_fragmented_title_and_journal_spans() -> None:

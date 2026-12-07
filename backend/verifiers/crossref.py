@@ -48,7 +48,7 @@ _POLITE_POOL_PACE_SECONDS = 0.35
 # match from earlier variants) instead of being externally cancelled with
 # CancelledError and losing `best`.
 _TIMEOUT_MARGIN_SECONDS = 0.75
-_CROSSREF_ROWS = 10
+_CROSSREF_ROWS = 5
 
 
 def _crossref_pace_seconds() -> float | None:
@@ -208,7 +208,6 @@ async def _fetch_best_match(
     """Execute one Crossref API request and return the highest-scoring match."""
     check_parked_url(CROSSREF_API)
     await rate_limiter.acquire(_HOST, rate=_crossref_pace_seconds())
-    check_parked_url(CROSSREF_API)
     async with session.get(CROSSREF_API, params=params, headers=build_headers()) as resp:
         check_rate_limit(resp)
         raise_for_unexpected_status(_HOST, resp)

@@ -98,8 +98,6 @@ class RateLimiter:
             # TRDizin (TÜBİTAK ULAKBİM): pace polite requests to 2 req/s to
             # avoid unpaced concurrent bursts against search.trdizin.gov.tr.
             "search.trdizin.gov.tr": 0.5,
-            # BASE HTTP Interface v1.29 documents 1 req/s.
-            "api.base-search.net": 1.0,
         }
         self._default_rate = 2.0
 

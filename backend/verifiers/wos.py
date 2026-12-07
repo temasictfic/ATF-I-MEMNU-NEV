@@ -199,7 +199,6 @@ async def _query(
 
     check_parked_url(WOS_API)
     await rate_limiter.acquire(_HOST, rate=_wos_pace_seconds())
-    check_parked_url(WOS_API)
     tier = _wos_tier()
     cap = _DAILY_CAPS[tier]
     if not daily_quota.consume(f"wos:{tier}", cap):

@@ -124,7 +124,6 @@ async def _search_query(
     # Step 1: ESearch to get PMIDs
     check_parked_url(ESEARCH_URL)
     await rate_limiter.acquire(_HOST, rate=_pubmed_pace_seconds(api_key))
-    check_parked_url(ESEARCH_URL)
     async with session.get(ESEARCH_URL, params=params, headers=build_headers()) as resp:
         check_rate_limit(resp)
         if has_key and resp.status in (401, 403):
@@ -150,7 +149,6 @@ async def _search_query(
 
     check_parked_url(ESUMMARY_URL)
     await rate_limiter.acquire(_HOST, rate=_pubmed_pace_seconds(api_key))
-    check_parked_url(ESUMMARY_URL)
     async with session.get(ESUMMARY_URL, params=summary_params, headers=build_headers()) as resp:
         check_rate_limit(resp)
         if has_key and resp.status in (401, 403):

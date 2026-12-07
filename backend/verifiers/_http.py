@@ -10,11 +10,13 @@ import asyncio
 import functools
 import hashlib
 import math
+import re
 import ssl
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlparse
 
@@ -288,6 +290,30 @@ def check_rate_limit(resp: aiohttp.ClientResponse, *, host: str | None = None) -
     raise RateLimitedError(effective_host, park_seconds, status=resp.status)
 
 
+@functools.lru_cache(maxsize=1)
+def _get_app_version() -> str:
+    """Resolve the current app version from ``atfi_app.version`` (single source of truth)."""
+    try:
+        from atfi_app.version import __version__
+
+        if __version__:
+            return __version__
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        version_file = Path(__file__).resolve().parents[2] / "atfi_app" / "version.py"
+        match = re.search(
+            r'^__version__\s*=\s*["\']([^"\']+)["\']',
+            version_file.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        if match:
+            return match.group(1)
+    except Exception:  # noqa: BLE001
+        pass
+    return "0.0.0"
+
+
 def build_headers() -> dict[str, str]:
     """Return a polite-pool User-Agent header.
 
@@ -296,11 +322,12 @@ def build_headers() -> dict[str, str]:
     soft-blocks during traffic spikes — both arXiv ToS and government
     APIs (TRDizin) treat default aiohttp UAs as suspicious bot traffic.
     """
+    version = _get_app_version()
     email = get_polite_pool_email()
     if email:
-        ua = f"AtfiMemnu/2.17 (Reference Search and Verification; mailto:{email})"
+        ua = f"AtfiMemnu/{version} (Reference Search and Verification; mailto:{email})"
     else:
-        ua = "AtfiMemnu/2.17 (Reference Search and Verification)"
+        ua = f"AtfiMemnu/{version} (Reference Search and Verification)"
     return {"User-Agent": ua}
 
 
@@ -320,9 +347,11 @@ async def acquire_or_rate_limited(
 ) -> None:
     """Acquire a rate-limit slot or fail fast as ``RateLimitedError``.
 
-    Checks for an active park both before and after waiting on the domain
-    lock so coroutines already queued when a sibling hits 429 fail fast
-    instead of firing repeat requests into a parked host.
+    Wraps ``rate_limiter.acquire(host)`` in ``asyncio.wait_for(max_wait)``.
+    When the inter-request pacing queue is so deep that the wait would
+    exceed ``max_wait`` seconds, raise ``RateLimitedError`` so the
+    orchestrator paints a ``rate_limited`` dot instead of burning the
+    full search-timeout asleep and emitting a misleading ``timeout``.
     """
     remaining = rate_limiter.parked_remaining(host)
     if remaining > 0:
@@ -331,9 +360,6 @@ async def acquire_or_rate_limited(
         await asyncio.wait_for(rate_limiter.acquire(host, rate=rate), timeout=max_wait)
     except asyncio.TimeoutError:
         raise RateLimitedError(host, retry_after=max_wait, status=429) from None
-    remaining = rate_limiter.parked_remaining(host)
-    if remaining > 0:
-        raise RateLimitedError(host, retry_after=remaining, status=429)
 
 
 _SESSION_BACKSTOP_TIMEOUT = aiohttp.ClientTimeout(total=300)

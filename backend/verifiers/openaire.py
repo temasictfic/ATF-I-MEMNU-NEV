@@ -139,7 +139,6 @@ async def _fetch_best_match(
     check_parked_url(OPENAIRE_API)
     pace = _AUTHENTICATED_PACE_SECONDS if has_bearer else None
     await rate_limiter.acquire(_HOST, rate=pace)
-    check_parked_url(OPENAIRE_API)
     if not rate_limiter.consume_window(_HOST):
         wait = rate_limiter.window_seconds_until_slot(_HOST)
         # Park the host so sibling sources fail-fast via check_parked_url

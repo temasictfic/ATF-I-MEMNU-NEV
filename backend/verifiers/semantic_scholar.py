@@ -91,7 +91,6 @@ async def _fetch_best_match(
 
     check_parked_url(API_URL)
     await rate_limiter.acquire(_HOST)
-    check_parked_url(API_URL)
     req_headers = {**build_headers(), **(headers or {})}
     async with session.get(API_URL, params=params, headers=req_headers) as resp:
         try:
