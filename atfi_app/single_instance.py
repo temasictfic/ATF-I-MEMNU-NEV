@@ -13,6 +13,7 @@ import hashlib
 import logging
 import os
 import sys
+import tempfile
 import threading
 from collections.abc import Callable
 from multiprocessing.connection import Client, Listener
@@ -25,13 +26,20 @@ _SHUTDOWN = b"shutdown"
 _MAX_MESSAGE_BYTES = 64
 
 
+_MAX_UNIX_SOCKET_PATH_BYTES = 100
+
+
 def _endpoint(runtime_dir: Path, name_suffix: str = "") -> tuple[str, str]:
     user = hashlib.sha256(getpass.getuser().encode("utf-8", "replace")).hexdigest()[:16]
     suffix = f"-{name_suffix}" if name_suffix else ""
     if sys.platform == "win32":
         return rf"\\.\pipe\atfi-memnu-app-{user}{suffix}", "AF_PIPE"
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    return str(runtime_dir / f"instance-{user}{suffix}.sock"), "AF_UNIX"
+    path = str(runtime_dir / f"instance-{user}{suffix}.sock")
+    if len(path.encode("utf-8", "replace")) >= _MAX_UNIX_SOCKET_PATH_BYTES:
+        digest = hashlib.sha256(f"{runtime_dir}:{user}{suffix}".encode("utf-8", "replace")).hexdigest()[:16]
+        path = str(Path(tempfile.gettempdir()) / f"atfi-{digest}.sock")
+    return path, "AF_UNIX"
 
 
 def _authkey() -> bytes:
