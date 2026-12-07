@@ -103,13 +103,9 @@ def test_cancel_all_stops_batch_before_next_pdf(monkeypatch) -> None:
     async def load(pid):
         return [_source("x", pid)]
 
-    async def no_save(*a, **k):
-        pass
-
     monkeypatch.setattr(api_verification, "_load_sources_or_empty", load)
-    monkeypatch.setattr(api_verification, "save_verify_cache_async", no_save)
     monkeypatch.setattr(api_verification.manager, "send_log", send_log)
-    verify_jobs["jobB"] = {"status": "running", "pdfs": ["p1", "p2", "p3"]}
+    verify_jobs["jobB"] = {"status": "running", "pdfs": ["p1", "p2", "p3"], "completed_pdfs": set()}
     asyncio.run(api_verification._verify_batch("jobB", ["p1", "p2", "p3"], {}, set()))
     assert processed == ["p1"]
     assert verify_jobs["jobB"]["status"] == "cancelled"
