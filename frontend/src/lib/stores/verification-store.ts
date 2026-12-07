@@ -8,7 +8,7 @@ import { api } from '../api/rest-client'
 import { wsClient } from '../api/ws-client'
 import { POLL_INTERVAL_MS } from '../constants/timings'
 import { sanitizeSourceText } from '../utils/source-text'
-import { effectiveTagOn, effectiveDecisionTag } from '../verification/tagState'
+import { effectiveTagOn, effectiveDecisionTag, shouldVerifyNonValid } from '../verification/tagState'
 import { computeExclusion } from '../verification/exclusion'
 import { getMuafReasons } from '../verification/muaf-reasons'
 import { useSettingsStore } from './settings-store'
@@ -71,7 +71,7 @@ interface VerificationState {
   togglePdfSort: (key: PdfSortKey) => void
   initSourceVerifyState: (pdfId: string, sources: SourceRectangle[]) => void
   startVerification: (pdfIds: string[]) => Promise<boolean>
-  startVerificationNonHighForPdf: (pdfId: string) => Promise<boolean>
+  startVerificationNonValidForPdf: (pdfId: string) => Promise<boolean>
   reverifySource: (pdfId: string, sourceId: string, text?: string) => Promise<boolean>
   overrideStatus: (pdfId: string, sourceId: string, status: 'high' | 'medium' | 'low') => Promise<void>
   toggleTag: (pdfId: string, sourceId: string, tag: 'authors' | 'year' | 'title' | 'journal' | 'doi/arXiv') => Promise<void>
@@ -734,7 +734,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
     }
   },
 
-  startVerificationNonHighForPdf: async (pdfId) => {
+  startVerificationNonValidForPdf: async (pdfId) => {
     const rollback = (() => {
       const s = get()
       return {
@@ -768,8 +768,8 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
 
       if (sourceIds.length === 0) return false
 
-      // Filter out Muaf sources alongside user-disabled and already-high
-      // ones. Without this, "verify non-High" would still queue auto-Muaf
+      // Filter out Muaf sources alongside user-disabled and already-Valid
+      // ones. Without this, "verify non-Valid" would still queue auto-Muaf
       // cards (word match / non-DOI URL) — the same gate the full-batch
       // and single-source paths apply.
       const exclusionEntries = useSettingsStore.getState().exclusionEntries
@@ -779,7 +779,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
 
       const includeIds = sourceIds.filter(sourceId => {
         const result = resultsByPdf[pdfId]?.[sourceId]
-        if (result?.status === 'high') return false
+        if (!shouldVerifyNonValid(result)) return false
         const text = verifyTexts[sourceId] ?? sourceTextById.get(sourceId) ?? ''
         const info = computeExclusion(
           text,
@@ -899,7 +899,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       startPolling([pdfId], response.job_id)
       return true
     } catch (e) {
-      console.error('Failed to start non-high PDF verification:', e)
+      console.error('Failed to start non-Valid PDF verification:', e)
       if (pendingJobId) {
         set(state => {
           const summaries = { ...state.summaries }

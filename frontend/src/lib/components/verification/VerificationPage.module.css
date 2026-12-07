@@ -71,7 +71,7 @@
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
-  min-width: 180px;
+  width: max-content;
   margin: 0;
   padding: 4px;
   background: white;
@@ -94,6 +94,7 @@
   font-size: 11px;
   font-weight: 600;
   font-family: inherit;
+  white-space: nowrap;
   background: transparent;
   border: none;
   border-radius: 4px;
@@ -360,8 +361,9 @@
 }
 .toolbar-left { display: flex; align-items: center; gap: 10px; justify-self: start; }
 /* The card-toolbar ref may give the narrower group a min-width so both
-   groups' inner edges mirror around the tab centre; buttons grow to fill. */
-.toolbar-left > button { flex: 1 1 auto; }
+   groups' inner edges mirror around the tab centre; outer buttons grow to fill
+   while the inner icon buttons keep their compact width. */
+.toolbar-left > .toolbar-btn-enable-all { flex: 1 1 auto; }
 .toolbar-right > .sort-dropdown { flex: 1 1 auto; }
 .toolbar-right > .sort-dropdown > button { flex: 1 1 auto; }
 .toolbar-center { justify-self: stretch; width: auto; min-width: 0; padding: 0 12px; }
@@ -456,6 +458,15 @@
   flex-shrink: 0;
 }
 .toolbar-btn-accent:hover { background: #d97706; color: white; border-color: #d97706; }
+.non-valid-swatch {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 1px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
 .toolbar-btn-export { padding: 0 6px; }
 .toolbar-btn-export:hover:not(:disabled) { border-color: #3b82f6; color: #3b82f6; }
 .toolbar-btn-filter-active,

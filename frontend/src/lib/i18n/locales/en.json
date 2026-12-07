@@ -304,7 +304,7 @@
       "nonDoiUrl": "Non-DOI URL",
       "yearBefore": "Publication before 2000"
     },
-    "verifyNonHigh": "Verify only non-High sources",
+    "verifyNonValid": "Verify only non-Valid sources",
     "scholarPreparing": "Preparing…",
     "scholarScanLabel": "Google Scholar Scan",
     "scholarVerified": "verified",
@@ -314,7 +314,6 @@
     "scholarSolveFirst": "Solve the CAPTCHA first, or click Cancel to abort.",
     "scholarResume": "Resume",
     "scholarCancel": "Cancel",
-    "nfShort": "~X",
     "dragToReorder": "Drag to reorder",
     "copyText": "Copy text",
     "resetToOriginal": "Reset to original text",
@@ -341,7 +340,8 @@
     "verifyAll": "Verify All",
     "verifyAllMenu": "Verify All options",
     "verifyAllModes": {
-      "nonHigh": "Verify all non-High (~X)"
+      "nonValid": "Verify all non-Valid",
+      "nonValidHint": "Verify all Citation and Fabricated (non-Valid) sources across PDFs"
     },
     "cutoff": {
       "labelAll": "All will run",

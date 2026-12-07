@@ -21,6 +21,7 @@ const {
   classifyDecisionFromTags,
   effectiveDecisionTag,
   shouldAutoScholarScan,
+  shouldVerifyNonValid,
 } = await import('../src/lib/verification/tagState.ts')
 
 const BASE_MATCH = {
@@ -156,6 +157,48 @@ test('shouldAutoScholarScan selects settled Citation and Fabricated sources rega
       problem_tags: [],
       best_match: BASE_MATCH,
       decision_tag_override: 'citation',
+    }),
+    true,
+  )
+})
+
+test('shouldVerifyNonValid skips settled Valid sources and includes Citation, Fabricated, and unverified ones', () => {
+  // Unverified / unsettled sources are included
+  assert.equal(shouldVerifyNonValid(undefined), true)
+  assert.equal(shouldVerifyNonValid({ status: 'pending', problem_tags: [] }), true)
+  assert.equal(shouldVerifyNonValid({ status: 'in_progress', problem_tags: [] }), true)
+
+  // Settled Valid sources are skipped regardless of status
+  assert.equal(
+    shouldVerifyNonValid({ status: 'high', problem_tags: [], best_match: BASE_MATCH }),
+    false,
+  )
+  assert.equal(
+    shouldVerifyNonValid({ status: 'medium', problem_tags: ['!year'], best_match: BASE_MATCH }),
+    false,
+  )
+
+  // Settled Citation and Fabricated sources are included regardless of status
+  assert.equal(
+    shouldVerifyNonValid({ status: 'high', problem_tags: ['!journal'], best_match: BASE_MATCH }),
+    true,
+  )
+  assert.equal(
+    shouldVerifyNonValid({ status: 'low', problem_tags: [] }),
+    true,
+  )
+
+  // Respects manual decision_tag_override
+  assert.equal(
+    shouldVerifyNonValid({ status: 'low', problem_tags: [], decision_tag_override: 'valid' }),
+    false,
+  )
+  assert.equal(
+    shouldVerifyNonValid({
+      status: 'high',
+      problem_tags: [],
+      best_match: BASE_MATCH,
+      decision_tag_override: 'fabricated',
     }),
     true,
   )

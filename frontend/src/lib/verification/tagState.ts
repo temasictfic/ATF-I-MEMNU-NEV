@@ -89,4 +89,17 @@ export function shouldAutoScholarScan(
   return decision === 'citation' || decision === 'fabricated'
 }
 
+/** Whether a source should be included in a "Verify non-Valid" run:
+ *  every source that is not already a settled Valid decision (so Citation,
+ *  Fabricated, and not-yet-verified sources are all included). */
+export function shouldVerifyNonValid(
+  result: (TagStateResultLike & { status?: VerifyStatus }) | undefined,
+): boolean {
+  if (!result) return true
+  if (result.status !== 'high' && result.status !== 'medium' && result.status !== 'low') {
+    return true
+  }
+  return effectiveDecisionTag(result) !== 'valid'
+}
+
 export type { VerificationResult }

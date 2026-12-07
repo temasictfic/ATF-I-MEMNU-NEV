@@ -304,7 +304,7 @@
       "nonDoiUrl": "DOI olmayan bağlantı",
       "yearBefore": "2000 öncesi yayın"
     },
-    "verifyNonHigh": "Yüksek harici doğrula",
+    "verifyNonValid": "Geçerli harici doğrula",
     "scholarPreparing": "Hazırlanıyor…",
     "scholarScanLabel": "Google Scholar Taraması",
     "scholarVerified": "doğrulandı",
@@ -314,7 +314,6 @@
     "scholarSolveFirst": "Önce CAPTCHA'yı çözün veya iptal etmek için İptal'e tıklayın.",
     "scholarResume": "Devam et",
     "scholarCancel": "İptal",
-    "nfShort": "~X",
     "dragToReorder": "Sıralamak için sürükle",
     "copyText": "Metni kopyala",
     "resetToOriginal": "Orijinal metne sıfırla",
@@ -341,7 +340,8 @@
     "verifyAll": "Tümünü Doğrula",
     "verifyAllMenu": "Tümünü Doğrula seçenekleri",
     "verifyAllModes": {
-      "nonHigh": "Tümünü Yüksek harici Doğrula"
+      "nonValid": "Tümünü Geçerli harici Doğrula",
+      "nonValidHint": "PDF'lerdeki tüm Künye ve Uydurma (Geçerli harici) kaynakları doğrula"
     },
     "cutoff": {
       "labelAll": "Tümü çalışacak",

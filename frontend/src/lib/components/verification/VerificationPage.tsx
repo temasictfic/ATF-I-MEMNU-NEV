@@ -10,7 +10,7 @@ import { useScholarScanStore } from '../../stores/scholar-scan-store'
 import { scholarScanner, PROBE_PAGE_STATE_SCRIPT, buildSearchUrl } from '../../services/scholar-scanner'
 import type { VerificationResult } from '../../api/types'
 import { api } from '../../api/rest-client'
-import { effectiveDecisionTag } from '../../verification/tagState'
+import { effectiveDecisionTag, shouldVerifyNonValid } from '../../verification/tagState'
 import { computeExclusion } from '../../verification/exclusion'
 import { getMuafReasons } from '../../verification/muaf-reasons'
 import { sanitizeSourceText, sanitizeSourceTextForSearch } from '../../utils/source-text'
@@ -214,7 +214,7 @@ export default function VerificationPage() {
   const pendingVerifyPdfIdsRef = useRef<Set<string>>(new Set())
   // PDFs started via single-PDF verify (not Verify All) — auto-run GS when done
   const autoGsPdfIdsRef = useRef<Set<string>>(new Set())
-  // PDFs verified via the "~X" (verify non-high) button. Like the
+  // PDFs verified via the "verify non-Valid" button. Like the
   // single-PDF path, their GS scan honours the auto-Scholar setting (an older
   // comment said "unconditionally"; see PORTING_REPORT.md).
   const forceGsPdfIdsRef = useRef<Set<string>>(new Set())
@@ -231,7 +231,7 @@ export default function VerificationPage() {
   // Invalidates queue continuations suspended in source/result loading when
   // the user stops a run or starts a replacement run.
   const verifyAllGenerationRef = useRef(0)
-  const verifyAllModeRef = useRef<'all' | 'nonHigh'>('all')
+  const verifyAllModeRef = useRef<'all' | 'nonValid'>('all')
   const [verifyAllActive, setVerifyAllActive] = useState(false)
   const [exportingReport, setExportingReport] = useState(false)
   // Delayed Scholar-scan starts (keyed by pdfId or sourceId). Tracked so a
@@ -345,7 +345,7 @@ export default function VerificationPage() {
         ).excluded
       }
 
-      if (verifyAllModeRef.current === 'nonHigh') {
+      if (verifyAllModeRef.current === 'nonValid') {
         const store = useVerificationStore.getState()
         // Ensure cached results are in memory before filtering — a PDF the user
         // hasn't opened this session may have empty resultsByPdf, racing the
@@ -354,11 +354,11 @@ export default function VerificationPage() {
         if (!isCurrentRun()) return
         const { resultsByPdf } = useVerificationStore.getState()
         const pdfResults = resultsByPdf[next] ?? {}
-        const hasNonHigh = src.some(s => {
+        const hasNonValid = src.some(s => {
           if (isMuaf(s.id, s.text)) return false
-          return pdfResults[s.id]?.status !== 'high'
+          return shouldVerifyNonValid(pdfResults[s.id])
         })
-        if (!hasNonHigh) continue
+        if (!hasNonValid) continue
 
         if (!isCurrentRun()) return
         store.initSourceVerifyState(next, src)
@@ -366,7 +366,7 @@ export default function VerificationPage() {
         selectPdf(next)
         pendingVerifyPdfIdsRef.current.add(next)
         forceGsPdfIdsRef.current.add(next)
-        const started = await useVerificationStore.getState().startVerificationNonHighForPdf(next)
+        const started = await useVerificationStore.getState().startVerificationNonValidForPdf(next)
         if (!started) {
           pendingVerifyPdfIdsRef.current.delete(next)
           forceGsPdfIdsRef.current.delete(next)
@@ -379,7 +379,7 @@ export default function VerificationPage() {
       const hasVerifiable = src.some(s => !isMuaf(s.id, s.text))
       if (!hasVerifiable) continue
 
-      // Mirror the 'nonHigh' branch: populate sourceOrder + verifyTexts so
+      // Mirror the 'nonValid' branch: populate sourceOrder + verifyTexts so
       // startVerification's optimistic in_progress setup runs (without
       // this, sourceOrder is empty for fresh PDFs and progress dots never
       // appear until WS events arrive).
@@ -592,7 +592,7 @@ export default function VerificationPage() {
       const rootStyle = getComputedStyle(document.documentElement)
       const tabL = parseFloat(rootStyle.getPropertyValue('--tab-left-vp'))
       const tabR = parseFloat(rootStyle.getPropertyValue('--tab-right-vp'))
-      if (!Number.isFinite(tabL) || !Number.isFinite(tabR)) return
+      const hasTabs = Number.isFinite(tabL) && Number.isFinite(tabR)
       // Measure the groups at their natural width.
       leftEl.style.minWidth = ''
       rightEl.style.minWidth = ''
@@ -600,29 +600,46 @@ export default function VerificationPage() {
       if (tb.width === 0) return // page hidden (other tab)
       const lr = leftEl.getBoundingClientRect()
       const rr = rightEl.getBoundingClientRect()
-      const center = (tabL + tabR) / 2 - tb.left
-      const leftOuter = lr.left - tb.left
-      const rightOuter = rr.right - tb.left
-      // Distance from the centre to each group's inner edge; the tighter
-      // side wins and the other group is stretched to the same distance.
-      const s = Math.max(0, Math.min(center - (lr.right - tb.left), (rr.left - tb.left) - center))
-      leftEl.style.minWidth = `${Math.max(0, center - s - leftOuter)}px`
-      rightEl.style.minWidth = `${Math.max(0, rightOuter - (center + s))}px`
-      // Capped at the header tab-nav width; gaps stay equal because the
-      // groups' inner edges are mirrored around the same centre.
-      const half = Math.max(0, Math.min(s - SEARCH_GAP, (tabR - tabL) / 2))
-      el.style.setProperty('--search-left', `${center - half}px`)
-      el.style.setProperty('--search-width', `${half * 2}px`)
+      if (hasTabs) {
+        const center = (tabL + tabR) / 2 - tb.left
+        const leftOuter = lr.left - tb.left
+        const rightOuter = rr.right - tb.left
+        // Distance from the centre to each group's inner edge; the tighter
+        // side wins and the other group is stretched to the same distance.
+        const s = Math.max(0, Math.min(center - (lr.right - tb.left), (rr.left - tb.left) - center))
+        leftEl.style.minWidth = `${Math.max(0, center - s - leftOuter)}px`
+        rightEl.style.minWidth = `${Math.max(0, rightOuter - (center + s))}px`
+      }
+      // Measure actual post-layout inner edges so the left and right gaps
+      // around the search bar are always strictly equal.
+      const lrAfter = leftEl.getBoundingClientRect()
+      const rrAfter = rightEl.getBoundingClientRect()
+      const leftEdge = lrAfter.right - tb.left
+      const rightEdge = rrAfter.left - tb.left
+      const avail = Math.max(0, rightEdge - leftEdge)
+      const maxSearchWidth = hasTabs ? (tabR - tabL) : avail
+      const searchWidth = Math.max(0, Math.min(avail - SEARCH_GAP * 2, maxSearchWidth))
+      const searchLeft = leftEdge + (avail - searchWidth) / 2
+      el.style.setProperty('--search-left', `${searchLeft}px`)
+      el.style.setProperty('--search-width', `${searchWidth}px`)
     }
     update()
-    const ro = new ResizeObserver(update)
+    let rafId = 0
+    const scheduleUpdate = () => {
+      cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(update)
+    }
+    const ro = new ResizeObserver(scheduleUpdate)
     ro.observe(el)
     ro.observe(leftEl)
     ro.observe(rightEl)
-    window.addEventListener('resize', update)
+    const tabNav = document.querySelector('nav')
+    if (tabNav) ro.observe(tabNav)
+    window.addEventListener('resize', scheduleUpdate)
     cardToolbarCleanupRef.current = () => {
+      cancelAnimationFrame(rafId)
       ro.disconnect()
-      window.removeEventListener('resize', update)
+      window.removeEventListener('resize', scheduleUpdate)
     }
   }, [])
   // Toolbar funnel toggle: show only Fabricated/Citation cards.
@@ -785,7 +802,7 @@ export default function VerificationPage() {
   )
 
   // Actions
-  async function handleStartOrCancel(mode: 'all' | 'nonHigh' = 'all') {
+  async function handleStartOrCancel(mode: 'all' | 'nonValid' = 'all') {
     if (verifyAllActiveRef.current || isAnyVerifying) {
       // Stop the queue and cancel the in-flight PDF (if any).
       verifyAllGenerationRef.current++
@@ -827,13 +844,13 @@ export default function VerificationPage() {
   }
 
   // Tells whether `pdfId` has at least one verifiable (non-Muaf) source —
-  // optionally also requiring its current status to be non-`high` for the
-  // "verify non-high" path. Used by the per-PDF and global handlers to
+  // optionally also requiring its effective decision to be non-Valid for the
+  // "verify non-Valid" path. Used by the per-PDF and global handlers to
   // skip work that would otherwise leave a stale pendingVerifyPdfIdsRef
   // entry (the completion effect waits on `summary.completed === true`,
   // which never arrives if no source ever flips to in_progress).
   const hasVerifiableSource = useCallback(
-    async (pdfId: string, mode: 'all' | 'nonHigh') => {
+    async (pdfId: string, mode: 'all' | 'nonValid') => {
       const sources = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
       if (sources.length === 0) return false
       const exclusionEntries = useSettingsStore.getState().exclusionEntries
@@ -846,7 +863,7 @@ export default function VerificationPage() {
         if (computeExclusion(text, enabledSnap[s.id], exclusionEntries, reasons).excluded) {
           return false
         }
-        if (mode === 'nonHigh' && resultsSnap[s.id]?.status === 'high') return false
+        if (mode === 'nonValid' && !shouldVerifyNonValid(resultsSnap[s.id])) return false
         return true
       })
     },
@@ -887,7 +904,7 @@ export default function VerificationPage() {
     }
   }
 
-  async function handleVerifyOrCancelNonHighPdf(pdfId: string) {
+  async function handleVerifyOrCancelNonValidPdf(pdfId: string) {
     if (isPdfVerifying(pdfId)) {
       if (verifyAllActiveRef.current && verifyAllCurrentRef.current === pdfId) {
         verifyAllGenerationRef.current++
@@ -909,10 +926,10 @@ export default function VerificationPage() {
     await useVerificationStore.getState().loadResults(pdfId)
     const src = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
     useVerificationStore.getState().initSourceVerifyState(pdfId, src)
-    if (!await hasVerifiableSource(pdfId, 'nonHigh')) return
+    if (!await hasVerifiableSource(pdfId, 'nonValid')) return
     pendingVerifyPdfIdsRef.current.add(pdfId)
     forceGsPdfIdsRef.current.add(pdfId)
-    const started = await useVerificationStore.getState().startVerificationNonHighForPdf(pdfId)
+    const started = await useVerificationStore.getState().startVerificationNonValidForPdf(pdfId)
     if (!started) {
       pendingVerifyPdfIdsRef.current.delete(pdfId)
       forceGsPdfIdsRef.current.delete(pdfId)
@@ -2329,12 +2346,13 @@ export default function VerificationPage() {
                   <button
                     type="button"
                     role="menuitem"
+                    title={t('verification.verifyAllModes.nonValidHint')}
                     onClick={() => {
                       setVerifyAllMenuOpen(false)
-                      void handleStartOrCancel('nonHigh')
+                      void handleStartOrCancel('nonValid')
                     }}
                   >
-                    {t('verification.verifyAllModes.nonHigh')}
+                    {t('verification.verifyAllModes.nonValid')}
                   </button>
                 </li>
               </ul>
@@ -2561,10 +2579,17 @@ export default function VerificationPage() {
                 </button>
                 <button
                   className={`${styles['toolbar-btn']} ${styles['toolbar-btn-accent']}`}
-                  onClick={() => effectivePdfId && handleVerifyOrCancelNonHighPdf(effectivePdfId)}
+                  onClick={() => effectivePdfId && handleVerifyOrCancelNonValidPdf(effectivePdfId)}
                   disabled={!effectivePdfId || (isAnyVerifying && !(effectivePdfId && isPdfVerifying(effectivePdfId)))}
-                  title={effectivePdfId && isPdfVerifying(effectivePdfId) ? t('verification.stopVerification') : t('verification.verifyNonHigh')}
-                ><span aria-hidden="true">{effectivePdfId && isPdfVerifying(effectivePdfId) ? '■' : '▶'}</span>{t('verification.nfShort')}</button>
+                  title={effectivePdfId && isPdfVerifying(effectivePdfId) ? t('verification.stopVerification') : t('verification.verifyNonValid')}
+                  aria-label={effectivePdfId && isPdfVerifying(effectivePdfId) ? t('verification.stopVerification') : t('verification.verifyNonValid')}
+                >
+                  <span aria-hidden="true">{effectivePdfId && isPdfVerifying(effectivePdfId) ? '■' : '▶'}</span>
+                  <svg className={styles['non-valid-swatch']} width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
+                    <polygon points="0,0 10,0 0,10" fill={DECISION_HEX.citationBorder} />
+                    <polygon points="10,0 10,10 0,10" fill={DECISION_HEX.fabricatedBorder} />
+                  </svg>
+                </button>
               </div>
               <div className={styles['toolbar-center']}>
                 <div className={styles['toolbar-search-wrap']}>
