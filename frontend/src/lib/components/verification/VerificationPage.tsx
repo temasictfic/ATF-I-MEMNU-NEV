@@ -14,6 +14,7 @@ import { effectiveDecisionTag, shouldVerifyNonValid } from '../../verification/t
 import { computeExclusion } from '../../verification/exclusion'
 import { getMuafReasons } from '../../verification/muaf-reasons'
 import { sanitizeSourceText, sanitizeSourceTextForSearch } from '../../utils/source-text'
+import { sortDatabasesForAutoOrder } from '../../utils/database-order'
 import { buildDefaultSavePath } from '../../utils/path'
 import { STATUS_HEX, DECISION_HEX } from '../../constants/colors'
 import {
@@ -110,12 +111,17 @@ export default function VerificationPage() {
 
   const sourcesByPdf = useSourcesStore(s => s.sourcesByPdf)
   const configuredDatabases = useSettingsStore(s => s.settings.databases)
+  const autoDatabaseOrder = useSettingsStore(s => s.settings.auto_database_order ?? true)
+  const apiKeys = useSettingsStore(s => s.settings.api_keys)
+  const politePoolEmail = useSettingsStore(s => s.settings.polite_pool_email)
   const strongMatchEnabled = useSettingsStore(s => s.settings.strong_match_enabled ?? false)
   const updateSetting = useSettingsStore(s => s.updateSetting)
-  const enabledDatabases = useMemo(
-    () => configuredDatabases.filter(db => db.enabled).map(db => db.name),
-    [configuredDatabases],
-  )
+  const enabledDatabases = useMemo(() => {
+    const ordered = autoDatabaseOrder
+      ? sortDatabasesForAutoOrder(configuredDatabases, apiKeys, politePoolEmail)
+      : configuredDatabases
+    return ordered.filter(db => db.enabled).map(db => db.name)
+  }, [configuredDatabases, autoDatabaseOrder, apiKeys, politePoolEmail])
   const exclusionEntries = useSettingsStore(s => s.exclusionEntries)
 
   // Narrow subscriptions: whole-map selectors re-rendered the page on every
