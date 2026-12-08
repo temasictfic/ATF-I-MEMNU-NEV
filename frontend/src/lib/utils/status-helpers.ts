@@ -2,7 +2,7 @@
 // (color, icon, label). Single source of truth so ParsingPage, VerificationPage,
 // and the PDF report writer can't drift apart.
 
-import type { VerificationResult } from '../api/types'
+import type { DbCheckEntry, MatchResult, VerificationResult } from '../api/types'
 import { DB_SCORE_HEX, DB_SCORE_RGB, STATUS_HEX, STATUS_RGB } from '../constants/colors'
 import {
   STATUS_HIGH_THRESHOLD,
@@ -57,6 +57,71 @@ export function dbScoreColor(score: number): string {
   if (score >= STATUS_HIGH_THRESHOLD) return DB_SCORE_HEX.high
   if (score >= STATUS_MEDIUM_THRESHOLD) return DB_SCORE_HEX.medium
   return DB_SCORE_HEX.low
+}
+
+export function scoreToBand(score: number): 'high' | 'medium' | 'low' {
+  if (score >= STATUS_HIGH_THRESHOLD) return 'high'
+  if (score >= STATUS_MEDIUM_THRESHOLD) return 'medium'
+  return 'low'
+}
+
+/**
+ * Insert or replace a database's progress entry in `checkedDbs`.
+ *
+ * The backend runs a short-timeout retry pass for DBs that timed out or were
+ * rate-limited on the main pass, broadcasting a second `verify_db_checked`
+ * event for the same database. Replacing in-place keeps one authoritative
+ * entry per database so `.find()` shows the retry's score band instead of
+ * the stale `rate_limited` / `timeout` dot and searched counts don't double.
+ */
+export function upsertDbCheck(
+  checkedDbs: DbCheckEntry[],
+  entry: DbCheckEntry,
+): DbCheckEntry[] {
+  const idx = checkedDbs.findIndex(d => d.name === entry.name)
+  if (idx < 0) return [...checkedDbs, entry]
+  return checkedDbs.map((d, i) => (i === idx ? entry : d))
+}
+
+/**
+ * Reconcile existing `checkedDbs` entries with settled `all_results`.
+ *
+ * Guarantees that any database present in `all_results` with a scored match
+ * displays its score band rather than a stale failure status (e.g. if a retry
+ * event was missed before `verify_source_done`). Only updates entries already
+ * present in `checkedDbs` so it never inflates searched counts or invents
+ * progress dots for cached/non-pipeline databases like Google Scholar.
+ */
+export function reconcileCheckedDbsWithResults(
+  checkedDbs: DbCheckEntry[],
+  allResults: Pick<MatchResult, 'database' | 'score' | 'search_url'>[],
+): DbCheckEntry[] {
+  if (checkedDbs.length === 0 || allResults.length === 0) return checkedDbs
+  const byDb = new Map<string, Pick<MatchResult, 'database' | 'score' | 'search_url'>>()
+  for (const m of allResults) {
+    const existing = byDb.get(m.database)
+    if (!existing || m.score > existing.score) {
+      byDb.set(m.database, m)
+    }
+  }
+  let changed = false
+  const next = checkedDbs.map(entry => {
+    const match = byDb.get(entry.name)
+    if (!match) return entry
+    const band = scoreToBand(match.score)
+    const searchUrl = match.search_url || entry.searchUrl
+    if (entry.status === band && entry.errorMessage === undefined && entry.searchUrl === searchUrl) {
+      return entry
+    }
+    changed = true
+    return {
+      name: entry.name,
+      status: band,
+      searchUrl,
+      errorMessage: undefined,
+    }
+  })
+  return changed ? next : checkedDbs
 }
 
 // --- RGB tuple variants (for pdf-lib export) ---

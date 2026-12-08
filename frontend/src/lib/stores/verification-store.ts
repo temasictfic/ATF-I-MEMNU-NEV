@@ -8,6 +8,7 @@ import { api } from '../api/rest-client'
 import { wsClient } from '../api/ws-client'
 import { POLL_INTERVAL_MS } from '../constants/timings'
 import { sanitizeSourceText } from '../utils/source-text'
+import { reconcileCheckedDbsWithResults, upsertDbCheck } from '../utils/status-helpers'
 import { effectiveTagOn, effectiveDecisionTag, shouldVerifyNonValid } from '../verification/tagState'
 import { computeExclusion } from '../verification/exclusion'
 import { getMuafReasons } from '../verification/muaf-reasons'
@@ -1705,14 +1706,18 @@ export function initVerificationListeners(): () => void {
         if (prev) {
           d.pdf(pdfId)[sourceId] = {
             ...prev,
-            databases_searched: [...prev.databases_searched, dbName],
-            all_results: data.match ? [...prev.all_results, data.match as any] : prev.all_results,
+            databases_searched: prev.databases_searched.includes(dbName)
+              ? prev.databases_searched
+              : [...prev.databases_searched, dbName],
+            all_results: data.match
+              ? [...prev.all_results.filter(m => m.database !== dbName), data.match as any]
+              : prev.all_results,
           }
         }
         const progress = d.progress()
         progress[sourceId] = {
           currentDb: null,
-          checkedDbs: [...(progress[sourceId]?.checkedDbs ?? []), newEntry],
+          checkedDbs: upsertDbCheck(progress[sourceId]?.checkedDbs ?? [], newEntry),
           started: true,
         }
       })
@@ -1745,6 +1750,7 @@ export function initVerificationListeners(): () => void {
           return
         }
 
+        const allResults = (data.all_results as any[]) ?? []
         const existing = d.readPdf(pdfId)?.[sourceId]
         d.pdf(pdfId)[sourceId] = {
           source_id: sourceId,
@@ -1758,7 +1764,7 @@ export function initVerificationListeners(): () => void {
             ?? {},
           url_liveness: (data.url_liveness as Record<string, boolean>) ?? {},
           best_match: data.best_match as any,
-          all_results: (data.all_results as any[]) ?? [],
+          all_results: allResults,
           databases_searched: (data.databases_searched as string[] | undefined)
             ?? existing?.databases_searched
             ?? [],
@@ -1771,7 +1777,10 @@ export function initVerificationListeners(): () => void {
 
         progress[sourceId] = {
           currentDb: null,
-          checkedDbs: progress[sourceId]?.checkedDbs ?? [],
+          checkedDbs: reconcileCheckedDbsWithResults(
+            progress[sourceId]?.checkedDbs ?? [],
+            allResults,
+          ),
         }
         d.recount.add(pdfId)
       })
