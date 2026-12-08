@@ -5,6 +5,7 @@ import errno
 import functools
 import inspect
 import logging
+import time
 from typing import Any
 
 from api.websocket import manager
@@ -13,7 +14,12 @@ from models.source import ParsedSource, SourceRectangle
 from models.verification_result import MatchResult, VerificationResult
 from scrapers.rate_limiter import rate_limiter
 from utils.text_cleaning import strip_source_noise
-from verifiers._http import RateLimitedError, UnauthorizedError
+from verifiers._http import (
+    RateLimitedError,
+    UnauthorizedError,
+    reset_active_outer_timeout,
+    set_active_outer_timeout,
+)
 
 from services.cache_store import (
     merge_into_verify_cache,
@@ -47,6 +53,10 @@ from services.url_checker import check_urls, is_doi_or_arxiv_url
 # source with several timed-out DBs still finishes within a couple of seconds
 # of extra latency in the worst case.
 _RETRY_SEARCH_TIMEOUT_SECONDS = 5
+# Fast-fail timeout cap applied on the main pass while a host is in a
+# consecutive-timeout streak (degraded mode). Still probes every source so
+# recovery is detected immediately, without stalling the whole source slot.
+_DEGRADED_SEARCH_TIMEOUT_SECONDS = 5
 
 # Windows socket/IOCP timeout codes that aiohttp wraps in ClientConnectorError /
 # ClientOSError (which do not inherit from TimeoutError):
@@ -281,6 +291,42 @@ def _db_pacing_fits_retry(db_id: str) -> bool:
         return True
     concurrency = max(1, get_max_concurrent_sources_per_pdf())
     return rate_limiter.rate_for(host) * concurrency <= _RETRY_SEARCH_TIMEOUT_SECONDS
+
+
+def _db_is_degraded(db_id: str) -> bool:
+    """Return True if this DB's host is currently in fast-fail degraded mode."""
+    host = _DB_ID_TO_HOST.get(db_id)
+    if host is None:
+        return False
+    return rate_limiter.is_degraded(host)
+
+
+def _record_db_timeout(db_id: str) -> bool:
+    """Record a timeout for ``db_id``'s host and return its degraded state."""
+    host = _DB_ID_TO_HOST.get(db_id)
+    if host is None:
+        return False
+    return rate_limiter.record_timeout(host)
+
+
+def _record_db_success(db_id: str) -> None:
+    """Clear any timeout streak / fast-fail degradation for ``db_id``'s host."""
+    host = _DB_ID_TO_HOST.get(db_id)
+    if host is not None:
+        rate_limiter.record_success(host)
+
+
+def _has_saturated_match(matches: list[MatchResult]) -> bool:
+    """Return True when any match already proves the citation (score >= 1.0 + matching title).
+
+    Used to skip the extra retry pass once a source already has a saturated
+    match from another DB, regardless of whether Strong-Match early exit is
+    enabled for the main pass.
+    """
+    return any(
+        m.score >= 1.0 and m.match_details.title_similarity >= TITLE_MATCH_THRESHOLD
+        for m in matches
+    )
 
 
 def _is_strong_match(result: MatchResult | None) -> bool:
@@ -556,7 +602,7 @@ async def _verify_source(
         retriable_timeouts = {
             db_id
             for db_id in tier1_results["timeouts"]
-            if _db_pacing_fits_retry(db_id)
+            if _db_pacing_fits_retry(db_id) and not _db_is_degraded(db_id)
         }
         retriable_rate_limited = {
             db_id
@@ -565,7 +611,7 @@ async def _verify_source(
         }
         retry_set = retriable_timeouts | retriable_rate_limited
 
-        if retry_set and not any(_is_strong_match(m) for m in all_matches):
+        if retry_set and not _has_saturated_match(all_matches):
             await manager.send_log(
                 "info",
                 (
@@ -586,6 +632,7 @@ async def _verify_source(
                 _RETRY_SEARCH_TIMEOUT_SECONDS,
                 source_index,
                 restricted_db_ids=retry_set,
+                prior_timeout_seconds=tier1_results.get("timeout_seconds"),
                 job_id=job_id,
             )
             all_matches.extend(retry_results["matches"])
@@ -675,6 +722,7 @@ async def _run_tier1_apis(
     search_timeout: int,
     source_index: int = 0,
     restricted_db_ids: set[str] | None = None,
+    prior_timeout_seconds: dict[str, int] | None = None,
     job_id: str = "",
 ) -> dict[str, Any]:
     """Run Tier 1 API verifiers in parallel.
@@ -717,6 +765,7 @@ async def _run_tier1_apis(
     matches: list[MatchResult] = []
     searched: list[str] = []
     timeouts: list[str] = []  # db_ids whose search timed out — fed to retry pass
+    timeout_seconds: dict[str, int] = {}  # db_id -> actual seconds before timeout
     rate_limited: list[str] = []  # db_ids that returned 429 or hit a parked host
 
     async def emit_skipped(name: str) -> None:
@@ -753,6 +802,15 @@ async def _run_tier1_apis(
                 }
                 api_key_name = api_key_names.get(db_id)
                 api_key = (api_keys.get(api_key_name, "") or "").strip() if api_key_name else None
+                is_retry_call = restricted_db_ids is not None
+                degraded_fast_fail = (not is_retry_call) and _db_is_degraded(db_id)
+                effective_timeout = (
+                    min(search_timeout, _DEGRADED_SEARCH_TIMEOUT_SECONDS)
+                    if degraded_fast_fail
+                    else search_timeout
+                )
+                call_started = time.monotonic()
+                timeout_token = set_active_outer_timeout(effective_timeout)
                 try:
                     await manager.broadcast("verify_db_checking", {
                         "pdf_id": pdf_id, "source_id": source_id, "database": name,
@@ -763,12 +821,13 @@ async def _run_tier1_apis(
                     if _supports_api_key_argument(search_fn):
                         call_kwargs["api_key"] = api_key or None
                     if _supports_timeout_argument(search_fn):
-                        call_kwargs["timeout"] = search_timeout
+                        call_kwargs["timeout"] = effective_timeout
                     result = await asyncio.wait_for(
                         search_fn(parsed, **call_kwargs),
-                        timeout=search_timeout,
+                        timeout=effective_timeout,
                     )
 
+                    _record_db_success(db_id)
                     searched.append(name)
                     score = result.score if result is not None else 0.0
                     found = score >= STATUS_MEDIUM_THRESHOLD
@@ -787,9 +846,27 @@ async def _run_tier1_apis(
                     if result and result.score > 0:
                         matches.append(result)
                 except asyncio.TimeoutError:
+                    _record_db_timeout(db_id)
+                    elapsed = time.monotonic() - call_started
+                    shown_sec = (
+                        max(1, min(effective_timeout, round(elapsed)))
+                        if elapsed >= 1.0
+                        else effective_timeout
+                    )
+                    timeout_seconds[db_id] = shown_sec
+                    if (
+                        is_retry_call
+                        and prior_timeout_seconds
+                        and db_id in prior_timeout_seconds
+                    ):
+                        timeout_msg = f"Timeout after {prior_timeout_seconds[db_id]}s (retry {shown_sec}s)"
+                    elif degraded_fast_fail:
+                        timeout_msg = f"Timeout after {shown_sec}s (fast-fail)"
+                    else:
+                        timeout_msg = f"Timeout after {shown_sec}s"
                     searched.append(name)
                     timeouts.append(db_id)
-                    await manager.send_log("warning", f"{name} timed out",
+                    await manager.send_log("warning", f"{name} timed out ({timeout_msg})",
                                           pdf_id=pdf_id, source_id=source_id, database=name)
                     await manager.broadcast("verify_db_checked", {
                         "pdf_id": pdf_id,
@@ -797,7 +874,7 @@ async def _run_tier1_apis(
                         "database": name,
                         "found": False,
                         "db_status": "timeout",
-                        "error_message": f"Timeout after {search_timeout}s",
+                        "error_message": timeout_msg,
                         "search_url": fallback_url,
                         "job_id": job_id,
                     })
@@ -843,6 +920,23 @@ async def _run_tier1_apis(
                 except Exception as e:  # noqa: BLE001
                     searched.append(name)
                     if _is_timeout_error(e):
+                        _record_db_timeout(db_id)
+                        elapsed = time.monotonic() - call_started
+                        shown_sec = (
+                            max(1, min(effective_timeout, round(elapsed)))
+                            if elapsed >= 1.0
+                            else effective_timeout
+                        )
+                        timeout_seconds[db_id] = shown_sec
+                        conn_msg = (
+                            f"Connection timed out (retry {shown_sec}s)"
+                            if (
+                                is_retry_call
+                                and prior_timeout_seconds
+                                and db_id in prior_timeout_seconds
+                            )
+                            else "Connection timed out"
+                        )
                         timeouts.append(db_id)
                         await manager.send_log(
                             "warning",
@@ -857,7 +951,7 @@ async def _run_tier1_apis(
                             "database": name,
                             "found": False,
                             "db_status": "timeout",
-                            "error_message": "Connection timed out",
+                            "error_message": conn_msg,
                             "search_url": fallback_url,
                             "job_id": job_id,
                         })
@@ -874,6 +968,8 @@ async def _run_tier1_apis(
                             "search_url": fallback_url,
                             "job_id": job_id,
                         })
+                finally:
+                    reset_active_outer_timeout(timeout_token)
         except asyncio.CancelledError:
             # Only emit a "skipped" dot when cancelled by a strong-match
             # short-circuit, not when the user clicked Stop or deleted the source.
@@ -932,6 +1028,7 @@ async def _run_tier1_apis(
         "matches": matches,
         "searched": searched,
         "timeouts": timeouts,
+        "timeout_seconds": timeout_seconds,
         "rate_limited": rate_limited,
     }
 
