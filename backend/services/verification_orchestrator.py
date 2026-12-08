@@ -24,6 +24,7 @@ from services.match_scorer import (
     determine_verification_status,
     score_to_band,
 )
+from services.db_scheduler import build_execution_plan, partition_verifiers
 from services.scoring_constants import (
     LOW_PARSE_CONFIDENCE_THRESHOLD,
     STATUS_MEDIUM_THRESHOLD,
@@ -32,6 +33,7 @@ from services.scoring_constants import (
 from services.search_settings import (
     get_max_concurrent_apis,
     get_max_concurrent_sources_per_pdf,
+    get_polite_pool_email,
     get_search_timeout_seconds,
 )
 from services.search_urls import build_google_urls, build_search_url
@@ -685,40 +687,58 @@ async def _run_tier1_apis(
     retry phase without re-deriving that state from event logs.
     """
     verifier_registry = _verifier_registry()
+    app_settings = get_current_settings()
 
-    # Build verifier list in the order defined by user settings. The
-    # optional ``restricted_db_ids`` filter is how the retry pass asks
-    # for a subset — rotation still applies so retries inherit the same
-    # burst-spreading behaviour as the main pass.
-    verifiers = []
-    for db_id in enabled_db_configs:
-        if restricted_db_ids is not None and db_id not in restricted_db_ids:
-            continue
-        entry = verifier_registry.get(db_id)
-        if entry:
-            verifiers.append((db_id, entry[0], entry[1]))
+    # Pre-flight filter: exclude databases that cannot produce a hit for this
+    # source (key-less WoS/BASE, ID-less arXiv) so they never consume a Top-5
+    # slot or distort rotation/stage sizing.
+    active, pre_skipped = partition_verifiers(
+        enabled_db_configs,
+        verifier_registry,
+        parsed,
+        api_keys,
+        restricted_db_ids=restricted_db_ids,
+    )
 
-    # Rotate by source index so concurrent sources start on different DBs,
-    # avoiding per-DB rate-limit bursts from lockstep traversal.
-    #
-    # Stride matters: with the default 3 concurrent sources and a 5-slot
-    # per-source API semaphore, a stride of 1 leaves the *middle* third of
-    # the database list inside every source's first window, so those DBs
-    # get hit three times simultaneously while the DBs at the ends of the
-    # list sit idle. Using stride = ⌊N / concurrency⌋ spaces the starting
-    # positions evenly across the list, which flattens the initial-burst
-    # distribution to a maximum of 2 concurrent hits per DB (the pigeonhole
-    # lower bound: 3 sources × 5 slots = 15 calls over 9 DBs = 1.67 avg).
-    if verifiers:
-        concurrency = max(1, get_max_concurrent_sources_per_pdf())
-        stride = max(1, len(verifiers) // concurrency)
-        offset = (source_index * stride) % len(verifiers)
-        verifiers = verifiers[offset:] + verifiers[:offset]
+    stages = build_execution_plan(
+        active,
+        parsed,
+        api_keys,
+        get_polite_pool_email(),
+        strong_match_enabled=bool(app_settings.strong_match_enabled),
+        auto_order=bool(app_settings.auto_database_order),
+        source_index=source_index,
+        concurrency=max(1, get_max_concurrent_sources_per_pdf()),
+        max_concurrent_apis=max(1, get_max_concurrent_apis()),
+        is_retry=restricted_db_ids is not None,
+        is_parked_fn=lambda db_id: not _db_park_cleared(db_id),
+    )
 
     matches: list[MatchResult] = []
     searched: list[str] = []
     timeouts: list[str] = []  # db_ids whose search timed out — fed to retry pass
     rate_limited: list[str] = []  # db_ids that returned 429 or hit a parked host
+
+    async def emit_skipped(name: str) -> None:
+        if name in searched:
+            return
+        searched.append(name)
+        fallback_url = build_search_url(name, _query_for(parsed))
+        try:
+            await asyncio.shield(manager.broadcast("verify_db_checked", {
+                "pdf_id": pdf_id,
+                "source_id": source_id,
+                "database": name,
+                "found": False,
+                "db_status": "skipped",
+                "search_url": fallback_url,
+                "job_id": job_id,
+            }))
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    for _db_id, name, _fn in pre_skipped:
+        await emit_skipped(name)
 
     async def run_verifier(db_id: str, name: str, search_fn: Any):
         fallback_url = build_search_url(name, _query_for(parsed))
@@ -857,64 +877,56 @@ async def _run_tier1_apis(
         except asyncio.CancelledError:
             # Only emit a "skipped" dot when cancelled by a strong-match
             # short-circuit, not when the user clicked Stop or deleted the source.
-            if short_circuited and name not in searched:
-                searched.append(name)
-                try:
-                    await asyncio.shield(manager.broadcast("verify_db_checked", {
-                        "pdf_id": pdf_id,
-                        "source_id": source_id,
-                        "database": name,
-                        "found": False,
-                        "db_status": "skipped",
-                        "search_url": fallback_url,
-                        "job_id": job_id,
-                    }))
-                except Exception:  # noqa: BLE001, S110
-                    pass
+            if short_circuited:
+                await emit_skipped(name)
             raise
 
-    # Create all verifier tasks up front, then walk as_completed so we can
-    # inspect results as they land and short-circuit when one verifier
-    # returns a strong DOI-exact match. Siblings still in flight get
-    # cancelled, their CancelledError handlers emit "skipped" dots, and
-    # the finally block gathers them so cleanup completes before we
-    # return. On ambiguous sources no verifier crosses the threshold
-    # and every task runs to normal completion, exactly like before.
+    # Walk stages sequentially; within each stage launch all verifiers in
+    # parallel (bounded by api_semaphore) and walk as_completed so a strong
+    # match immediately cancels siblings in the current stage and skips all
+    # later stages without spending a single HTTP call or quota token on them.
     short_circuited = False
-    tasks = [
-        asyncio.create_task(run_verifier(db_id, name, fn))
-        for db_id, name, fn in verifiers
-    ]
     current = asyncio.current_task()
-    try:
-        for fut in asyncio.as_completed(tasks):
-            try:
-                await fut
-            except asyncio.CancelledError:
-                # Propagate external cancellation of the outer source task
-                # immediately; only swallow CancelledError from a cancelled
-                # child task (short-circuit).
-                if current is not None and current.cancelling() > 0:
-                    raise
-            except Exception:  # noqa: BLE001, S110
-                # Other exceptions are already handled inside run_verifier
-                # (they broadcast their own error/timeout/rate_limited
-                # events). Don't let them break the as_completed walk.
-                pass
+    for stage_idx, stage in enumerate(stages):
+        tasks = [
+            asyncio.create_task(run_verifier(db_id, name, fn))
+            for db_id, name, fn in stage
+        ]
+        try:
+            for fut in asyncio.as_completed(tasks):
+                try:
+                    await fut
+                except asyncio.CancelledError:
+                    # Propagate external cancellation of the outer source task
+                    # immediately; only swallow CancelledError from a cancelled
+                    # child task (short-circuit).
+                    if current is not None and current.cancelling() > 0:
+                        raise
+                except Exception:  # noqa: BLE001, S110
+                    # Other exceptions are already handled inside run_verifier
+                    # (they broadcast their own error/timeout/rate_limited
+                    # events). Don't let them break the as_completed walk.
+                    pass
 
-            if any(_is_strong_match(m) for m in matches):
-                short_circuited = True
-                for t in tasks:
-                    if not t.done():
-                        t.cancel()
-                break
-    finally:
-        # Cancel any still-running verifier tasks (e.g. on outer cancellation)
-        # and wait for them to finish cleanup before returning.
-        for t in tasks:
-            if not t.done():
-                t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+                if any(_is_strong_match(m) for m in matches):
+                    short_circuited = True
+                    for t in tasks:
+                        if not t.done():
+                            t.cancel()
+                    break
+        finally:
+            # Cancel any still-running verifier tasks (e.g. on outer cancellation)
+            # and wait for them to finish cleanup before returning or advancing.
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        if short_circuited:
+            for remaining_stage in stages[stage_idx + 1:]:
+                for _db_id, name, _fn in remaining_stage:
+                    await emit_skipped(name)
+            break
 
     return {
         "matches": matches,

@@ -10,6 +10,7 @@ import {
 import styles from './SettingsPage.module.css'
 import { hostAPI } from '../../host/bridge'
 import { api } from '../../api/rest-client'
+import { sortDatabasesForAutoOrder } from '../../utils/database-order'
 
 interface NumberSettingInputProps {
   value: number
@@ -390,82 +391,120 @@ export default function SettingsPage() {
             </div>
           </div>
 
+          <div className={styles['setting-row']}>
+            <div className={styles['setting-info']}>
+              <span className={styles['setting-label']}>{t('settings.databases.autoOrderLabel')}</span>
+              <span className={styles['setting-desc']}>{t('settings.databases.autoOrderDesc')}</span>
+            </div>
+            <label className={styles['db-toggle']}>
+              <input
+                type="checkbox"
+                checked={settings.auto_database_order ?? true}
+                onChange={e => updateSetting('auto_database_order', e.target.checked)}
+              />
+              <span className={styles['toggle-track']}><span className={styles['toggle-thumb']} /></span>
+            </label>
+          </div>
+
           <div className={styles['db-list']}>
-            {settings.databases.map((db, i) => {
-              const rowClass = [
-                styles['db-row'],
-                dragDbId === db.id ? styles['db-row-dragging'] : '',
-                dragOverDbId === db.id && dragDbId !== db.id ? styles['db-row-over'] : '',
-              ]
-                .filter(Boolean)
-                .join(' ')
-              return (
-                <div
-                  key={db.id}
-                  className={rowClass}
-                  draggable
-                  onDragStart={e => {
-                    setDragDbId(db.id)
-                    e.dataTransfer.effectAllowed = 'move'
-                    // Required by Firefox to actually start a drag; the value is unused.
-                    e.dataTransfer.setData('text/plain', db.id)
-                  }}
-                  onDragOver={e => {
-                    if (!dragDbId) return
-                    e.preventDefault()
-                    e.dataTransfer.dropEffect = 'move'
-                    if (dragOverDbId !== db.id) setDragOverDbId(db.id)
-                  }}
-                  onDragLeave={e => {
-                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
-                    setDragOverDbId(prev => (prev === db.id ? null : prev))
-                  }}
-                  onDrop={e => {
-                    e.preventDefault()
-                    if (dragDbId && dragDbId !== db.id) {
-                      const from = settings.databases.findIndex(x => x.id === dragDbId)
-                      const to = settings.databases.findIndex(x => x.id === db.id)
-                      if (from >= 0 && to >= 0) reorderDatabases(from, to)
-                    }
-                    setDragDbId(null)
-                    setDragOverDbId(null)
-                  }}
-                  onDragEnd={() => {
-                    setDragDbId(null)
-                    setDragOverDbId(null)
-                  }}
-                >
-                  <span className={styles['db-order']}>{i + 1}</span>
-                  <span
-                    className={styles['db-drag-handle']}
-                    title={t('settings.databases.dragHandle')}
-                    aria-label={`${t('settings.databases.dragHandle')}: ${db.name}`}
+            {(() => {
+              const autoOrder = settings.auto_database_order ?? true
+              const displayedDatabases = autoOrder
+                ? sortDatabasesForAutoOrder(
+                    settings.databases,
+                    settings.api_keys,
+                    settings.polite_pool_email,
+                  )
+                : settings.databases
+              return displayedDatabases.map((db, i) => {
+                const rowClass = [
+                  styles['db-row'],
+                  !autoOrder && dragDbId === db.id ? styles['db-row-dragging'] : '',
+                  !autoOrder && dragOverDbId === db.id && dragDbId !== db.id ? styles['db-row-over'] : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+                return (
+                  <div
+                    key={db.id}
+                    className={rowClass}
+                    draggable={!autoOrder}
+                    onDragStart={e => {
+                      if (autoOrder) return
+                      setDragDbId(db.id)
+                      e.dataTransfer.effectAllowed = 'move'
+                      // Required by Firefox to actually start a drag; the value is unused.
+                      e.dataTransfer.setData('text/plain', db.id)
+                    }}
+                    onDragOver={e => {
+                      if (autoOrder || !dragDbId) return
+                      e.preventDefault()
+                      e.dataTransfer.dropEffect = 'move'
+                      if (dragOverDbId !== db.id) setDragOverDbId(db.id)
+                    }}
+                    onDragLeave={e => {
+                      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+                      setDragOverDbId(prev => (prev === db.id ? null : prev))
+                    }}
+                    onDrop={e => {
+                      e.preventDefault()
+                      if (!autoOrder && dragDbId && dragDbId !== db.id) {
+                        const from = settings.databases.findIndex(x => x.id === dragDbId)
+                        const to = settings.databases.findIndex(x => x.id === db.id)
+                        if (from >= 0 && to >= 0) reorderDatabases(from, to)
+                      }
+                      setDragDbId(null)
+                      setDragOverDbId(null)
+                    }}
+                    onDragEnd={() => {
+                      setDragDbId(null)
+                      setDragOverDbId(null)
+                    }}
                   >
-                    <svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true">
-                      <circle cx="3" cy="3" r="1.3" fill="currentColor" />
-                      <circle cx="7" cy="3" r="1.3" fill="currentColor" />
-                      <circle cx="3" cy="8" r="1.3" fill="currentColor" />
-                      <circle cx="7" cy="8" r="1.3" fill="currentColor" />
-                      <circle cx="3" cy="13" r="1.3" fill="currentColor" />
-                      <circle cx="7" cy="13" r="1.3" fill="currentColor" />
-                    </svg>
-                  </span>
-                  <label className={styles['db-toggle']}>
-                    <input type="checkbox" checked={db.enabled} onChange={() => toggleDatabase(db.id)} />
-                    <span className={styles['toggle-track']}><span className={styles['toggle-thumb']} /></span>
-                  </label>
-                  <div className={styles['db-info']}>
-                    <span className={styles['db-name']}>{db.name}</span>
-                    <span className={styles['db-type']}>
-                      {t(`settings.databases.descriptions.${db.id}`, { defaultValue: '' })}
+                    <span className={styles['db-order']}>{i + 1}</span>
+                    <span
+                      className={
+                        autoOrder
+                          ? `${styles['db-drag-handle']} ${styles['db-drag-handle-disabled']}`
+                          : styles['db-drag-handle']
+                      }
+                      title={
+                        autoOrder
+                          ? t('settings.databases.autoOrderLocked')
+                          : t('settings.databases.dragHandle')
+                      }
+                      aria-label={
+                        autoOrder
+                          ? `${t('settings.databases.autoOrderLocked')}: ${db.name}`
+                          : `${t('settings.databases.dragHandle')}: ${db.name}`
+                      }
+                    >
+                      <svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true">
+                        <circle cx="3" cy="3" r="1.3" fill="currentColor" />
+                        <circle cx="7" cy="3" r="1.3" fill="currentColor" />
+                        <circle cx="3" cy="8" r="1.3" fill="currentColor" />
+                        <circle cx="7" cy="8" r="1.3" fill="currentColor" />
+                        <circle cx="3" cy="13" r="1.3" fill="currentColor" />
+                        <circle cx="7" cy="13" r="1.3" fill="currentColor" />
+                      </svg>
                     </span>
+                    <label className={styles['db-toggle']}>
+                      <input type="checkbox" checked={db.enabled} onChange={() => toggleDatabase(db.id)} />
+                      <span className={styles['toggle-track']}><span className={styles['toggle-thumb']} /></span>
+                    </label>
+                    <div className={styles['db-info']}>
+                      <span className={styles['db-name']}>{db.name}</span>
+                      <span className={styles['db-type']}>
+                        {t(`settings.databases.descriptions.${db.id}`, { defaultValue: '' })}
+                      </span>
+                    </div>
+                    {!defaultDatabaseIds.has(db.id) && (
+                      <button className={styles['db-remove']} onClick={() => removeDatabase(db.id)} title={t('settings.databases.removeTitle')}>&#10005;</button>
+                    )}
                   </div>
-                  {!defaultDatabaseIds.has(db.id) && (
-                    <button className={styles['db-remove']} onClick={() => removeDatabase(db.id)} title={t('settings.databases.removeTitle')}>&#10005;</button>
-                  )}
-                </div>
-              )
-            })}
+                )
+              })
+            })()}
           </div>
         </section>
 

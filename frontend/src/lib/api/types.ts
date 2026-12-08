@@ -144,6 +144,7 @@ export interface AppSettings {
   max_concurrent_sources_per_pdf: number
   auto_scholar_after_verify?: boolean
   strong_match_enabled?: boolean
+  auto_database_order?: boolean
   report_include_bibliographic?: boolean
   language?: 'tr' | 'en'
   auto_callout_text_fabricated?: string

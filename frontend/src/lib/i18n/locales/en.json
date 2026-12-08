@@ -35,7 +35,10 @@
     },
     "databases": {
       "title": "Search Databases",
-      "description": "Enable or disable databases and drag to reorder. Databases search first in this order and lists",
+      "description": "Enable or disable databases and choose automatic or manual search priority",
+      "autoOrderLabel": "Auto-Optimize Order by API Keys",
+      "autoOrderDesc": "Automatically prioritizes fast, keyed databases and protects low-quota APIs; disable to drag-and-drop manually",
+      "autoOrderLocked": "Disable Auto-Optimize Order to drag manually",
       "dragHandle": "Drag to reorder",
       "removeTitle": "Remove",
       "descriptions": {

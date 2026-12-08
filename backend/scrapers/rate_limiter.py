@@ -98,6 +98,14 @@ class RateLimiter:
             # TRDizin (TÜBİTAK ULAKBİM): pace polite requests to 2 req/s to
             # avoid unpaced concurrent bursts against search.trdizin.gov.tr.
             "search.trdizin.gov.tr": 0.5,
+            # BASE HTTP Interface v1.29 documents a 1 req/s ceiling.
+            # Previously fell through to _default_rate (2.0 s), doubling
+            # multi-variant latency under concurrent verification.
+            "api.base-search.net": 1.0,
+            # Web of Science Starter Free Trial allows 1 req/s (50 req/day).
+            # Institutional keys override this to 0.21 s (~4.76 req/s) via
+            # acquire(rate=_wos_pace_seconds()).
+            "api.clarivate.com": 1.0,
         }
         self._default_rate = 2.0
 

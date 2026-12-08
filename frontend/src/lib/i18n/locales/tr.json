@@ -35,7 +35,10 @@
     },
     "databases": {
       "title": "Arama Veritabanları",
-      "description": "Veritabanlarını etkinleştirin veya devre dışı bırakın ve sırayı değiştirmek için sürükleyin. Veritabanları bu sırayla aranır ve listelenir",
+      "description": "Veritabanlarını etkinleştirin veya devre dışı bırakın ve otomatik ya da elle sıralama seçin",
+      "autoOrderLabel": "API Anahtarlarına Göre Otomatik Sırala",
+      "autoOrderDesc": "Hızlı ve anahtarlı veritabanlarını öne alır, düşük kotalı API'leri korur; elle sürükleyip sıralamak için kapatın",
+      "autoOrderLocked": "Elle sıralamak için Otomatik Sıralamayı kapatın",
       "dragHandle": "Sıralamak için sürükleyin",
       "removeTitle": "Kaldır",
       "descriptions": {

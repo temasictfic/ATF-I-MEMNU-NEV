@@ -48,6 +48,11 @@ class AppSettings(BaseModel):
     # (>= 1.0) with a plausible title. Off → every enabled DB is always
     # queried, even when an early result already proves the citation.
     strong_match_enabled: bool = False
+    # When True, the verification orchestrator automatically orders enabled
+    # databases based on configured API keys, polite-pool email, rate limits,
+    # and per-source signals (DOI / arXiv ID) rather than the static manual
+    # list order. Turning it off honours the user's drag-and-drop order.
+    auto_database_order: bool = True
     # Persisted only — frontend-driven. The renderer decides whether to render
     # the "Bibliographic details" block in best-match cards on the verification
     # report PDF.
