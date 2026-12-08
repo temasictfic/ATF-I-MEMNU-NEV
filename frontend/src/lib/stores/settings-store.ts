@@ -235,7 +235,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     search_timeout: 20,
     max_concurrent_apis: 5,
     max_concurrent_sources_per_pdf: 3,
-    strong_match_enabled: false,
+    strong_match_enabled: true,
     auto_database_order: true,
     language: 'tr',
     auto_callout_text_fabricated: 'Literatürde bulunmamaktadır.',

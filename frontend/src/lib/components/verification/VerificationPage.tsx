@@ -114,7 +114,7 @@ export default function VerificationPage() {
   const autoDatabaseOrder = useSettingsStore(s => s.settings.auto_database_order ?? true)
   const apiKeys = useSettingsStore(s => s.settings.api_keys)
   const politePoolEmail = useSettingsStore(s => s.settings.polite_pool_email)
-  const strongMatchEnabled = useSettingsStore(s => s.settings.strong_match_enabled ?? false)
+  const strongMatchEnabled = useSettingsStore(s => s.settings.strong_match_enabled ?? true)
   const updateSetting = useSettingsStore(s => s.updateSetting)
   const enabledDatabases = useMemo(() => {
     const ordered = autoDatabaseOrder

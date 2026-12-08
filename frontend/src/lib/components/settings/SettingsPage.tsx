@@ -847,7 +847,7 @@ export default function SettingsPage() {
               <span className={styles['setting-desc']}>{t('settings.search.strongMatchDesc')}</span>
             </div>
             <label className={styles['db-toggle']}>
-              <input type="checkbox" checked={settings.strong_match_enabled ?? false}
+              <input type="checkbox" checked={settings.strong_match_enabled ?? true}
                 onChange={e => updateSetting('strong_match_enabled', e.target.checked)} />
               <span className={styles['toggle-track']}>
                 <span className={styles['toggle-thumb']} />

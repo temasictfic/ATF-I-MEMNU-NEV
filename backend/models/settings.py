@@ -47,7 +47,7 @@ class AppSettings(BaseModel):
     # verifiers as soon as one of them returns a saturated composite score
     # (>= 1.0) with a plausible title. Off → every enabled DB is always
     # queried, even when an early result already proves the citation.
-    strong_match_enabled: bool = False
+    strong_match_enabled: bool = True
     # When True, the verification orchestrator automatically orders enabled
     # databases based on configured API keys, polite-pool email, rate limits,
     # and per-source signals (DOI / arXiv ID) rather than the static manual
