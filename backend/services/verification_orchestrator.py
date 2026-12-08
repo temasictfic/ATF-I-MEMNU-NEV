@@ -1,6 +1,7 @@
 """Orchestrate parallel verification of sources across multiple academic databases."""
 
 import asyncio
+import errno
 import functools
 import inspect
 import logging
@@ -44,6 +45,36 @@ from services.url_checker import check_urls, is_doi_or_arxiv_url
 # source with several timed-out DBs still finishes within a couple of seconds
 # of extra latency in the worst case.
 _RETRY_SEARCH_TIMEOUT_SECONDS = 5
+
+# Windows socket/IOCP timeout codes that aiohttp wraps in ClientConnectorError /
+# ClientOSError (which do not inherit from TimeoutError):
+# - 121 (ERROR_SEM_TIMEOUT): "The semaphore timeout period has expired"
+# - 10060 (WSAETIMEDOUT): Winsock connection timed out
+_WIN_TIMEOUT_ERRORS = frozenset({121, 10060})
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    """Return True if ``exc`` is or wraps an OS-level socket/connect timeout."""
+    stack: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        obj_id = id(cur)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        if isinstance(cur, (asyncio.TimeoutError, TimeoutError)):
+            return True
+        if isinstance(cur, OSError):
+            if getattr(cur, "winerror", None) in _WIN_TIMEOUT_ERRORS:
+                return True
+            if cur.errno in (errno.ETIMEDOUT, 10060):
+                return True
+        for attr in ("os_error", "__cause__"):
+            nested = getattr(cur, attr, None)
+            if isinstance(nested, BaseException):
+                stack.append(nested)
+    return False
 
 
 # Map DB id → rate-limiter host, used to check park state when deciding
@@ -791,18 +822,38 @@ async def _run_tier1_apis(
                     })
                 except Exception as e:  # noqa: BLE001
                     searched.append(name)
-                    await manager.send_log("warning", f"{name} search failed: {e}",
-                                          pdf_id=pdf_id, source_id=source_id, database=name)
-                    await manager.broadcast("verify_db_checked", {
-                        "pdf_id": pdf_id,
-                        "source_id": source_id,
-                        "database": name,
-                        "found": False,
-                        "db_status": "error",
-                        "error_message": str(e)[:200],
-                        "search_url": fallback_url,
-                        "job_id": job_id,
-                    })
+                    if _is_timeout_error(e):
+                        timeouts.append(db_id)
+                        await manager.send_log(
+                            "warning",
+                            f"{name} timed out: {e}",
+                            pdf_id=pdf_id,
+                            source_id=source_id,
+                            database=name,
+                        )
+                        await manager.broadcast("verify_db_checked", {
+                            "pdf_id": pdf_id,
+                            "source_id": source_id,
+                            "database": name,
+                            "found": False,
+                            "db_status": "timeout",
+                            "error_message": "Connection timed out",
+                            "search_url": fallback_url,
+                            "job_id": job_id,
+                        })
+                    else:
+                        await manager.send_log("warning", f"{name} search failed: {e}",
+                                              pdf_id=pdf_id, source_id=source_id, database=name)
+                        await manager.broadcast("verify_db_checked", {
+                            "pdf_id": pdf_id,
+                            "source_id": source_id,
+                            "database": name,
+                            "found": False,
+                            "db_status": "error",
+                            "error_message": str(e)[:200],
+                            "search_url": fallback_url,
+                            "job_id": job_id,
+                        })
         except asyncio.CancelledError:
             # Only emit a "skipped" dot when cancelled by a strong-match
             # short-circuit, not when the user clicked Stop or deleted the source.

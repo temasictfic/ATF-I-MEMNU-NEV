@@ -619,3 +619,75 @@ def test_backfill_missing_journal_uses_regex_then_publisher() -> None:
     filled_pub = _backfill_missing_journal(ner_pub, raw_book)
     assert filled_pub.journal == "MIT Press"
     assert filled_pub.parse_confidence == 0.60
+
+
+def test_is_timeout_error_detects_os_connect_timeouts() -> None:
+    import errno
+    import aiohttp
+    from aiohttp.client_reqrep import ConnectionKey
+
+    key = ConnectionKey("openlibrary.org", 443, True, True, None, None, None)
+
+    # Windows ERROR_SEM_TIMEOUT (121) wrapped in ClientConnectorError
+    sem_err = OSError(None, "Semafor zaman aşımı süresi geçildi", None, 121)
+    assert orch._is_timeout_error(aiohttp.ClientConnectorError(key, sem_err))
+
+    # POSIX / Winsock ETIMEDOUT wrapped in ClientOSError
+    assert orch._is_timeout_error(aiohttp.ClientOSError(errno.ETIMEDOUT, "Connection timed out"))
+
+    # Non-timeout connector errors stay classified as errors
+    refused = ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
+    assert not orch._is_timeout_error(aiohttp.ClientConnectorError(key, refused))
+    assert not orch._is_timeout_error(ValueError("bad payload"))
+
+
+def test_connect_timeout_classified_as_timeout_and_queued_for_retry(monkeypatch, events) -> None:
+    import aiohttp
+    from aiohttp.client_reqrep import ConnectionKey
+    from models.settings import DatabaseConfig
+    from models.source import ParsedSource
+
+    key = ConnectionKey("openlibrary.org", 443, True, True, None, None, None)
+
+    async def fail_sem_timeout(parsed):
+        raise aiohttp.ClientConnectorError(
+            key, OSError(None, "Semafor zaman aşımı süresi geçildi", None, 121)
+        )
+
+    async def fail_refused(parsed):
+        raise aiohttp.ClientConnectorError(key, ConnectionRefusedError(111, "Connection refused"))
+
+    monkeypatch.setattr(
+        orch,
+        "_verifier_registry",
+        lambda: {
+            "open_library": ("Open Library", fail_sem_timeout),
+            "crossref": ("Crossref", fail_refused),
+        },
+    )
+
+    parsed = ParsedSource(raw_text="Author (2020). Book Title.", title="Book Title")
+    enabled = {
+        "open_library": DatabaseConfig(id="open_library", name="Open Library", enabled=True),
+        "crossref": DatabaseConfig(id="crossref", name="Crossref", enabled=True),
+    }
+
+    async def run():
+        return await orch._run_tier1_apis(
+            "p" * 16,
+            "s1",
+            parsed,
+            {},
+            enabled,
+            asyncio.Semaphore(5),
+            20,
+            job_id="job-timeout",
+        )
+
+    res = asyncio.run(run())
+    assert res["timeouts"] == ["open_library"]
+
+    checked = {d["database"]: d for t, d in events if t == "verify_db_checked"}
+    assert checked["Open Library"]["db_status"] == "timeout"
+    assert checked["Open Library"]["error_message"] == "Connection timed out"
+    assert checked["Crossref"]["db_status"] == "error"
