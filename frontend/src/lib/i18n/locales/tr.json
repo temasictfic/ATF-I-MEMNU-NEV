@@ -414,6 +414,8 @@
       "title": "Başlık benzerliği %85'in altında"
     },
     "exportPdf": "Doğrulama Sonuçlarını PDF'e Aktar",
+    "strongMatchEnable": "Güçlü Eşleşme Erken Çıkışı Etkinleştir",
+    "strongMatchDisable": "Güçlü Eşleşme Erken Çıkışı Kapat",
     "hideValid": "Geçerli harici göster",
     "showAllCards": "Tüm kartları göster",
     "exportPdfRunning": "Doğrulama sürerken dışa aktarma devre dışı",

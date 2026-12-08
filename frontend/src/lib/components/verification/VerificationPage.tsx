@@ -110,6 +110,8 @@ export default function VerificationPage() {
 
   const sourcesByPdf = useSourcesStore(s => s.sourcesByPdf)
   const configuredDatabases = useSettingsStore(s => s.settings.databases)
+  const strongMatchEnabled = useSettingsStore(s => s.settings.strong_match_enabled ?? false)
+  const updateSetting = useSettingsStore(s => s.updateSetting)
   const enabledDatabases = useMemo(
     () => configuredDatabases.filter(db => db.enabled).map(db => db.name),
     [configuredDatabases],
@@ -2593,6 +2595,18 @@ export default function VerificationPage() {
               </div>
               <div className={styles['toolbar-center']}>
                 <div className={styles['toolbar-search-wrap']}>
+                  <button
+                    type="button"
+                    className={`${styles['search-turbo-btn']} ${strongMatchEnabled ? styles['search-turbo-btn-active'] : ''}`}
+                    onClick={() => updateSetting('strong_match_enabled', !strongMatchEnabled)}
+                    aria-pressed={strongMatchEnabled}
+                    title={strongMatchEnabled ? t('verification.strongMatchDisable') : t('verification.strongMatchEnable')}
+                    aria-label={strongMatchEnabled ? t('verification.strongMatchDisable') : t('verification.strongMatchEnable')}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill={strongMatchEnabled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                    </svg>
+                  </button>
                   <input
                     type="text"
                     className={styles['toolbar-search']}

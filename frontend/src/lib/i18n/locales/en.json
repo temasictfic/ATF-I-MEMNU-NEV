@@ -414,6 +414,8 @@
       "title": "Title similarity is below 85%"
     },
     "exportPdf": "Export Verification Results to PDF",
+    "strongMatchEnable": "Enable Strong-Match Early Exit",
+    "strongMatchDisable": "Disable Strong-Match Early Exit",
     "hideValid": "Show all except Valid",
     "showAllCards": "Show all cards",
     "exportPdfRunning": "Export disabled while verification is running",
