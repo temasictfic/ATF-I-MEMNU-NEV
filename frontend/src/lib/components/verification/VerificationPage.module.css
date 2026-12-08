@@ -1242,6 +1242,27 @@
   gap: 4px;
 }
 
+@keyframes match-card-slide-next {
+  from { opacity: 0.45; transform: translateX(14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes match-card-slide-prev {
+  from { opacity: 0.45; transform: translateX(-14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.match-card-slide-next {
+  animation: match-card-slide-next 0.16s ease-out;
+}
+.match-card-slide-prev {
+  animation: match-card-slide-prev 0.16s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .match-card-slide-next,
+  .match-card-slide-prev {
+    animation: none;
+  }
+}
+
 /* Carousel dots: one per per-DB result. Each non-best dot is tinted by
    its own score (green/amber/red) via inline style; the ".best" dot
    keeps its gold gradient regardless of score so the canonical winner
