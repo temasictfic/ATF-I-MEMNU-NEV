@@ -1,6 +1,7 @@
 """Crossref API verifier - DOI lookup and bibliographic search."""
 
 import asyncio
+import contextvars
 import re
 import time
 from typing import Any
@@ -26,9 +27,10 @@ from verifiers._http import (
     RateLimitedError,
     UpstreamError,
     build_headers,
+    build_request_timeout,
     check_parked_url,
-    check_rate_limit,
     get_session,
+    parse_retry_after,
     raise_for_unexpected_status,
     read_json_dict,
     select_best_match,
@@ -43,6 +45,19 @@ _HOST = "api.crossref.org"
 # headroom for Cloudflare's burst shaping without tripping 429s. The
 # anonymous path defers to the limiter's conservative 1.0 s default.
 _POLITE_POOL_PACE_SECONDS = 0.35
+# Single-record DOI lookups hit Crossref's lighter ``single`` pools
+# (5 req/s anonymous, 10 req/s polite) while still serialized to 1 in-flight
+# request by ``rate_limiter.concurrency_slot``.
+_DOI_ANON_PACE_SECONDS = 0.25
+_DOI_POLITE_PACE_SECONDS = 0.15
+# Inline retry policy for Crossref's transient edge 429s (empty body, no
+# Retry-After, 1 s rate-limit bucket). Only sustained 429s across retries —
+# or an explicit long Retry-After — park the host globally.
+_MAX_429_RETRIES = 2
+_RETRY_429_BASE_DELAY_SECONDS = 1.1
+_MAX_INLINE_RETRY_AFTER_SECONDS = 4.0
+_MIN_RETRY_HTTP_BUDGET_SECONDS = 1.5
+_DEFAULT_CROSSREF_PARK_SECONDS = 10.0
 # Reserve a small margin under the orchestrator's outer asyncio.wait_for budget
 # so Crossref self-times-out with asyncio.TimeoutError (preserving any `best`
 # match from earlier variants) instead of being externally cancelled with
@@ -50,17 +65,119 @@ _POLITE_POOL_PACE_SECONDS = 0.35
 _TIMEOUT_MARGIN_SECONDS = 0.75
 _CROSSREF_ROWS = 5
 
+_search_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "crossref_search_deadline", default=None
+)
+
 
 def _crossref_pace_seconds() -> float | None:
-    """Return the per-request pacing to use for the current Crossref call.
+    """Return the per-request pacing to use for the current Crossref query call.
 
     Returns ``None`` to let the rate limiter fall back to its host default
     (the anonymous-safe 1.0 s) when no contact email is configured. When
-    the user has supplied a ``polite_pool_email`` — which our User-Agent
-    already advertises as ``mailto:…`` — Crossref routes us into the polite
-    pool and we can cadence at the faster 0.35 s.
+    the user has supplied a ``polite_pool_email`` — which we advertise in both
+    User-Agent and ``mailto`` — Crossref routes us into the polite pool and we
+    can cadence at the faster 0.35 s.
     """
     return _POLITE_POOL_PACE_SECONDS if get_polite_pool_email() else None
+
+
+def _crossref_doi_pace_seconds() -> float:
+    """Return per-request pacing for single-record DOI lookups."""
+    return _DOI_POLITE_PACE_SECONDS if get_polite_pool_email() else _DOI_ANON_PACE_SECONDS
+
+
+async def _crossref_get_json(
+    session: aiohttp.ClientSession,
+    url: str,
+    *,
+    params: dict[str, str] | None = None,
+    pace: float | None = None,
+) -> dict[str, Any] | None:
+    """Execute one Crossref GET under the per-host concurrency slot with transient 429 retry."""
+    check_parked_url(url)
+
+    req_params = dict(params) if params else {}
+    polite_email = get_polite_pool_email()
+    if polite_email and "mailto" not in req_params:
+        req_params["mailto"] = polite_email
+
+    async with rate_limiter.concurrency_slot(_HOST):
+        for attempt in range(_MAX_429_RETRIES + 1):
+            check_parked_url(url)
+            await rate_limiter.acquire(_HOST, rate=pace)
+
+            got_429 = False
+            retry_after: float | None = None
+            deadline = _search_deadline.get()
+            req_timeout = build_request_timeout(
+                _HOST,
+                remaining_outer=(
+                    (deadline - time.monotonic()) if deadline is not None else None
+                ),
+            )
+            async with session.get(
+                url,
+                params=req_params or None,
+                headers=build_headers(),
+                timeout=req_timeout,
+            ) as resp:
+                if resp.status == 429:
+                    got_429 = True
+                    retry_after = parse_retry_after(resp.headers.get("Retry-After"))
+                else:
+                    raise_for_unexpected_status(_HOST, resp)
+                    if resp.status != 200:
+                        return None
+                    return await read_json_dict(_HOST, resp)
+
+            if not got_429:
+                return None
+
+            # Explicit long Retry-After: park immediately so sibling sources
+            # fail fast instead of queueing behind a long cooldown.
+            if (
+                retry_after is not None
+                and retry_after > _MAX_INLINE_RETRY_AFTER_SECONDS
+            ):
+                park_seconds = min(retry_after, 900.0)
+                rate_limiter.park(_HOST, park_seconds)
+                raise RateLimitedError(_HOST, park_seconds, status=429)
+
+            delay = max(
+                retry_after if retry_after is not None else 0.0,
+                _RETRY_429_BASE_DELAY_SECONDS * (attempt + 1),
+            )
+            deadline = _search_deadline.get()
+            has_budget = (
+                deadline is None
+                or (deadline - time.monotonic() - delay)
+                >= _MIN_RETRY_HTTP_BUDGET_SECONDS
+            )
+
+            if attempt < _MAX_429_RETRIES and has_budget:
+                # Keep holding the concurrency slot while backing off so queued
+                # siblings don't immediately fire into the same 429 window.
+                rate_limiter.backoff(_HOST, delay)
+                continue
+
+            if attempt >= _MAX_429_RETRIES:
+                # Sustained 429 across all retries: park the host globally.
+                park_seconds = min(
+                    retry_after
+                    if retry_after is not None
+                    else _DEFAULT_CROSSREF_PARK_SECONDS,
+                    900.0,
+                )
+                rate_limiter.park(_HOST, park_seconds)
+                raise RateLimitedError(_HOST, park_seconds, status=429)
+
+            # Out of remaining deadline on a single transient 429: defer the
+            # next queued source softly rather than poisoning it with a 10 s park.
+            rate_limiter.backoff(_HOST, delay)
+            raise RateLimitedError(_HOST, delay, status=429)
+
+    return None
 
 
 async def search_by_doi(source: ParsedSource) -> MatchResult | None:
@@ -70,16 +187,13 @@ async def search_by_doi(source: ParsedSource) -> MatchResult | None:
 
     session = get_session()
     url = f"{CROSSREF_API}/{quote(source.doi, safe='')}"
-    check_parked_url(url)
-    await rate_limiter.acquire(_HOST, rate=_crossref_pace_seconds())
-    async with session.get(url, headers=build_headers()) as resp:
-        check_rate_limit(resp)
-        raise_for_unexpected_status(_HOST, resp)
-        if resp.status != 200:
-            return None
-        data = await read_json_dict(_HOST, resp)
-        item = data.get("message", {})
-        return _item_to_match(item, source)
+    data = await _crossref_get_json(
+        session, url, pace=_crossref_doi_pace_seconds()
+    )
+    if data is None:
+        return None
+    item = data.get("message") or {}
+    return _item_to_match(item, source)
 
 
 async def search(
@@ -97,107 +211,111 @@ async def search(
         float(timeout) if timeout is not None else float(get_search_timeout_seconds())
     )
     deadline = time.monotonic() + max(0.5, effective_timeout - _TIMEOUT_MARGIN_SECONDS)
+    deadline_token = _search_deadline.set(deadline)
 
-    # 1. DOI lookup takes priority — unambiguous when a DOI is present.
-    # Retain a low-scoring DOI hit as fallback so a mismatched DOI still
-    # surfaces the actual paper it resolves to if title search misses.
-    doi_result: MatchResult | None = None
-    if source.doi:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.1:
-            raise asyncio.TimeoutError
-        doi_result = await asyncio.wait_for(search_by_doi(source), timeout=remaining)
-        if doi_result and doi_result.score >= DOI_MATCH_MIN_SCORE:
+    try:
+        # 1. DOI lookup takes priority — unambiguous when a DOI is present.
+        # Retain a low-scoring DOI hit as fallback so a mismatched DOI still
+        # surfaces the actual paper it resolves to if title search misses.
+        doi_result: MatchResult | None = None
+        if source.doi:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.1:
+                raise asyncio.TimeoutError
+            doi_result = await asyncio.wait_for(search_by_doi(source), timeout=remaining)
+            if doi_result and doi_result.score >= DOI_MATCH_MIN_SCORE:
+                return doi_result
+
+        # 2. Title-based query. Without a title there is nothing to search with.
+        query = (source.title or "").strip()
+        if not query:
             return doi_result
 
-    # 2. Title-based query. Without a title there is nothing to search with.
-    query = (source.title or "").strip()
-    if not query:
-        return doi_result
+        params: dict[str, str] = {
+            "query.bibliographic": query,
+            "query.title": query,
+            "rows": str(_CROSSREF_ROWS),
+        }
 
-    params: dict[str, str] = {
-        "query.bibliographic": query,
-        "query.title": query,
-        "rows": str(_CROSSREF_ROWS),
-    }
-
-    # Add author disambiguation only when parsing is strong and citation
-    # doesn't look editor-led (Ed./Eds.), where Crossref author filtering
-    # can suppress the correct book-level record.
-    author_query = _build_author_query(source.authors)
-    if (
-        author_query
-        and source.parse_confidence >= HIGH_PARSE_CONFIDENCE_THRESHOLD
-        and not _looks_like_editor_source(source.raw_text)
-    ):
-        params["query.author"] = author_query
-
-    # Add container-title to separate editions published by different houses
-    # under slightly different encyclopedia/journal titles.
-    if source.journal and _is_specific_container_title(source.journal):
-        params["query.container-title"] = source.journal
-
-    # Year-range filter (±1 year) excludes papers from other editions whose
-    # publication year differs from the cited one.  A tolerance of one year
-    # absorbs common print-vs-online date discrepancies.
-    if source.year:
-        params["filter"] = (
-            f"from-pub-date:{source.year - 1},until-pub-date:{source.year + 1}"
-        )
-
-    session = get_session()
-    # Up to 3 high-yield variants (most constrained -> drop noisiest filter ->
-    # bare title). Keeps anonymous 1 req/s pacing well within the per-DB timeout
-    # under 3-way source concurrency instead of queuing 5+ requests per source.
-    optional_keys = ("query.container-title", "query.author", "filter")
-    present = [k for k in optional_keys if k in params]
-    drops: list[tuple[str, ...]] = [()]
-    if "query.container-title" in present:
-        drops.append(("query.container-title",))
-    elif "query.author" in present:
-        drops.append(("query.author",))
-    if present:
-        drops.append(tuple(present))
-
-    variants: list[dict[str, str]] = []
-    for drop in drops:
-        variant = {k: v for k, v in params.items() if k not in drop}
-        if variant not in variants:
-            variants.append(variant)
-
-    # Stop early when we already have a strong match (saturated score, or
-    # >= 0.85 with a matching title) so later variants don't waste rate-limit
-    # slots or risk timing out. Once any match is found, transient errors or
-    # remaining-budget timeouts on subsequent variants return `best` instead
-    # of discarding it.
-    best: MatchResult | None = doi_result
-    for variant in variants:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.1:
-            if best is not None:
-                break
-            raise asyncio.TimeoutError
-        try:
-            result = await asyncio.wait_for(
-                _fetch_best_match(session, variant, source),
-                timeout=remaining,
-            )
-        except (RateLimitedError, UpstreamError, aiohttp.ClientError, asyncio.TimeoutError):
-            if best is not None:
-                break
-            raise
-        if result and (best is None or result.raw_score > best.raw_score):
-            best = result
-        if best and (
-            best.score >= 1.0
-            or (
-                best.score >= 0.85
-                and best.match_details.title_similarity >= TITLE_MATCH_THRESHOLD
-            )
+        # Add author disambiguation only when parsing is strong and citation
+        # doesn't look editor-led (Ed./Eds.), where Crossref author filtering
+        # can suppress the correct book-level record.
+        author_query = _build_author_query(source.authors)
+        if (
+            author_query
+            and source.parse_confidence >= HIGH_PARSE_CONFIDENCE_THRESHOLD
+            and not _looks_like_editor_source(source.raw_text)
         ):
-            break
+            params["query.author"] = author_query
 
-    return best
+        # Add container-title to separate editions published by different houses
+        # under slightly different encyclopedia/journal titles.
+        if source.journal and _is_specific_container_title(source.journal):
+            params["query.container-title"] = source.journal
+
+        # Year-range filter (±1 year) excludes papers from other editions whose
+        # publication year differs from the cited one.  A tolerance of one year
+        # absorbs common print-vs-online date discrepancies.
+        if source.year:
+            params["filter"] = (
+                f"from-pub-date:{source.year - 1},until-pub-date:{source.year + 1}"
+            )
+
+        session = get_session()
+        # Up to 3 high-yield variants (most constrained -> drop noisiest filter ->
+        # bare title). Keeps anonymous 1 req/s pacing well within the per-DB timeout
+        # under 3-way source concurrency instead of queuing 5+ requests per source.
+        optional_keys = ("query.container-title", "query.author", "filter")
+        present = [k for k in optional_keys if k in params]
+        drops: list[tuple[str, ...]] = [()]
+        if "query.container-title" in present:
+            drops.append(("query.container-title",))
+        elif "query.author" in present:
+            drops.append(("query.author",))
+        if present:
+            drops.append(tuple(present))
+
+        variants: list[dict[str, str]] = []
+        for drop in drops:
+            variant = {k: v for k, v in params.items() if k not in drop}
+            if variant not in variants:
+                variants.append(variant)
+
+        # Stop early when we already have a strong match (saturated score, or
+        # >= 0.85 with a matching title) so later variants don't waste rate-limit
+        # slots or risk timing out. Once any match is found, transient errors or
+        # remaining-budget timeouts on subsequent variants return `best` instead
+        # of discarding it.
+        best: MatchResult | None = doi_result
+        for variant in variants:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.1:
+                if best is not None:
+                    break
+                raise asyncio.TimeoutError
+            try:
+                result = await asyncio.wait_for(
+                    _fetch_best_match(session, variant, source),
+                    timeout=remaining,
+                )
+            except (RateLimitedError, UpstreamError, aiohttp.ClientError, asyncio.TimeoutError):
+                if best is not None:
+                    break
+                raise
+            if result and (best is None or result.raw_score > best.raw_score):
+                best = result
+            if best and (
+                best.score >= 1.0
+                or (
+                    best.score >= 0.85
+                    and best.match_details.title_similarity >= TITLE_MATCH_THRESHOLD
+                )
+            ):
+                break
+
+        return best
+    finally:
+        _search_deadline.reset(deadline_token)
 
 
 async def _fetch_best_match(
@@ -206,16 +324,13 @@ async def _fetch_best_match(
     source: ParsedSource,
 ) -> MatchResult | None:
     """Execute one Crossref API request and return the highest-scoring match."""
-    check_parked_url(CROSSREF_API)
-    await rate_limiter.acquire(_HOST, rate=_crossref_pace_seconds())
-    async with session.get(CROSSREF_API, params=params, headers=build_headers()) as resp:
-        check_rate_limit(resp)
-        raise_for_unexpected_status(_HOST, resp)
-        if resp.status != 200:
-            return None
-        data = await read_json_dict(_HOST, resp)
-        items = (data.get("message") or {}).get("items") or []
-        return select_best_match(items, lambda item: _item_to_match(item, source), limit=_CROSSREF_ROWS)
+    data = await _crossref_get_json(
+        session, CROSSREF_API, params=params, pace=_crossref_pace_seconds()
+    )
+    if data is None:
+        return None
+    items = (data.get("message") or {}).get("items") or []
+    return select_best_match(items, lambda item: _item_to_match(item, source), limit=_CROSSREF_ROWS)
 
 
 def _collect_candidate_titles(item: dict[str, Any]) -> list[str]:
