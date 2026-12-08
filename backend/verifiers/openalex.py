@@ -5,7 +5,6 @@ from typing import Any
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
-from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.search_settings import get_polite_pool_email
 from services.search_urls import build_search_url
@@ -13,11 +12,10 @@ from services.search_urls import build_search_url
 from verifiers._http import (
     UnauthorizedError,
     build_headers,
-    check_parked_url,
-    check_rate_limit,
     check_unauthorized_cooldown,
     fetch_with_year_fallback,
     get_session,
+    get_with_429_retry,
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
@@ -90,10 +88,7 @@ async def _fetch_best_match(
     if has_key:
         check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
 
-    check_parked_url(OPENALEX_API)
-    await rate_limiter.acquire(_HOST)
-    async with session.get(OPENALEX_API, params=params, headers=build_headers()) as resp:
-        check_rate_limit(resp)
+    async def _handle_response(resp: aiohttp.ClientResponse) -> MatchResult | None:
         if has_key and resp.status in (401, 403):
             record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
             raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
@@ -103,6 +98,17 @@ async def _fetch_best_match(
         data = await read_json_dict(_HOST, resp)
         results = data.get("results") or []
         return select_best_match(results, lambda item: _item_to_match(item, source))
+
+    # Daily-budget 429s carry a multi-hour Retry-After (> 4 s) and park
+    # immediately; brief per-second burst 429s retry inline with soft backoff.
+    return await get_with_429_retry(
+        session,
+        OPENALEX_API,
+        host=_HOST,
+        params=params,
+        headers=build_headers(),
+        handle_response=_handle_response,
+    )
 
 
 def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | None:

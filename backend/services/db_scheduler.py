@@ -111,7 +111,7 @@ def effective_pace_seconds(
     if db_id == "open_library":
         return 0.60
     if db_id == "pubmed":
-        return 0.105 if has_pubmed_key else 0.40
+        return 0.12 if has_pubmed_key else 0.45
     if db_id == "semantic_scholar":
         return 1.0
     if db_id == "base":

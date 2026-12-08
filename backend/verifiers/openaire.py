@@ -20,11 +20,10 @@ from verifiers._http import (
     RateLimitedError,
     UnauthorizedError,
     build_headers,
-    check_parked_url,
-    check_rate_limit,
     check_unauthorized_cooldown,
     fetch_with_year_fallback,
     get_session,
+    get_with_429_retry,
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
@@ -136,21 +135,21 @@ async def _fetch_best_match(
     if has_bearer:
         check_unauthorized_cooldown(_HOST, access_token, _UNAUTHORIZED_HINT)
 
-    check_parked_url(OPENAIRE_API)
     pace = _AUTHENTICATED_PACE_SECONDS if has_bearer else None
-    await rate_limiter.acquire(_HOST, rate=pace)
-    if not rate_limiter.consume_window(_HOST):
-        wait = rate_limiter.window_seconds_until_slot(_HOST)
-        # Park the host so sibling sources fail-fast via check_parked_url
-        # for the rest of the window — no point letting them waste task
-        # slots queueing for pacing only to be refused by the window.
-        rate_limiter.park(_HOST, wait)
-        raise RateLimitedError(_HOST, retry_after=wait, status=429)
     headers = build_headers()
     if access_token:
         headers["Authorization"] = f"Bearer {access_token}"
-    async with session.get(OPENAIRE_API, params=params, headers=headers) as resp:
-        check_rate_limit(resp)
+
+    def _consume_window() -> None:
+        if not rate_limiter.consume_window(_HOST):
+            wait = rate_limiter.window_seconds_until_slot(_HOST)
+            # Park the host so sibling sources fail-fast via check_parked_url
+            # for the rest of the window — no point letting them waste task
+            # slots queueing for pacing only to be refused by the window.
+            rate_limiter.park(_HOST, wait)
+            raise RateLimitedError(_HOST, retry_after=wait, status=429)
+
+    async def _handle_response(resp: aiohttp.ClientResponse) -> MatchResult | None:
         if has_bearer and resp.status in (401, 403):
             record_unauthorized_cooldown(_HOST, access_token, _UNAUTHORIZED_COOLDOWN_SEC)
             invalidate_cache()
@@ -161,6 +160,17 @@ async def _fetch_best_match(
         data = await read_json_dict(_HOST, resp)
         results = data.get("results", []) or []
         return select_best_match(results, lambda item: _item_to_match(item, source))
+
+    return await get_with_429_retry(
+        session,
+        OPENAIRE_API,
+        host=_HOST,
+        params=params,
+        headers=headers,
+        rate=pace,
+        before_first_attempt=_consume_window,
+        handle_response=_handle_response,
+    )
 
 
 def _item_to_match(item: dict[str, Any], source: ParsedSource) -> MatchResult | None:

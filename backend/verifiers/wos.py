@@ -28,10 +28,9 @@ from verifiers._http import (
     UnauthorizedError,
     UpstreamError,
     build_headers,
-    check_parked_url,
-    check_rate_limit,
     check_unauthorized_cooldown,
     get_session,
+    get_with_429_retry,
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
@@ -91,17 +90,18 @@ def _wos_tier() -> str:
     return tier if tier in _DAILY_CAPS else _DEFAULT_TIER
 
 
-def _wos_pace_seconds() -> float | None:
+def _wos_pace_seconds(tier: str | None = None) -> float:
     """Per-request pacing override matching the user's WoS tier ceiling.
 
-    Free Trial is 1 req/s — the limiter's default for an unconfigured host
-    is already conservative enough, so return ``None`` to let it govern.
+    Free Trial is 1 req/s — use 1.1 s to leave 100 ms headroom for cold-TLS
+    + keep-alive jitter.
     Institutional Member is 5 req/s — return 0.21 s pace (≈ 4.76 req/s)
     to leave a small headroom for clock drift before tripping a 429.
     """
-    if _wos_tier() == "starter_institutional":
+    effective_tier = tier or _wos_tier()
+    if effective_tier == "starter_institutional":
         return 0.21
-    return None
+    return 1.1
 
 
 async def _read_wos_error_detail(resp: aiohttp.ClientResponse) -> str:
@@ -197,20 +197,20 @@ async def _query(
     api_key = headers.get("X-ApiKey")
     check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
 
-    check_parked_url(WOS_API)
-    await rate_limiter.acquire(_HOST, rate=_wos_pace_seconds())
     tier = _wos_tier()
     cap = _DAILY_CAPS[tier]
-    if not daily_quota.consume(f"wos:{tier}", cap):
-        # Daily cap exhausted — park siblings until close to UTC midnight
-        # so the rest of this PDF (and later PDFs in a batch) fail-fast
-        # without re-checking the quota each time. Cap the park at 1 hour
-        # to keep the limiter's worst-case stall bounded.
-        reset = daily_quota.seconds_until_reset()
-        rate_limiter.park(_HOST, min(reset, 3600.0))
-        raise RateLimitedError(_HOST, retry_after=reset, status=429)
-    async with session.get(WOS_API, params=params, headers=headers) as resp:
-        check_rate_limit(resp)
+
+    def _consume_daily_quota() -> None:
+        if not daily_quota.consume(f"wos:{tier}", cap):
+            # Daily cap exhausted — park siblings until close to UTC midnight
+            # so the rest of this PDF (and later PDFs in a batch) fail-fast
+            # without re-checking the quota each time. Cap the park at 1 hour
+            # to keep the limiter's worst-case stall bounded.
+            reset = daily_quota.seconds_until_reset()
+            rate_limiter.park(_HOST, min(reset, 3600.0))
+            raise RateLimitedError(_HOST, retry_after=reset, status=429)
+
+    async def _handle_response(resp: aiohttp.ClientResponse) -> MatchResult | None:
         if resp.status in (401, 403):
             record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
             wos_detail = await _read_wos_error_detail(resp)
@@ -235,6 +235,18 @@ async def _query(
             return None
 
         return select_best_match(hits, lambda hit: _hit_to_match(hit, source))
+
+    return await get_with_429_retry(
+        session,
+        WOS_API,
+        host=_HOST,
+        params=params,
+        headers=headers,
+        rate=_wos_pace_seconds(tier),
+        max_concurrent=1 if tier == "starter_free" else None,
+        before_first_attempt=_consume_daily_quota,
+        handle_response=_handle_response,
+    )
 
 
 def _hit_to_match(hit: dict[str, Any], source: ParsedSource) -> MatchResult | None:

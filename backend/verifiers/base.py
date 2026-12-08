@@ -29,7 +29,6 @@ from typing import Any
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
-from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.scoring_constants import HIGH_PARSE_CONFIDENCE_THRESHOLD
 from services.search_urls import build_search_url
@@ -38,10 +37,9 @@ from verifiers._http import (
     UnauthorizedError,
     UpstreamError,
     build_headers,
-    check_parked_url,
-    check_rate_limit,
     check_unauthorized_cooldown,
     get_session,
+    get_with_429_retry,
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
@@ -54,6 +52,9 @@ from utils.doi_extractor import normalize_doi
 BASE_API = "https://api.base-search.net/cgi-bin/BaseHttpSearchInterface.fcgi"
 _HOST = "api.base-search.net"
 _MAX_QUERY_CHARS = 1000  # spec limit on the ``query`` parameter
+# BASE HTTP Interface v1.29 enforces a 1 req/s ceiling; 1.1 s adds 100 ms
+# headroom for cold-TLS + keep-alive jitter under concurrent verification.
+_BASE_PACE_SECONDS = 1.1
 
 # Once BASE rejects this process for IP/auth, suppress further outbound
 # requests for an hour so we don't hammer their API on every source.
@@ -156,10 +157,7 @@ async def _fetch_best_match(
     api_key = params.get("apikey")
     check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
 
-    check_parked_url(BASE_API)
-    await rate_limiter.acquire(_HOST)
-    async with session.get(BASE_API, params=params, headers=build_headers()) as resp:
-        check_rate_limit(resp)
+    async def _handle_response(resp: aiohttp.ClientResponse) -> MatchResult | None:
         if resp.status in (401, 403):
             record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
             raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
@@ -184,6 +182,16 @@ async def _fetch_best_match(
 
         docs = (data.get("response") or {}).get("docs") or []
         return select_best_match(docs, lambda doc: _doc_to_match(doc, source))
+
+    return await get_with_429_retry(
+        session,
+        BASE_API,
+        host=_HOST,
+        params=params,
+        headers=build_headers(),
+        rate=_BASE_PACE_SECONDS,
+        handle_response=_handle_response,
+    )
 
 
 def _doc_to_match(doc: dict[str, Any], source: ParsedSource) -> MatchResult | None:

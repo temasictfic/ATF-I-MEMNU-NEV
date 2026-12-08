@@ -10,19 +10,23 @@ genuine arXiv identifier to look up — which is precise, fast, and rate-safe.
 """
 
 import re
+import time
 import xml.etree.ElementTree as ET
 
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
+from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.search_urls import build_search_url
 from utils.doi_extractor import extract_arxiv_id
 
 from verifiers._http import (
+    RateLimitedError,
     UpstreamError,
     acquire_or_rate_limited,
     build_headers,
+    build_request_timeout,
     check_parked_url,
     check_rate_limit,
     get_session,
@@ -33,10 +37,12 @@ ARXIV_API = "https://export.arxiv.org/api/query"
 ARXIV_HOST = "export.arxiv.org"
 NS = {"atom": "http://www.w3.org/2005/Atom"}
 
-# Cap on how long the rate-limiter is allowed to make us wait. Fail fast as
-# ``rate_limited`` past this — the per-DB search timeout is typically 20 s
-# and we don't want the queue alone to consume the entire budget.
-_PACING_MAX_WAIT_SECONDS = 8.0
+# Cap on how long the rate-limiter is allowed to make us wait. With arXiv's
+# 3 s pacing under 3 concurrent sources (plus the next queued source), normal
+# waits reach ~9-10 s; 15 s avoids self-inflicting fake rate_limited errors
+# while still failing fast ahead of the 20 s per-DB search timeout if many
+# arXiv-ID sources pile up.
+_PACING_MAX_WAIT_SECONDS = 15.0
 
 
 def _strip_arxiv_version(url: str) -> str:
@@ -68,13 +74,22 @@ async def search(source: ParsedSource) -> MatchResult | None:
     # the scored URL will also be version-free.
     base_id = re.sub(r"v\d+$", "", arxiv_id)
 
-    # Check park before waiting on pacing so a parked host fails fast without
-    # burning a pacing slot.
+    # Check park before waiting on concurrency/pacing so a parked host fails
+    # fast. Hold the single-connection concurrency slot around both pacing and
+    # the HTTP round-trip to honor arXiv's Terms of Use ("single connection at
+    # a time" + "1 request every 3 seconds").
     check_parked_url(ARXIV_API)
-    await acquire_or_rate_limited(ARXIV_HOST, _PACING_MAX_WAIT_SECONDS)
+    wait_started = time.monotonic()
+    async with rate_limiter.concurrency_slot(ARXIV_HOST):
+        remaining_wait = _PACING_MAX_WAIT_SECONDS - (time.monotonic() - wait_started)
+        if remaining_wait <= 0:
+            raise RateLimitedError(
+                ARXIV_HOST, retry_after=_PACING_MAX_WAIT_SECONDS, status=429
+            )
+        await acquire_or_rate_limited(ARXIV_HOST, remaining_wait)
 
-    session = get_session()
-    return await _lookup_by_id(session, base_id, source)
+        session = get_session()
+        return await _lookup_by_id(session, base_id, source)
 
 
 async def _lookup_by_id(
@@ -85,7 +100,12 @@ async def _lookup_by_id(
     """Fetch a single arXiv paper by its ID using the id_list parameter."""
     params = {"id_list": arxiv_id}
     check_parked_url(ARXIV_API)
-    async with session.get(ARXIV_API, params=params, headers=build_headers()) as resp:
+    async with session.get(
+        ARXIV_API,
+        params=params,
+        headers=build_headers(),
+        timeout=build_request_timeout(ARXIV_HOST),
+    ) as resp:
         check_rate_limit(resp)
         raise_for_unexpected_status(ARXIV_HOST, resp)
         if resp.status != 200:

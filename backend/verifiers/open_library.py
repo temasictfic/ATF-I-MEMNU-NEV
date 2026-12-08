@@ -18,6 +18,7 @@ from services.search_urls import build_search_url
 from verifiers._http import (
     acquire_or_rate_limited,
     build_headers,
+    build_request_timeout,
     check_parked_url,
     check_rate_limit,
     get_session,
@@ -58,7 +59,12 @@ async def _search_query(
 
     check_parked_url(SEARCH_API)
     await acquire_or_rate_limited(_HOST, _PACING_MAX_WAIT_SECONDS)
-    async with session.get(SEARCH_API, params=params, headers=build_headers()) as resp:
+    async with session.get(
+        SEARCH_API,
+        params=params,
+        headers=build_headers(),
+        timeout=build_request_timeout(_HOST),
+    ) as resp:
         check_rate_limit(resp)
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:

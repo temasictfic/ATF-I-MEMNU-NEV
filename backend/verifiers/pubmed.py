@@ -12,7 +12,6 @@ https://www.ncbi.nlm.nih.gov/books/NBK25497/
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
-from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.scoring_constants import DOI_MATCH_MIN_SCORE
 from services.search_settings import get_polite_pool_email
@@ -21,10 +20,9 @@ from services.search_urls import build_search_url
 from verifiers._http import (
     UnauthorizedError,
     build_headers,
-    check_parked_url,
-    check_rate_limit,
     check_unauthorized_cooldown,
     get_session,
+    get_with_429_retry,
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
@@ -51,12 +49,12 @@ def _pubmed_pace_seconds(api_key: str | None) -> float | None:
     """Per-request pacing override matching NCBI's tier ceilings.
 
     Anonymous: 3 req/s — return ``None`` to defer to the limiter's host
-    default (currently 0.4 s ≈ 2.5 req/s, conservative for the 3/s cap).
-    Keyed: 10 req/s — return 0.105 s pace (≈ 9.5 req/s) to leave a small
-    headroom for clock drift before tripping a 429.
+    default (0.45 s ≈ 2.22 req/s, leaving headroom for TLS/keep-alive jitter).
+    Keyed: 10 req/s — return 0.12 s pace (≈ 8.3 req/s) for comfortable margin
+    against NCBI's rolling 1 s cap.
     """
     if api_key:
-        return 0.105
+        return 0.12
     return None
 
 
@@ -121,21 +119,34 @@ async def _search_query(
     if api_key:
         params["api_key"] = api_key
 
-    # Step 1: ESearch to get PMIDs
-    check_parked_url(ESEARCH_URL)
-    await rate_limiter.acquire(_HOST, rate=_pubmed_pace_seconds(api_key))
-    async with session.get(ESEARCH_URL, params=params, headers=build_headers()) as resp:
-        check_rate_limit(resp)
+    pace = _pubmed_pace_seconds(api_key)
+    max_concurrent = None if has_key else 2
+
+    async def _read_pubmed_json(resp: aiohttp.ClientResponse) -> dict | None:
         if has_key and resp.status in (401, 403):
             record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
             raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
         raise_for_unexpected_status(_HOST, resp)
         if resp.status != 200:
             return None
-        data = await read_json_dict(_HOST, resp)
-        id_list = (data.get("esearchresult") or {}).get("idlist") or []
-        if not id_list:
-            return None
+        return await read_json_dict(_HOST, resp)
+
+    # Step 1: ESearch to get PMIDs
+    data = await get_with_429_retry(
+        session,
+        ESEARCH_URL,
+        host=_HOST,
+        params=params,
+        headers=build_headers(),
+        rate=pace,
+        max_concurrent=max_concurrent,
+        handle_response=_read_pubmed_json,
+    )
+    if data is None:
+        return None
+    id_list = (data.get("esearchresult") or {}).get("idlist") or []
+    if not id_list:
+        return None
 
     # Step 2: ESummary to get metadata
     summary_params: dict[str, str] = {
@@ -147,30 +158,31 @@ async def _search_query(
     if api_key:
         summary_params["api_key"] = api_key
 
-    check_parked_url(ESUMMARY_URL)
-    await rate_limiter.acquire(_HOST, rate=_pubmed_pace_seconds(api_key))
-    async with session.get(ESUMMARY_URL, params=summary_params, headers=build_headers()) as resp:
-        check_rate_limit(resp)
-        if has_key and resp.status in (401, 403):
-            record_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_COOLDOWN_SEC)
-            raise UnauthorizedError(_HOST, detail=_UNAUTHORIZED_HINT, status=resp.status)
-        raise_for_unexpected_status(_HOST, resp)
-        if resp.status != 200:
-            return None
-        data = await read_json_dict(_HOST, resp)
-        results = data.get("result") or {}
-        if not isinstance(results, dict):
-            return None
+    data = await get_with_429_retry(
+        session,
+        ESUMMARY_URL,
+        host=_HOST,
+        params=summary_params,
+        headers=build_headers(),
+        rate=pace,
+        max_concurrent=max_concurrent,
+        handle_response=_read_pubmed_json,
+    )
+    if data is None:
+        return None
+    results = data.get("result") or {}
+    if not isinstance(results, dict):
+        return None
 
-        best: MatchResult | None = None
-        for pmid in id_list:
-            item = results.get(pmid)
-            if not isinstance(item, dict):
-                continue
-            match = _item_to_match(item, pmid, source)
-            if match and (best is None or match.raw_score > best.raw_score):
-                best = match
-        return best
+    best: MatchResult | None = None
+    for pmid in id_list:
+        item = results.get(pmid)
+        if not isinstance(item, dict):
+            continue
+        match = _item_to_match(item, pmid, source)
+        if match and (best is None or match.raw_score > best.raw_score):
+            best = match
+    return best
 
 
 def _item_to_match(item: dict, pmid: str, source: ParsedSource) -> MatchResult | None:

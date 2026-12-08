@@ -5,19 +5,16 @@ from typing import Any
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
-from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.search_urls import build_search_url
 
 from verifiers._http import (
-    RateLimitedError,
     UnauthorizedError,
     build_headers,
-    check_parked_url,
-    check_rate_limit,
     check_unauthorized_cooldown,
     fetch_with_year_fallback,
     get_session,
+    get_with_429_retry,
     raise_for_unexpected_status,
     read_json_dict,
     record_unauthorized_cooldown,
@@ -26,6 +23,11 @@ from verifiers._http import (
 
 API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 _HOST = "api.semanticscholar.org"
+
+# Keyed Semantic Scholar accounts enforce a strict rolling 1 req/s cap across
+# all endpoints. Adding 0.1 s cushion prevents cold-TLS + keep-alive timing
+# jitter from placing two requests < 1.0 s apart at S2's gateway.
+_KEYED_PACE_SECONDS = 1.1
 
 # When the anonymous shared pool throttles us, S2 frequently omits the
 # Retry-After header. The default 10 s park (in _http.check_rate_limit) is
@@ -89,22 +91,9 @@ async def _fetch_best_match(
     if has_key:
         check_unauthorized_cooldown(_HOST, api_key, _UNAUTHORIZED_HINT)
 
-    check_parked_url(API_URL)
-    await rate_limiter.acquire(_HOST)
     req_headers = {**build_headers(), **(headers or {})}
-    async with session.get(API_URL, params=params, headers=req_headers) as resp:
-        try:
-            check_rate_limit(resp, host=_HOST)
-        except RateLimitedError:
-            # Anonymous (no x-api-key) means the shared 5k/5min pool —
-            # extend the park to 5 min so a rapid retry doesn't re-hit
-            # the same exhausted bucket. Keyed users hit the per-user
-            # 1 rps cap which recovers in seconds, so leave the default
-            # park behavior for them.
-            if not has_key:
-                rate_limiter.park(_HOST, _ANON_PARK_FLOOR_SECONDS)
-                raise RateLimitedError(_HOST, retry_after=_ANON_PARK_FLOOR_SECONDS, status=429)
-            raise
+
+    async def _handle_response(resp: aiohttp.ClientResponse) -> MatchResult | None:
         # Only treat 401/403 as an auth error when a key was supplied; an
         # anonymous 401 would be a server-side anomaly, not something the
         # user can fix by updating settings.
@@ -117,6 +106,22 @@ async def _fetch_best_match(
         data = await read_json_dict(_HOST, resp)
         papers = data.get("data") or []
         return select_best_match(papers, lambda paper: _paper_to_match(paper, source))
+
+    # Anonymous (no x-api-key) shares a global 5k/5min pool: park immediately
+    # for 5 min on 429 so queued siblings fail fast without firing repeat 429s.
+    # Keyed users hit a per-user 1 req/s bucket that recovers in ~1 s, so retry
+    # short transient 429s inline with soft backoff.
+    return await get_with_429_retry(
+        session,
+        API_URL,
+        host=_HOST,
+        params=params,
+        headers=req_headers,
+        rate=_KEYED_PACE_SECONDS if has_key else None,
+        max_429_retries=2 if has_key else 0,
+        park_floor_seconds=0.0 if has_key else _ANON_PARK_FLOOR_SECONDS,
+        handle_response=_handle_response,
+    )
 
 
 def _paper_to_match(paper: dict[str, Any], source: ParsedSource) -> MatchResult | None:
