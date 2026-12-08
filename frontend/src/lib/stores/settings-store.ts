@@ -232,7 +232,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     databases: defaultDatabases,
     api_keys: {},
     polite_pool_email: '',
-    search_timeout: 30,
+    search_timeout: 20,
     max_concurrent_apis: 5,
     max_concurrent_sources_per_pdf: 3,
     strong_match_enabled: false,

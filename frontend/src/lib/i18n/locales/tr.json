@@ -107,7 +107,7 @@
     "search": {
       "title": "Arama Yapılandırması",
       "timeoutLabel": "Arama Zaman Aşımı (saniye)",
-      "timeoutDesc": "Kaynak başına her veritabanı için maksimum süre",
+      "timeoutDesc": "Kaynak başına her veritabanı için maksimum toplam süre (tek HTTP istekleri 10 sn, yavaşlayan API'ler 5 sn ile sınırlanır)",
       "maxApisLabel": "Maksimum Eş Zamanlı API Çağrısı",
       "maxApisDesc": "Paralel API istek limiti",
       "concurrentSourcesLabel": "PDF Başına Eş Zamanlı Kaynak Sayısı",

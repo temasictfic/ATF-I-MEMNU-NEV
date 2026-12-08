@@ -107,7 +107,7 @@
     "search": {
       "title": "Search Configuration",
       "timeoutLabel": "Search Timeout (seconds)",
-      "timeoutDesc": "Max time per database per source",
+      "timeoutDesc": "Max total time per database per source (individual HTTP requests cap at 10s; slow/degraded APIs fast-fail at 5s)",
       "maxApisLabel": "Max Concurrent API Calls",
       "maxApisDesc": "Parallel API requests limit",
       "concurrentSourcesLabel": "Concurrent Sources per PDF",
