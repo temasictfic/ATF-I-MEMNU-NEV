@@ -145,15 +145,22 @@ class SingleInstance:
         self._thread.start()
 
     def close(self) -> None:
-        self._closed.set()
-        listener = self._listener
-        self._listener = None
-        if listener is not None:
-            # On Windows, PipeListener.close() does not close the pipe handle
-            # already popped by accept(). Wake the blocked accept() with a
-            # local shutdown sentinel so the handle is released before exit or
-            # crash-recovery _relaunch().
-            if self._family == "AF_PIPE":
+        with self._cb_lock:
+            listener = self._listener
+            thread = self._thread
+            self._listener = None
+            self._thread = None
+
+        is_other_thread = thread is not None and threading.current_thread() is not thread
+
+        if self._family == "AF_PIPE":
+            if listener is not None and thread is not None and thread.is_alive() and is_other_thread:
+                # On Windows, PipeListener.close() does not close the pipe handle
+                # already popped by accept(). Wake the server loop with a local
+                # shutdown sentinel *before* setting _closed so serve() is
+                # guaranteed to accept and complete the auth handshake instead
+                # of exiting early and leaving Client() blocked forever in
+                # answer_challenge().
                 try:
                     conn = Client(self._address, family=self._family, authkey=_authkey())
                     try:
@@ -162,11 +169,21 @@ class SingleInstance:
                         conn.close()
                 except (OSError, EOFError):
                     pass
+            self._closed.set()
+            if thread is not None and thread.is_alive() and is_other_thread:
+                thread.join(timeout=2.0)
+            if listener is not None:
+                try:
+                    listener.close()
+                except OSError:
+                    pass
+            return
+
+        self._closed.set()
+        if listener is not None:
             try:
                 listener.close()
             except OSError:
                 pass
-        thread = self._thread
-        self._thread = None
-        if thread is not None and thread.is_alive():
+        if thread is not None and thread.is_alive() and is_other_thread:
             thread.join(timeout=2.0)
