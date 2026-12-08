@@ -1426,14 +1426,15 @@ export default function VerificationPage() {
     scholarScanner.setWebview(node)
   }, [])
 
-  // Keep overlay webview ref in sync with the scanner — but never overwrite
-  // with null when it unmounts, so the scanner can still extract even if the
-  // user closes the overlay before auto-resume fires.
+  // Keep overlay webview ref in sync with the scanner, clearing it when the
+  // overlay unmounts so the scanner never tries to run JS on a detached view.
   useEffect(() => {
-    if (browserWebviewRef.current) {
-      scholarScanner.setOverlayWebview(browserWebviewRef.current)
-    }
+    scholarScanner.setOverlayWebview(browserOverlayOpen ? browserWebviewRef.current : null)
   }, [browserOverlayOpen, browserOverlayUrl])
+
+  useEffect(() => () => {
+    scholarScanner.setOverlayWebview(null)
+  }, [])
 
   // Register close-overlay function for auto-close after CAPTCHA
   useEffect(() => {

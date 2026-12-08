@@ -338,6 +338,7 @@ export class ScholarScanner {
   // cancelRequested) and processed the *new* queue alongside the new loop.
   private scanGeneration = 0
   private abortActiveLoad: (() => void) | null = null
+  private resumingCaptcha = false
 
   setWebview(webview: any): void {
     this.webview = webview
@@ -362,6 +363,7 @@ export class ScholarScanner {
     this.currentIndex = 0
     this.foundCount = 0
     this.cancelRequested = false
+    this.resumingCaptcha = false
     const gen = ++this.scanGeneration
     this.setStatus('scanning')
     this.callbacks?.onProgress(0, queue.length, 0)
@@ -370,6 +372,7 @@ export class ScholarScanner {
 
   cancel(): void {
     this.cancelRequested = true
+    this.resumingCaptcha = false
     this.scanGeneration++
     // Bump the generation and tear down any active loadAndExtract listeners/timer
     // immediately so a restarted scan never gets duplicate script injections.
@@ -381,8 +384,8 @@ export class ScholarScanner {
 
   async resumeAfterCaptcha(): Promise<void> {
     console.log(`[Scholar] resumeAfterCaptcha called (status=${this.status})`)
-    if (this.status !== 'captcha') {
-      console.warn('[Scholar] Ignoring resume — not in captcha state')
+    if (this.status !== 'captcha' || this.resumingCaptcha) {
+      console.warn('[Scholar] Ignoring resume — not in captcha state or already resuming')
       return
     }
 
@@ -393,8 +396,11 @@ export class ScholarScanner {
       return
     }
 
-    // Prevent re-entry
-    this.setStatus('scanning')
+    // Prevent re-entry without flipping status to 'scanning' yet: changing
+    // status away from 'captcha' lets VerificationPage auto-close the overlay
+    // when no card is selected, which detaches the webview before we can
+    // extract results from it.
+    this.resumingCaptcha = true
     const gen = this.scanGeneration
     const superseded = (): boolean => this.cancelRequested || gen !== this.scanGeneration
 
@@ -404,30 +410,40 @@ export class ScholarScanner {
     // means "extraction succeeded, Scholar returned 0 hits" — a legitimate
     // signal we MUST NOT retry, otherwise we burn an extra request per
     // genuine no-result source.
-    const overlay = this.overlayWebview
     let candidates: ScholarCandidate[] | null = null
-    console.log(`[Scholar] Overlay webview available: ${!!overlay}`)
-    if (overlay) {
-      try {
-        await sleep(500)
-        if (superseded()) return
-        const extraction = await executeWithTimeout<any>(overlay, POLL_AND_EXTRACT_SCRIPT, 10_000)
-        if (superseded()) return
-        console.log('[Scholar] Overlay extraction:', JSON.stringify(extraction).substring(0, 300))
-        if (extraction?.captcha) {
-          // Overlay is still on a CAPTCHA page — stay in captcha state without
-          // closing the overlay or advancing past this source.
-          this.rateLimiter.onCaptcha()
-          this.setStatus('captcha')
-          this.callbacks?.onCaptcha(buildSearchUrl(item.searchText))
-          return
+    try {
+      const overlay = this.overlayWebview
+      const overlayAttached = !!overlay && overlay.isConnected !== false
+      console.log(`[Scholar] Overlay webview available: ${overlayAttached}`)
+      if (overlayAttached) {
+        try {
+          await sleep(500)
+          if (superseded()) return
+          if (overlay.isConnected !== false) {
+            const extraction = await executeWithTimeout<any>(overlay, POLL_AND_EXTRACT_SCRIPT, 10_000)
+            if (superseded()) return
+            console.log('[Scholar] Overlay extraction:', JSON.stringify(extraction).substring(0, 300))
+            if (extraction?.captcha) {
+              // Overlay is still on a CAPTCHA page — stay in captcha state without
+              // closing the overlay or advancing past this source.
+              this.rateLimiter.onCaptcha()
+              this.setStatus('captcha')
+              this.callbacks?.onCaptcha(buildSearchUrl(item.searchText))
+              return
+            }
+            if (extraction && Array.isArray(extraction.results)) {
+              candidates = extraction.results
+            }
+          }
+        } catch (err) {
+          console.warn('[Scholar] Overlay extraction failed (overlay may be closed):', err)
         }
-        if (extraction && Array.isArray(extraction.results)) {
-          candidates = extraction.results
-        }
-      } catch (err) {
-        console.warn('[Scholar] Overlay extraction failed (overlay may be closed):', err)
       }
+
+      if (superseded()) return
+      this.setStatus('scanning')
+    } finally {
+      this.resumingCaptcha = false
     }
 
     // Always close the overlay (no-op if already closed)
