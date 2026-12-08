@@ -7,6 +7,7 @@ across calls, and a shutdown hook the FastAPI app can wire into lifespan.
 """
 
 import asyncio
+import contextvars
 import functools
 import hashlib
 import math
@@ -231,7 +232,7 @@ def strip_pubmed_field_chars(s: str) -> str:
     return " ".join(s.replace("[", " ").replace("]", " ").split())
 
 
-def _parse_retry_after(value: str | None) -> float | None:
+def parse_retry_after(value: str | None) -> float | None:
     """Parse a Retry-After header. Accepts delta-seconds or HTTP-date."""
     if not value:
         return None
@@ -253,6 +254,9 @@ def _parse_retry_after(value: str | None) -> float | None:
         dt = dt.replace(tzinfo=timezone.utc)
     delta = (dt - datetime.now(timezone.utc)).total_seconds()
     return max(0.0, delta) if math.isfinite(delta) else None
+
+
+_parse_retry_after = parse_retry_after
 
 
 def check_parked_url(url: str) -> None:
@@ -352,6 +356,8 @@ async def acquire_or_rate_limited(
     exceed ``max_wait`` seconds, raise ``RateLimitedError`` so the
     orchestrator paints a ``rate_limited`` dot instead of burning the
     full search-timeout asleep and emitting a misleading ``timeout``.
+    Re-checks park state after ``acquire()`` so queued siblings fail fast
+    if an earlier request parked the host while they were sleeping.
     """
     remaining = rate_limiter.parked_remaining(host)
     if remaining > 0:
@@ -360,6 +366,174 @@ async def acquire_or_rate_limited(
         await asyncio.wait_for(rate_limiter.acquire(host, rate=rate), timeout=max_wait)
     except asyncio.TimeoutError:
         raise RateLimitedError(host, retry_after=max_wait, status=429) from None
+    remaining = rate_limiter.parked_remaining(host)
+    if remaining > 0:
+        raise RateLimitedError(host, retry_after=remaining, status=429)
+
+
+_DEFAULT_MAX_429_RETRIES = 2
+_DEFAULT_RETRY_429_BASE_DELAY_SECONDS = 1.1
+_DEFAULT_MAX_INLINE_RETRY_AFTER_SECONDS = 4.0
+_DEFAULT_MIN_RETRY_HTTP_BUDGET_SECONDS = 1.5
+_DEFAULT_429_PARK_SECONDS = 10.0
+
+# Per-HTTP-request timeout caps, kept strictly separate from the outer
+# ``search_timeout`` that covers queueing, multi-variant walks, and retries.
+_PER_REQUEST_CONNECT_TIMEOUT_SECONDS = 5.0
+_PER_REQUEST_TOTAL_TIMEOUT_SECONDS = 10.0
+_DEGRADED_REQUEST_TIMEOUT_SECONDS = 5.0
+
+_active_outer_timeout: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "verifier_active_outer_timeout", default=None
+)
+
+
+def set_active_outer_timeout(
+    seconds: float | None,
+) -> contextvars.Token[float | None]:
+    """Bind the orchestrator's current outer per-DB timeout for this task."""
+    return _active_outer_timeout.set(seconds)
+
+
+def reset_active_outer_timeout(token: contextvars.Token[float | None]) -> None:
+    """Restore the previous outer per-DB timeout ContextVar value."""
+    _active_outer_timeout.reset(token)
+
+
+def build_request_timeout(
+    host: str, *, remaining_outer: float | None = None
+) -> aiohttp.ClientTimeout:
+    """Build a per-HTTP-request ``ClientTimeout`` bounded below the outer budget.
+
+    - Connect cap: 5 s (catches dead / black-holed sockets quickly).
+    - Normal single-request cap: 10 s (or less when outer budget is tighter).
+    - Degraded fast-fail cap: 5 s when ``host`` is experiencing consecutive
+      timeouts (``rate_limiter.is_degraded(host)``).
+    """
+    cap = (
+        _DEGRADED_REQUEST_TIMEOUT_SECONDS
+        if rate_limiter.is_degraded(host)
+        else _PER_REQUEST_TOTAL_TIMEOUT_SECONDS
+    )
+    outer = _active_outer_timeout.get()
+    if outer is not None and outer > 0:
+        cap = min(cap, float(outer))
+    if remaining_outer is not None and remaining_outer > 0:
+        cap = min(cap, float(remaining_outer))
+    cap = max(1.0, cap)
+    connect = min(_PER_REQUEST_CONNECT_TIMEOUT_SECONDS, cap)
+    return aiohttp.ClientTimeout(total=cap, sock_connect=connect)
+
+
+async def get_with_429_retry(
+    session: aiohttp.ClientSession,
+    url: str,
+    *,
+    host: str,
+    params: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+    rate: float | None = None,
+    max_concurrent: int | None = None,
+    max_429_retries: int = _DEFAULT_MAX_429_RETRIES,
+    base_retry_delay: float | None = None,
+    max_inline_retry_after: float = _DEFAULT_MAX_INLINE_RETRY_AFTER_SECONDS,
+    default_park_seconds: float = _DEFAULT_429_PARK_SECONDS,
+    park_floor_seconds: float = 0.0,
+    deadline: float | None = None,
+    min_retry_budget: float = _DEFAULT_MIN_RETRY_HTTP_BUDGET_SECONDS,
+    before_first_attempt: Callable[[], None] | None = None,
+    handle_response: Callable[[aiohttp.ClientResponse], Awaitable[T]],
+) -> T:
+    """Issue a paced HTTP GET with concurrency gating, post-acquire park checks,
+    and inline backoff+retry for short transient HTTP 429 responses.
+
+    - Re-checks ``check_parked_url(url)`` both before and after ``acquire()``
+      so queued concurrent sources never fire into a freshly parked host.
+    - Explicit long ``Retry-After`` (> ``max_inline_retry_after``) or
+      ``max_429_retries == 0`` parks the host immediately without retrying
+      (preserving e.g. OpenAlex's daily-budget park and anonymous S2's 300 s
+      shared-pool park).
+    - Short transient 429s (absent or small ``Retry-After``) push a soft
+      ``rate_limiter.backoff()`` so concurrent siblings also wait out the
+      brief window rather than hammering the same bucket.
+    """
+    effective_base_delay = (
+        _DEFAULT_RETRY_429_BASE_DELAY_SECONDS
+        if base_retry_delay is None
+        else base_retry_delay
+    )
+    check_parked_url(url)
+
+    async with rate_limiter.concurrency_slot(host, max_concurrent=max_concurrent):
+        for attempt in range(max_429_retries + 1):
+            check_parked_url(url)
+            await rate_limiter.acquire(host, rate=rate)
+            check_parked_url(url)
+            if attempt == 0 and before_first_attempt is not None:
+                before_first_attempt()
+
+            got_429 = False
+            retry_after: float | None = None
+            req_timeout = build_request_timeout(
+                host,
+                remaining_outer=(
+                    (deadline - time.monotonic()) if deadline is not None else None
+                ),
+            )
+            async with session.get(
+                url, params=params, headers=headers, timeout=req_timeout
+            ) as resp:
+                if resp.status == 429:
+                    got_429 = True
+                    retry_after = parse_retry_after(resp.headers.get("Retry-After"))
+                else:
+                    return await handle_response(resp)
+
+            if not got_429:  # pragma: no cover - defensive
+                raise RateLimitedError(host, default_park_seconds, status=429)
+
+            if (
+                max_429_retries <= 0
+                or (retry_after is not None and retry_after > max_inline_retry_after)
+            ):
+                park_seconds = max(
+                    park_floor_seconds,
+                    min(
+                        retry_after if retry_after is not None else default_park_seconds,
+                        900.0,
+                    ),
+                )
+                rate_limiter.park(host, park_seconds)
+                raise RateLimitedError(host, park_seconds, status=429)
+
+            delay = max(
+                retry_after if retry_after is not None else 0.0,
+                effective_base_delay * (attempt + 1),
+            )
+            has_budget = (
+                deadline is None
+                or (deadline - time.monotonic() - delay) >= min_retry_budget
+            )
+
+            if attempt < max_429_retries and has_budget:
+                rate_limiter.backoff(host, delay)
+                continue
+
+            if attempt >= max_429_retries:
+                park_seconds = max(
+                    park_floor_seconds,
+                    min(
+                        retry_after if retry_after is not None else default_park_seconds,
+                        900.0,
+                    ),
+                )
+                rate_limiter.park(host, park_seconds)
+                raise RateLimitedError(host, park_seconds, status=429)
+
+            rate_limiter.backoff(host, delay)
+            raise RateLimitedError(host, delay, status=429)
+
+    raise RateLimitedError(host, default_park_seconds, status=429)
 
 
 _SESSION_BACKSTOP_TIMEOUT = aiohttp.ClientTimeout(total=300)

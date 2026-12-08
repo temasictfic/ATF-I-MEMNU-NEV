@@ -2,6 +2,7 @@
 
 import asyncio
 import collections
+from contextlib import asynccontextmanager
 import time
 
 
@@ -39,11 +40,36 @@ class SlidingWindowQuota:
 
 
 class RateLimiter:
+    # After this many consecutive timeouts on a host with no intervening
+    # success, enter degraded fast-fail mode so hung APIs cap at 5 s probes
+    # and skip retry passes until a request succeeds or the TTL expires.
+    _TIMEOUT_DEGRADE_THRESHOLD = 2
+    _DEGRADED_TTL_SECONDS = 60.0
+
     def __init__(self):
         self._last_request: dict[str, float] = {}
         self._domain_locks: dict[str, asyncio.Lock] = {}
+        self._domain_semaphores: dict[str, tuple[int, asyncio.Semaphore]] = {}
         self._parked_until: dict[str, float] = {}
+        self._backoff_until: dict[str, float] = {}
+        self._timeout_streaks: dict[str, int] = {}
+        self._degraded_until: dict[str, float] = {}
         self._windows: dict[str, SlidingWindowQuota] = {}
+
+        # Maximum simultaneous in-flight HTTP requests per host.
+        # - Crossref's public pool advertises ``x-concurrency-limit: 1`` and its
+        #   edge proxies also 429 overlapping polite-pool requests.
+        # - arXiv Terms of Use mandate a single connection at a time alongside
+        #   the 1 req / 3 s delay.
+        # - Semantic Scholar (shared anon pool / strict 1 req/s keyed) and BASE
+        #   (strict 1 req/s spec) avoid cold-TLS overlap and post-park pileups
+        #   when serialized to 1 in-flight request.
+        self._concurrency_limits: dict[str, int] = {
+            "api.crossref.org": 1,
+            "export.arxiv.org": 1,
+            "api.semanticscholar.org": 1,
+            "api.base-search.net": 1,
+        }
 
         # Default rates: seconds between requests per host.
         # Tuned to stay under each API's documented unauthenticated limit
@@ -65,8 +91,10 @@ class RateLimiter:
             # against three-way concurrent bursts that the rotation
             # upgrade has since cut to at most two.
             "api.semanticscholar.org": 1.0,
-            # NCBI E-utilities: 3 req/s unauthenticated. 0.4 s ≈ 2.5/s.
-            "eutils.ncbi.nlm.nih.gov": 0.4,
+            # NCBI E-utilities: 3 req/s unauthenticated. 0.45 s ≈ 2.22/s leaves
+            # headroom for cold-TLS + keep-alive jitter under 3-way concurrency
+            # (0.4 s still tripped NCBI's 3/s window on back-to-back batches).
+            "eutils.ncbi.nlm.nih.gov": 0.45,
             # Crossref (Dec 2025 rate-limit regime): list/query endpoints
             # are capped at 1 req/s anonymous or 3 req/s polite. Our
             # Crossref verifier uses list/query for every search, so this
@@ -125,9 +153,94 @@ class RateLimiter:
         if expiry > current:
             self._parked_until[domain] = expiry
 
+    def backoff(self, domain: str, seconds: float) -> None:
+        """Delay the next ``acquire()`` for ``domain`` without fail-fast parking.
+
+        Unlike :meth:`park`, callers wait out the short cooldown inside
+        :meth:`acquire` rather than failing immediately with
+        ``RateLimitedError``. Used for short transient 429 windows (such as
+        Crossref's 1 s bucket) so queued sibling sources wait politely and
+        succeed instead of cascading into ``rate_limited``.
+        """
+        if seconds <= 0:
+            return
+        until = time.monotonic() + seconds
+        if until > self._backoff_until.get(domain, 0.0):
+            self._backoff_until[domain] = until
+
     def unpark(self, domain: str) -> None:
-        """Clear any active park window for ``domain`` (e.g. after credential upgrade)."""
+        """Clear any active park, backoff, or degraded timeout state for ``domain``."""
         self._parked_until.pop(domain, None)
+        self._backoff_until.pop(domain, None)
+        self._timeout_streaks.pop(domain, None)
+        self._degraded_until.pop(domain, None)
+
+    def record_timeout(self, domain: str) -> bool:
+        """Record a timeout for ``domain``; return True if now in fast-fail mode.
+
+        Two consecutive timeouts without an intervening success mark the host
+        degraded for ``_DEGRADED_TTL_SECONDS`` so subsequent sources probe it
+        with a tighter fast-fail timeout and skip retry passes.
+        """
+        now = time.monotonic()
+        expiry = self._degraded_until.get(domain)
+        if expiry is not None and now >= expiry:
+            self._degraded_until.pop(domain, None)
+            self._timeout_streaks.pop(domain, None)
+        streak = self._timeout_streaks.get(domain, 0) + 1
+        self._timeout_streaks[domain] = streak
+        if streak >= self._TIMEOUT_DEGRADE_THRESHOLD:
+            self._degraded_until[domain] = now + self._DEGRADED_TTL_SECONDS
+            return True
+        return False
+
+    def record_success(self, domain: str) -> None:
+        """Clear any consecutive-timeout streak / degraded fast-fail state."""
+        self._timeout_streaks.pop(domain, None)
+        self._degraded_until.pop(domain, None)
+
+    def is_degraded(self, domain: str) -> bool:
+        """Return True while ``domain`` is in fast-fail mode after consecutive timeouts."""
+        expiry = self._degraded_until.get(domain)
+        if expiry is None:
+            return False
+        if time.monotonic() >= expiry:
+            self._degraded_until.pop(domain, None)
+            self._timeout_streaks.pop(domain, None)
+            return False
+        return True
+
+    def concurrency_limit_for(self, domain: str) -> int | None:
+        """Return the configured max simultaneous in-flight requests for ``domain``."""
+        return self._concurrency_limits.get(domain)
+
+    @asynccontextmanager
+    async def concurrency_slot(
+        self, domain: str, *, max_concurrent: int | None = None
+    ):
+        """Bound simultaneous in-flight requests to ``domain``.
+
+        Composes with :meth:`acquire`: callers wrap the full HTTP round-trip in
+        this context manager so slow upstream responses cannot overlap past the
+        server's concurrency ceiling. A waiter cancelled while queued releases
+        without consuming capacity.
+        """
+        limit = (
+            max_concurrent
+            if max_concurrent is not None
+            else self._concurrency_limits.get(domain)
+        )
+        if limit is None or limit <= 0:
+            yield
+            return
+        cached = self._domain_semaphores.get(domain)
+        if cached is None or cached[0] != limit:
+            sem = asyncio.Semaphore(limit)
+            self._domain_semaphores[domain] = (limit, sem)
+        else:
+            sem = cached[1]
+        async with sem:
+            yield
 
     def rate_for(self, domain: str) -> float:
         """Return the configured inter-request gap (seconds) for a domain.
@@ -227,12 +340,17 @@ class RateLimiter:
             lock = self._domain_locks[domain] = asyncio.Lock()
 
         async with lock:
+            now = time.monotonic()
             last = self._last_request.get(domain)
-            if last is not None:
-                wait_time = last + rate - time.monotonic()
-                if wait_time > 0:
-                    await asyncio.sleep(wait_time)
-            self._last_request[domain] = time.monotonic()
+            wait_until = (last + rate) if last is not None else 0.0
+            backoff_until = self._backoff_until.get(domain, 0.0)
+            wait_time = max(wait_until, backoff_until) - now
+            if wait_time > 0:
+                await asyncio.sleep(wait_time)
+            finished = time.monotonic()
+            if backoff_until and finished >= backoff_until:
+                self._backoff_until.pop(domain, None)
+            self._last_request[domain] = finished
 
 
 rate_limiter = RateLimiter()

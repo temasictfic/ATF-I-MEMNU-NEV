@@ -96,8 +96,28 @@ async def update_settings(patch: dict[str, Any]):
                 or old_keys.get("wos_tier", "") != new_keys.get("wos_tier", "")
             ):
                 rate_limiter.unpark("api.clarivate.com")
+            if old_keys.get("openalex", "") != new_keys.get("openalex", ""):
+                if (new_keys.get("openalex", "") or "").strip():
+                    rate_limiter.unpark("api.openalex.org")
+            if old_keys.get("pubmed", "") != new_keys.get("pubmed", ""):
+                if (new_keys.get("pubmed", "") or "").strip():
+                    rate_limiter.unpark("eutils.ncbi.nlm.nih.gov")
+            if old_keys.get("base", "") != new_keys.get("base", ""):
+                if (new_keys.get("base", "") or "").strip():
+                    rate_limiter.unpark("api.base-search.net")
         except Exception:  # noqa: BLE001, S110
             pass
+
+    if "polite_pool_email" in updates:
+        old_email = (previous.polite_pool_email or "").strip()
+        new_email = (new_settings.polite_pool_email or "").strip()
+        if old_email != new_email and new_email:
+            try:
+                rate_limiter.unpark("api.crossref.org")
+                rate_limiter.unpark("api.openalex.org")
+                rate_limiter.unpark("eutils.ncbi.nlm.nih.gov")
+            except Exception:  # noqa: BLE001, S110
+                pass
 
     await save_settings_async(new_settings)
     return new_settings.model_dump()
