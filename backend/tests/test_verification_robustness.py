@@ -621,6 +621,19 @@ def test_backfill_missing_journal_uses_regex_then_publisher() -> None:
     assert filled_pub.parse_confidence == 0.60
 
 
+def _make_win_oserror(winerror: int, msg: str) -> OSError:
+    """Build an OSError carrying ``winerror`` on both Windows and POSIX CI."""
+    if sys.platform == "win32":
+        return OSError(22, msg, None, winerror)
+
+    class _CompatWinOSError(OSError):
+        pass
+
+    err = _CompatWinOSError(22, msg)
+    err.winerror = winerror  # type: ignore[attr-defined]
+    return err
+
+
 def test_is_timeout_error_detects_os_connect_timeouts() -> None:
     import errno
     import aiohttp
@@ -629,16 +642,89 @@ def test_is_timeout_error_detects_os_connect_timeouts() -> None:
     key = ConnectionKey("openlibrary.org", 443, True, True, None, None, None)
 
     # Windows ERROR_SEM_TIMEOUT (121) wrapped in ClientConnectorError
-    sem_err = OSError(None, "Semafor zaman aşımı süresi geçildi", None, 121)
+    sem_err = _make_win_oserror(121, "Semafor zaman aşımı süresi geçildi")
     assert orch._is_timeout_error(aiohttp.ClientConnectorError(key, sem_err))
 
     # POSIX / Winsock ETIMEDOUT wrapped in ClientOSError
     assert orch._is_timeout_error(aiohttp.ClientOSError(errno.ETIMEDOUT, "Connection timed out"))
 
+    # Multi-IP aiohappyeyeballs combined OSError (winerror stripped, errno=None/EINVAL)
+    multi_win = OSError(
+        "Multiple exceptions: [WinError 10051] Network unreachable, "
+        "[WinError 121] Semafor zaman aşımı süresi geçildi."
+    )
+    assert orch._is_timeout_error(aiohttp.ClientConnectorError(key, multi_win))
+
+    multi_posix = OSError(
+        f"Multiple exceptions: [Errno 101] Network unreachable, "
+        f"[Errno {errno.ETIMEDOUT}] Connection timed out"
+    )
+    assert orch._is_timeout_error(aiohttp.ClientConnectorError(key, multi_posix))
+
+    # ExceptionGroup wrapping a timeout error
+    assert orch._is_timeout_error(
+        ExceptionGroup("connect", [aiohttp.ClientConnectorError(key, sem_err)])
+    )
+
     # Non-timeout connector errors stay classified as errors
     refused = ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
     assert not orch._is_timeout_error(aiohttp.ClientConnectorError(key, refused))
+    netname = _make_win_oserror(64, "Belirtilen ağ adı artık geçersiz")
+    assert not orch._is_timeout_error(aiohttp.ClientConnectorError(key, netname))
+    multi_non_timeout = OSError(
+        "Multiple exceptions: [WinError 10051] Network unreachable, "
+        "[WinError 10061] Connection refused"
+    )
+    assert not orch._is_timeout_error(aiohttp.ClientConnectorError(key, multi_non_timeout))
     assert not orch._is_timeout_error(ValueError("bad payload"))
+
+
+def test_is_transient_connection_error_classification() -> None:
+    import errno
+    import socket
+    import ssl
+    import aiohttp
+    from aiohttp.client_reqrep import ConnectionKey
+    from verifiers._http import is_transient_connection_error
+
+    key = ConnectionKey("openlibrary.org", 443, True, True, None, None, None)
+
+    # Transient drops safe to retry once on idempotent GETs
+    netname = _make_win_oserror(64, "Belirtilen ağ adı artık geçersiz")
+    assert is_transient_connection_error(aiohttp.ClientConnectorError(key, netname))
+    assert is_transient_connection_error(aiohttp.ServerDisconnectedError("Server disconnected"))
+    assert is_transient_connection_error(
+        aiohttp.ClientConnectorError(key, ConnectionResetError(errno.ECONNRESET, "reset"))
+    )
+    assert is_transient_connection_error(
+        aiohttp.ClientOSError(errno.ECONNRESET, "Connection reset by peer")
+    )
+    multi_reset = OSError(
+        "Multiple exceptions: [WinError 10051] Network unreachable, "
+        "[WinError 64] Belirtilen ağ adı artık geçersiz."
+    )
+    assert is_transient_connection_error(aiohttp.ClientConnectorError(key, multi_reset))
+
+    # Strictly disjoint from timeouts (orchestrator owns timeout/degradation handling)
+    sem_err = _make_win_oserror(121, "Semafor zaman aşımı süresi geçildi")
+    assert not is_transient_connection_error(aiohttp.ClientConnectorError(key, sem_err))
+    assert not is_transient_connection_error(asyncio.TimeoutError())
+    multi_mixed_timeout = OSError(
+        "Multiple exceptions: [WinError 64] drop, [WinError 121] timeout"
+    )
+    assert not is_transient_connection_error(aiohttp.ClientConnectorError(key, multi_mixed_timeout))
+
+    # Non-transient hard errors must NOT be retried inline
+    assert not is_transient_connection_error(
+        aiohttp.ClientConnectorError(key, ConnectionRefusedError(errno.ECONNREFUSED, "refused"))
+    )
+    assert not is_transient_connection_error(
+        aiohttp.ClientConnectorSSLError(key, ssl.SSLError("handshake failed"))
+    )
+    assert not is_transient_connection_error(
+        aiohttp.ClientConnectorDNSError(key, socket.gaierror(11001, "getaddrinfo failed"))
+    )
+    assert not is_transient_connection_error(ValueError("bad payload"))
 
 
 def test_connect_timeout_classified_as_timeout_and_queued_for_retry(monkeypatch, events) -> None:
@@ -651,7 +737,7 @@ def test_connect_timeout_classified_as_timeout_and_queued_for_retry(monkeypatch,
 
     async def fail_sem_timeout(parsed):
         raise aiohttp.ClientConnectorError(
-            key, OSError(None, "Semafor zaman aşımı süresi geçildi", None, 121)
+            key, _make_win_oserror(121, "Semafor zaman aşımı süresi geçildi")
         )
 
     async def fail_refused(parsed):

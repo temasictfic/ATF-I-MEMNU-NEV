@@ -1,7 +1,6 @@
 """Orchestrate parallel verification of sources across multiple academic databases."""
 
 import asyncio
-import errno
 import functools
 import inspect
 import logging
@@ -17,6 +16,7 @@ from utils.text_cleaning import strip_source_noise
 from verifiers._http import (
     RateLimitedError,
     UnauthorizedError,
+    is_timeout_error as _is_timeout_error,
     reset_active_outer_timeout,
     set_active_outer_timeout,
 )
@@ -57,36 +57,6 @@ _RETRY_SEARCH_TIMEOUT_SECONDS = 5
 # consecutive-timeout streak (degraded mode). Still probes every source so
 # recovery is detected immediately, without stalling the whole source slot.
 _DEGRADED_SEARCH_TIMEOUT_SECONDS = 5
-
-# Windows socket/IOCP timeout codes that aiohttp wraps in ClientConnectorError /
-# ClientOSError (which do not inherit from TimeoutError):
-# - 121 (ERROR_SEM_TIMEOUT): "The semaphore timeout period has expired"
-# - 10060 (WSAETIMEDOUT): Winsock connection timed out
-_WIN_TIMEOUT_ERRORS = frozenset({121, 10060})
-
-
-def _is_timeout_error(exc: BaseException) -> bool:
-    """Return True if ``exc`` is or wraps an OS-level socket/connect timeout."""
-    stack: list[BaseException] = [exc]
-    seen: set[int] = set()
-    while stack:
-        cur = stack.pop()
-        obj_id = id(cur)
-        if obj_id in seen:
-            continue
-        seen.add(obj_id)
-        if isinstance(cur, (asyncio.TimeoutError, TimeoutError)):
-            return True
-        if isinstance(cur, OSError):
-            if getattr(cur, "winerror", None) in _WIN_TIMEOUT_ERRORS:
-                return True
-            if cur.errno in (errno.ETIMEDOUT, 10060):
-                return True
-        for attr in ("os_error", "__cause__"):
-            nested = getattr(cur, attr, None)
-            if isinstance(nested, BaseException):
-                stack.append(nested)
-    return False
 
 
 # Map DB id → rate-limiter host, used to check park state when deciding

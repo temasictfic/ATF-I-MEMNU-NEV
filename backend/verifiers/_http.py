@@ -8,10 +8,12 @@ across calls, and a shutdown hook the FastAPI app can wire into lifespan.
 
 import asyncio
 import contextvars
+import errno
 import functools
 import hashlib
 import math
 import re
+import socket
 import ssl
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -376,6 +378,175 @@ _DEFAULT_RETRY_429_BASE_DELAY_SECONDS = 1.1
 _DEFAULT_MAX_INLINE_RETRY_AFTER_SECONDS = 4.0
 _DEFAULT_MIN_RETRY_HTTP_BUDGET_SECONDS = 1.5
 _DEFAULT_429_PARK_SECONDS = 10.0
+_DEFAULT_MAX_CONN_RETRIES = 1
+_TRANSIENT_CONN_RETRY_DELAY_SECONDS = 0.3
+
+# Windows socket/IOCP error codes that aiohttp wraps in ClientConnectorError /
+# ClientOSError (whose errno on Windows is often EINVAL=22 rather than a
+# descriptive POSIX code):
+# - 121 (ERROR_SEM_TIMEOUT): "The semaphore timeout period has expired"
+# - 10060 (WSAETIMEDOUT): Winsock connection timed out
+_WIN_TIMEOUT_ERRORS = frozenset({121, 10060})
+_POSIX_TIMEOUT_ERRNOS = frozenset({errno.ETIMEDOUT, 10060})
+
+# Transient mid-connect / stale-keepalive connection drops safe to retry once
+# on idempotent GET requests:
+# - 64 (ERROR_NETNAME_DELETED): "The specified network name is no longer available"
+# - 10053 (WSAECONNABORTED): Software caused connection abort
+# - 10054 (WSAECONNRESET): Connection reset by peer
+_WIN_TRANSIENT_CONN_ERRORS = frozenset({64, 10053, 10054})
+_POSIX_TRANSIENT_CONN_ERRNOS = frozenset(
+    {errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE, 10053, 10054}
+)
+
+# Multi-IP hosts (e.g. OpenAlex, Crossref, PubMed) can fail through
+# aiohappyeyeballs with a combined ``OSError("Multiple exceptions: ...")``
+# that drops ``winerror`` and normalizes ``errno`` to EINVAL on Windows.
+# Match the unambiguous OS error code tags CPython embeds in OSError.__str__.
+_MULTI_TIMEOUT_TOKENS = tuple(
+    dict.fromkeys(
+        (
+            "[WinError 121]",
+            "[WinError 10060]",
+            f"[Errno {errno.ETIMEDOUT}]",
+            "[Errno 10060]",
+        )
+    )
+)
+_MULTI_TRANSIENT_CONN_TOKENS = tuple(
+    dict.fromkeys(
+        (
+            "[WinError 64]",
+            "[WinError 10053]",
+            "[WinError 10054]",
+            f"[Errno {errno.ECONNRESET}]",
+            f"[Errno {errno.ECONNABORTED}]",
+            "[Errno 10053]",
+            "[Errno 10054]",
+        )
+    )
+)
+
+_NON_TRANSIENT_CONN_TYPES: tuple[type[BaseException], ...] = (
+    ssl.SSLError,
+    aiohttp.ClientConnectorCertificateError,
+    aiohttp.ClientConnectorSSLError,
+    aiohttp.ClientConnectorDNSError,
+    ConnectionRefusedError,
+    socket.gaierror,
+)
+
+
+def _walk_exception_chain(exc: BaseException) -> list[BaseException]:
+    """Return ``exc`` and nested causes / ``os_error`` / exception-group items."""
+    nodes: list[BaseException] = []
+    stack: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        obj_id = id(cur)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        nodes.append(cur)
+        for attr in ("os_error", "__cause__"):
+            nested = getattr(cur, attr, None)
+            if isinstance(nested, BaseException):
+                stack.append(nested)
+        if isinstance(cur, BaseExceptionGroup):
+            for sub in cur.exceptions:
+                if isinstance(sub, BaseException):
+                    stack.append(sub)
+    return nodes
+
+
+def is_timeout_error(exc: BaseException) -> bool:
+    """Return True if ``exc`` is or wraps an OS-level socket/connect timeout."""
+    for cur in _walk_exception_chain(exc):
+        if isinstance(cur, (asyncio.TimeoutError, TimeoutError)):
+            return True
+        if isinstance(cur, OSError):
+            if getattr(cur, "winerror", None) in _WIN_TIMEOUT_ERRORS:
+                return True
+            if cur.errno in _POSIX_TIMEOUT_ERRNOS:
+                return True
+            msg = str(cur)
+            if "Multiple exceptions:" in msg and any(
+                tok in msg for tok in _MULTI_TIMEOUT_TOKENS
+            ):
+                return True
+    return False
+
+
+def is_transient_connection_error(exc: BaseException) -> bool:
+    """Return True if ``exc`` is a transient connection drop/reset safe to retry.
+
+    Covers stale keep-alive disconnects (``ServerDisconnectedError``), remote
+    TCP resets (``ConnectionResetError`` / ``ECONNRESET``), and Windows IOCP
+    ``ERROR_NETNAME_DELETED`` (WinError 64). Explicitly excludes timeouts
+    (handled by the orchestrator's timeout/degradation path) as well as TLS,
+    DNS, and ``ConnectionRefusedError`` failures.
+    """
+    if is_timeout_error(exc):
+        return False
+    chain = _walk_exception_chain(exc)
+    if any(isinstance(cur, _NON_TRANSIENT_CONN_TYPES) for cur in chain):
+        return False
+    for cur in chain:
+        if isinstance(
+            cur,
+            (
+                aiohttp.ServerDisconnectedError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                BrokenPipeError,
+            ),
+        ):
+            return True
+        if isinstance(cur, OSError):
+            if getattr(cur, "winerror", None) in _WIN_TRANSIENT_CONN_ERRORS:
+                return True
+            if cur.errno in _POSIX_TRANSIENT_CONN_ERRNOS:
+                return True
+            msg = str(cur)
+            if "Multiple exceptions:" in msg and any(
+                tok in msg for tok in _MULTI_TRANSIENT_CONN_TOKENS
+            ):
+                return True
+    return False
+
+
+def remaining_outer_budget(
+    call_started: float, deadline: float | None = None
+) -> float | None:
+    """Return remaining seconds against ``deadline`` or the active outer timeout."""
+    if deadline is not None:
+        return deadline - time.monotonic()
+    outer = _active_outer_timeout.get()
+    if outer is not None and outer > 0:
+        return (call_started + float(outer)) - time.monotonic()
+    return None
+
+
+def transient_connection_retry_delay(
+    host: str,
+    exc: BaseException,
+    *,
+    retries_left: int,
+    call_started: float,
+    deadline: float | None = None,
+    min_retry_budget: float = _DEFAULT_MIN_RETRY_HTTP_BUDGET_SECONDS,
+) -> float | None:
+    """Return retry delay (seconds) if ``exc`` warrants a single inline retry, else None."""
+    if retries_left <= 0 or rate_limiter.is_degraded(host):
+        return None
+    if not is_transient_connection_error(exc):
+        return None
+    delay = max(0.0, _TRANSIENT_CONN_RETRY_DELAY_SECONDS)
+    remaining = remaining_outer_budget(call_started, deadline)
+    if remaining is not None and (remaining - delay) < min_retry_budget:
+        return None
+    return delay
 
 # Per-HTTP-request timeout caps, kept strictly separate from the outer
 # ``search_timeout`` that covers queueing, multi-variant walks, and retries.
@@ -463,31 +634,50 @@ async def get_with_429_retry(
         else base_retry_delay
     )
     check_parked_url(url)
+    call_started = time.monotonic()
+    first_attempt_hook_ran = False
+    conn_retries_left = _DEFAULT_MAX_CONN_RETRIES
+    attempt = 0
 
     async with rate_limiter.concurrency_slot(host, max_concurrent=max_concurrent):
-        for attempt in range(max_429_retries + 1):
+        while attempt <= max_429_retries:
             check_parked_url(url)
             await rate_limiter.acquire(host, rate=rate)
             check_parked_url(url)
-            if attempt == 0 and before_first_attempt is not None:
+            if not first_attempt_hook_ran and before_first_attempt is not None:
                 before_first_attempt()
+                first_attempt_hook_ran = True
 
             got_429 = False
             retry_after: float | None = None
             req_timeout = build_request_timeout(
                 host,
-                remaining_outer=(
-                    (deadline - time.monotonic()) if deadline is not None else None
-                ),
+                remaining_outer=remaining_outer_budget(call_started, deadline),
             )
-            async with session.get(
-                url, params=params, headers=headers, timeout=req_timeout
-            ) as resp:
-                if resp.status == 429:
-                    got_429 = True
-                    retry_after = parse_retry_after(resp.headers.get("Retry-After"))
-                else:
-                    return await handle_response(resp)
+            try:
+                async with session.get(
+                    url, params=params, headers=headers, timeout=req_timeout
+                ) as resp:
+                    if resp.status == 429:
+                        got_429 = True
+                        retry_after = parse_retry_after(resp.headers.get("Retry-After"))
+                    else:
+                        return await handle_response(resp)
+            except Exception as exc:  # noqa: BLE001
+                retry_delay = transient_connection_retry_delay(
+                    host,
+                    exc,
+                    retries_left=conn_retries_left,
+                    call_started=call_started,
+                    deadline=deadline,
+                    min_retry_budget=min_retry_budget,
+                )
+                if retry_delay is not None:
+                    conn_retries_left -= 1
+                    if retry_delay > 0:
+                        await asyncio.sleep(retry_delay)
+                    continue
+                raise
 
             if not got_429:  # pragma: no cover - defensive
                 raise RateLimitedError(host, default_park_seconds, status=429)
@@ -516,6 +706,7 @@ async def get_with_429_retry(
             )
 
             if attempt < max_429_retries and has_budget:
+                attempt += 1
                 rate_limiter.backoff(host, delay)
                 continue
 

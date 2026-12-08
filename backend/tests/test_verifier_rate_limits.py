@@ -26,6 +26,7 @@ from verifiers import (  # noqa: E402
     _http,
     arxiv,
     base as base_verifier,
+    open_library,
     openaire,
     openalex,
     pubmed,
@@ -96,6 +97,7 @@ def test_rate_limiter_concurrency_limits_configured_for_strict_hosts() -> None:
     assert rl.concurrency_limit_for("export.arxiv.org") == 1
     assert rl.concurrency_limit_for("api.semanticscholar.org") == 1
     assert rl.concurrency_limit_for("api.base-search.net") == 1
+    assert rl.concurrency_limit_for("openlibrary.org") == 1
     assert rl.rate_for("eutils.ncbi.nlm.nih.gov") == 0.45
 
 
@@ -788,4 +790,208 @@ def test_orchestrator_skips_retry_when_saturated_match_found_with_strong_match_o
     store: dict[str, dict[str, Any]] = {"b" * 16: {}}
     asyncio.run(orch._verify_source("b" * 16, rect, store, 0, "j-sat"))
     assert epmc_calls == 1  # main pass only; retry skipped because OpenAlex already matched 1.0!
+
+
+def _win_oserror(winerror: int, msg: str) -> OSError:
+    if sys.platform == "win32":
+        return OSError(22, msg, None, winerror)
+
+    class _CompatWinOSError(OSError):
+        pass
+
+    err = _CompatWinOSError(22, msg)
+    err.winerror = winerror  # type: ignore[attr-defined]
+    return err
+
+
+def test_open_library_serializes_in_flight_requests(monkeypatch) -> None:
+    limiter = RateLimiter()
+    limiter._rates["openlibrary.org"] = 0.0
+    monkeypatch.setattr(open_library, "rate_limiter", limiter)
+    monkeypatch.setattr(_http, "rate_limiter", limiter)
+
+    in_flight = 0
+    max_in_flight = 0
+
+    async def handler(url: str, params, headers) -> _FakeResponse:
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        try:
+            await asyncio.sleep(0.03)
+            return _FakeResponse(
+                200,
+                {
+                    "docs": [
+                        {
+                            "title": "Deep Learning Paper",
+                            "author_name": ["Smith, J."],
+                            "first_publish_year": 2021,
+                            "key": "/works/OL1W",
+                        }
+                    ]
+                },
+            )
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(open_library, "get_session", lambda: _AsyncFakeSession(handler))
+
+    async def scenario():
+        return await asyncio.gather(*(open_library.search(_source()) for _ in range(3)))
+
+    results = asyncio.run(scenario())
+    assert max_in_flight == 1
+    assert all(r is not None and r.score >= 0.8 for r in results)
+
+
+def test_open_library_retries_once_on_winerror_64_and_succeeds(monkeypatch) -> None:
+    import aiohttp
+    from aiohttp.client_reqrep import ConnectionKey
+
+    limiter = RateLimiter()
+    limiter._rates["openlibrary.org"] = 0.0
+    monkeypatch.setattr(open_library, "rate_limiter", limiter)
+    monkeypatch.setattr(_http, "rate_limiter", limiter)
+    monkeypatch.setattr(_http, "_TRANSIENT_CONN_RETRY_DELAY_SECONDS", 0.0)
+
+    key = ConnectionKey("openlibrary.org", 443, True, True, None, None, None)
+    calls = 0
+
+    async def handler(url: str, params, headers) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise aiohttp.ClientConnectorError(
+                key, _win_oserror(64, "Belirtilen ağ adı artık geçersiz")
+            )
+        return _FakeResponse(
+            200,
+            {
+                "docs": [
+                    {
+                        "title": "Deep Learning Paper",
+                        "author_name": ["Smith, J."],
+                        "first_publish_year": 2021,
+                        "key": "/works/OL2W",
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(open_library, "get_session", lambda: _AsyncFakeSession(handler))
+    res = asyncio.run(open_library.search(_source()))
+    assert calls == 2
+    assert res is not None and res.score >= 0.8
+
+
+def test_open_library_conn_retry_limits_and_exclusions(monkeypatch) -> None:
+    import errno
+    import aiohttp
+    from aiohttp.client_reqrep import ConnectionKey
+
+    limiter = RateLimiter()
+    limiter._rates["openlibrary.org"] = 0.0
+    monkeypatch.setattr(open_library, "rate_limiter", limiter)
+    monkeypatch.setattr(_http, "rate_limiter", limiter)
+    monkeypatch.setattr(_http, "_TRANSIENT_CONN_RETRY_DELAY_SECONDS", 0.0)
+
+    key = ConnectionKey("openlibrary.org", 443, True, True, None, None, None)
+
+    # 1. Persistent WinError 64 retries at most once (2 total attempts), then raises.
+    calls = 0
+
+    async def always_win64(url: str, params, headers) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        raise aiohttp.ClientConnectorError(
+            key, _win_oserror(64, "Belirtilen ağ adı artık geçersiz")
+        )
+
+    monkeypatch.setattr(open_library, "get_session", lambda: _AsyncFakeSession(always_win64))
+    with pytest.raises(aiohttp.ClientConnectorError):
+        asyncio.run(open_library.search(_source()))
+    assert calls == 2
+
+    # 2. WinError 121 (connect timeout) must NOT retry inline (1 attempt only).
+    calls = 0
+
+    async def always_win121(url: str, params, headers) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        raise aiohttp.ClientConnectorError(
+            key, _win_oserror(121, "Semafor zaman aşımı süresi geçildi")
+        )
+
+    monkeypatch.setattr(open_library, "get_session", lambda: _AsyncFakeSession(always_win121))
+    with pytest.raises(aiohttp.ClientConnectorError):
+        asyncio.run(open_library.search(_source()))
+    assert calls == 1
+
+    # 3. ConnectionRefusedError must NOT retry inline (1 attempt only).
+    calls = 0
+
+    async def always_refused(url: str, params, headers) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        raise aiohttp.ClientConnectorError(
+            key, ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
+        )
+
+    monkeypatch.setattr(open_library, "get_session", lambda: _AsyncFakeSession(always_refused))
+    with pytest.raises(aiohttp.ClientConnectorError):
+        asyncio.run(open_library.search(_source()))
+    assert calls == 1
+
+    # 4. Degraded host fast-fails without inline retry even on WinError 64.
+    limiter.record_timeout("openlibrary.org")
+    limiter.record_timeout("openlibrary.org")
+    assert limiter.is_degraded("openlibrary.org")
+    calls = 0
+    monkeypatch.setattr(open_library, "get_session", lambda: _AsyncFakeSession(always_win64))
+    with pytest.raises(aiohttp.ClientConnectorError):
+        asyncio.run(open_library.search(_source()))
+    assert calls == 1
+
+
+def test_get_with_429_retry_retries_once_on_server_disconnected_without_double_hook(
+    monkeypatch,
+) -> None:
+    import aiohttp
+
+    limiter = RateLimiter()
+    limiter._rates["api.example.org"] = 0.0
+    monkeypatch.setattr(_http, "rate_limiter", limiter)
+    monkeypatch.setattr(_http, "_TRANSIENT_CONN_RETRY_DELAY_SECONDS", 0.0)
+
+    calls = 0
+    hook_calls = 0
+
+    async def handler(url: str, params, headers) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise aiohttp.ServerDisconnectedError("stale keep-alive closed")
+        return _FakeResponse(200, {"ok": True})
+
+    def before_hook() -> None:
+        nonlocal hook_calls
+        hook_calls += 1
+
+    async def handle_resp(resp: _FakeResponse) -> dict[str, Any]:
+        return await resp.json()
+
+    result = asyncio.run(
+        _http.get_with_429_retry(
+            _AsyncFakeSession(handler),  # type: ignore[arg-type]
+            "https://api.example.org/search",
+            host="api.example.org",
+            before_first_attempt=before_hook,
+            handle_response=handle_resp,  # type: ignore[arg-type]
+        )
+    )
+    assert result == {"ok": True}
+    assert calls == 2
+    assert hook_calls == 1
+
 

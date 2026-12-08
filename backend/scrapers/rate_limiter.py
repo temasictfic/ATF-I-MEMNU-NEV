@@ -64,11 +64,16 @@ class RateLimiter:
         # - Semantic Scholar (shared anon pool / strict 1 req/s keyed) and BASE
         #   (strict 1 req/s spec) avoid cold-TLS overlap and post-park pileups
         #   when serialized to 1 in-flight request.
+        # - Open Library (single-IP Internet Archive edge) frequently drops
+        #   overlapping cold-TLS connects with Windows ERROR_NETNAME_DELETED
+        #   (64) or connect timeouts; serializing to 1 in-flight request reuses
+        #   a single warm keep-alive socket and prevents burst resets.
         self._concurrency_limits: dict[str, int] = {
             "api.crossref.org": 1,
             "export.arxiv.org": 1,
             "api.semanticscholar.org": 1,
             "api.base-search.net": 1,
+            "openlibrary.org": 1,
         }
 
         # Default rates: seconds between requests per host.

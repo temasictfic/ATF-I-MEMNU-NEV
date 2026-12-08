@@ -9,13 +9,18 @@ field the schema doesn't expose. Article-DOI sources should match against
 Crossref / OpenAlex / Europe PMC instead.
 """
 
+import asyncio
+import time
+
 import aiohttp
 from models.source import ParsedSource
 from models.verification_result import MatchResult
+from scrapers.rate_limiter import rate_limiter
 from services.match_scorer import score_match
 from services.search_urls import build_search_url
 
 from verifiers._http import (
+    _DEFAULT_MAX_CONN_RETRIES,
     acquire_or_rate_limited,
     build_headers,
     build_request_timeout,
@@ -24,7 +29,9 @@ from verifiers._http import (
     get_session,
     raise_for_unexpected_status,
     read_json_dict,
+    remaining_outer_budget,
     select_best_match,
+    transient_connection_retry_delay,
 )
 
 SEARCH_API = "https://openlibrary.org/search.json"
@@ -58,20 +65,42 @@ async def _search_query(
     params = {**params, "limit": "5", "fields": "title,author_name,first_publish_year,isbn,key,publisher"}
 
     check_parked_url(SEARCH_API)
-    await acquire_or_rate_limited(_HOST, _PACING_MAX_WAIT_SECONDS)
-    async with session.get(
-        SEARCH_API,
-        params=params,
-        headers=build_headers(),
-        timeout=build_request_timeout(_HOST),
-    ) as resp:
-        check_rate_limit(resp)
-        raise_for_unexpected_status(_HOST, resp)
-        if resp.status != 200:
-            return None
-        data = await read_json_dict(_HOST, resp)
-        docs = data.get("docs") or []
-        return select_best_match(docs, lambda item: _item_to_match(item, source))
+    call_started = time.monotonic()
+    conn_retries_left = _DEFAULT_MAX_CONN_RETRIES
+
+    async with rate_limiter.concurrency_slot(_HOST):
+        while True:
+            await acquire_or_rate_limited(_HOST, _PACING_MAX_WAIT_SECONDS)
+            try:
+                async with session.get(
+                    SEARCH_API,
+                    params=params,
+                    headers=build_headers(),
+                    timeout=build_request_timeout(
+                        _HOST,
+                        remaining_outer=remaining_outer_budget(call_started),
+                    ),
+                ) as resp:
+                    check_rate_limit(resp)
+                    raise_for_unexpected_status(_HOST, resp)
+                    if resp.status != 200:
+                        return None
+                    data = await read_json_dict(_HOST, resp)
+                    docs = data.get("docs") or []
+                    return select_best_match(docs, lambda item: _item_to_match(item, source))
+            except Exception as exc:  # noqa: BLE001
+                retry_delay = transient_connection_retry_delay(
+                    _HOST,
+                    exc,
+                    retries_left=conn_retries_left,
+                    call_started=call_started,
+                )
+                if retry_delay is not None:
+                    conn_retries_left -= 1
+                    if retry_delay > 0:
+                        await asyncio.sleep(retry_delay)
+                    continue
+                raise
 
 
 def _item_to_match(item: dict, source: ParsedSource) -> MatchResult | None:
