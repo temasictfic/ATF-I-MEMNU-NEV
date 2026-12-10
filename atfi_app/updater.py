@@ -39,6 +39,11 @@ from .version import CHECKSUMS_ASSET, RELEASE_REPO, SETUP_ASSET_TEMPLATE, __vers
 logger = logging.getLogger("atfi.updater")
 
 API_LATEST = "https://api.github.com/repos/{repo}/releases/latest"
+_SETUP_PREFIX, _SETUP_SUFFIX = SETUP_ASSET_TEMPLATE.split("{version}", 1)
+_SETUP_FILE_RE = re.compile(
+    rf"^{re.escape(_SETUP_PREFIX)}(?P<version>\d+(?:\.\d+)*){re.escape(_SETUP_SUFFIX)}(?:\.part)?$",
+    re.IGNORECASE,
+)
 _GITHUB_DOWNLOAD_HOSTS = frozenset({
     "github.com",
     "objects.githubusercontent.com",
@@ -146,7 +151,28 @@ class Updater:
         timer.daemon = True
         timer.start()
 
+    def cleanup_old_installers(self) -> int:
+        """Delete already-applied (<= current version) installer files from download_dir."""
+        if not self._dir.is_dir():
+            return 0
+        removed = 0
+        for entry in self._dir.iterdir():
+            if not entry.is_file():
+                continue
+            m = _SETUP_FILE_RE.match(entry.name)
+            if not m or is_newer(m.group("version"), self._current):
+                continue
+            try:
+                entry.unlink(missing_ok=True)
+                removed += 1
+            except OSError as exc:
+                logger.debug("Could not remove old installer %s: %s", entry.name, exc)
+        if removed:
+            logger.info("Cleaned up %d old installer(s) from %s", removed, self._dir)
+        return removed
+
     def _background_check(self) -> None:
+        self.cleanup_old_installers()
         try:
             self.check()
         except Exception as exc:  # noqa: BLE001

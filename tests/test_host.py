@@ -176,6 +176,29 @@ def test_cancel_disables_install_on_quit(tmp_path: Path, server) -> None:
     assert up.install_on_quit is False
 
 
+def test_cleanup_old_installers(tmp_path: Path, server) -> None:
+    _, base = server
+    events = RecordingEvents()
+    up = _updater(tmp_path, base, events, current="3.4.0")
+    updates = tmp_path / "updates"
+    updates.mkdir()
+
+    old_exe = updates / "Kaynakca-Kontrol-Sistemi-Setup-3.3.0.exe"
+    cur_exe = updates / "Kaynakca-Kontrol-Sistemi-Setup-3.4.0.exe"
+    cur_part = updates / "Kaynakca-Kontrol-Sistemi-Setup-3.4.0.exe.part"
+    new_exe = updates / "Kaynakca-Kontrol-Sistemi-Setup-3.5.0.exe"
+    other = updates / "unrelated.txt"
+    for p in (old_exe, cur_exe, cur_part, new_exe, other):
+        p.write_bytes(b"data")
+
+    assert up.cleanup_old_installers() == 3
+    assert not old_exe.exists()
+    assert not cur_exe.exists()
+    assert not cur_part.exists()
+    assert new_exe.exists()
+    assert other.exists()
+
+
 # --------------------------------------------------------------------------
 # Model manager
 # --------------------------------------------------------------------------
