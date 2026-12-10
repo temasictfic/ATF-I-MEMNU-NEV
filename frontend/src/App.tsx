@@ -9,7 +9,7 @@ import VerificationPage from './lib/components/verification/VerificationPage'
 import SettingsPage from './lib/components/settings/SettingsPage'
 import UpdateNotification from './lib/components/shared/UpdateNotification'
 import iconUrl from './assets/icon.png'
-import tubitakLogoUrl from './assets/tubitak-yatay.png'
+import headerBannerUrl from './assets/atfimemnu-header.png'
 import styles from './App.module.css'
 
 type TabId = 'parsing' | 'verification' | 'settings'
@@ -85,7 +85,7 @@ export default function App() {
         <div className={styles['header-inner']}>
           {/* Brand */}
           <div className={styles['brand']}>
-            <img src={tubitakLogoUrl} alt="TÜBİTAK" className={styles['brand-logo']} />
+            <img src={headerBannerUrl} alt="Atf-ı Memnu" className={styles['brand-logo']} />
           </div>
 
           {/* Tabs */}

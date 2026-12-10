@@ -6,8 +6,8 @@
 // run can be diffed and reverted.
 //
 // Targets:
-//   - tubitak-yatay.png: rendered ~228×40 px in the header brand area.
-//     Resize to 512 px wide so it still looks crisp on HiDPI.
+//   - atfimemnu-header.png: rendered 280×54 px in the header brand area.
+//     Resize to 840 px wide so it still looks crisp on HiDPI.
 //   - icon.png: rendered as a small status badge. Resize to 128x128.
 
 import sharp from 'sharp'
@@ -20,7 +20,7 @@ const assetsDir = resolve(__dirname, '..', 'src', 'assets')
 
 /** @type {{ file: string, width: number, height?: number }[]} */
 const jobs = [
-  { file: 'tubitak-yatay.png', width: 512 },
+  { file: 'atfimemnu-header.png', width: 840 },
   { file: 'icon.png', width: 128, height: 128 },
 ]
 
