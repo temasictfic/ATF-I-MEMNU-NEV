@@ -195,7 +195,7 @@ def test_extractor_lowercase_particle_initials() -> None:
 
 
 def test_extractor_rule4_continues_on_surname_comma_initial() -> None:
-    # Regression for 126E151_ref_37: "Hinton, G., Deng, L., ..." — the
+    # Regression for 151_ref_37: "Hinton, G., Deng, L., ..." — the
     # first ". , " must NOT be treated as end of authors.
     from services.source_extractor import _extract_source_fields_regex
     raw = (
@@ -230,7 +230,7 @@ def test_extractor_strips_parenthesized_trailing_year() -> None:
 
 
 def test_extractor_quoted_nickname_inside_authors() -> None:
-    # 126E147_ref_141: "Um, E. \"Rachel\", Plass, J. L., ..." — the
+    # 147_ref_141: "Um, E. \"Rachel\", Plass, J. L., ..." — the
     # embedded quoted nickname used to truncate authors or confuse
     # pairing. All 4 authors should be extracted and matched.
     from services.source_extractor import _extract_source_fields_regex

@@ -13,7 +13,7 @@
 //
 // Run:
 //     npx tsx scripts/diff-against-approved.ts                # all fixtures
-//     npx tsx scripts/diff-against-approved.ts 126E156 ...    # subset
+//     npx tsx scripts/diff-against-approved.ts 156 ...    # subset
 //
 // Exit code is 0 always — this script is a diagnostic, not a pass/fail gate.
 

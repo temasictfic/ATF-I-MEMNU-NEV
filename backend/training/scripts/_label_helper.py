@@ -8,7 +8,7 @@ to `labeled.jsonl`. Run the validator on the output file at the end.
 Usage (from labeling batch modules):
     from backend.training.scripts._label_helper import label_batch
     label_batch({
-        "126E147_ref_0018": [
+        "147_ref_0018": [
             ("Chennamma, H. R., Yuan, X", "AUTHORS"),
             ("2013", "PUBLICATION_YEAR"),
             ("A Survey on Eye-Gaze Tracking Techniques", "TITLE"),

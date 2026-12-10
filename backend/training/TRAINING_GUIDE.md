@@ -211,10 +211,10 @@ pre-stripped text. The workflow was:
 
 The final corpus is **500 labels across 14 PDFs**, saved at
 [data/kaynaklar/labeled.jsonl](./data/kaynaklar/labeled.jsonl). The label
-distribution is heavily skewed toward the first few PDFs processed: 126E156
-has 79 labels, 126E152 has 1. If you care about a larger held-out test set,
-labeling more sources from the tail PDFs (126E152, 126E154, 126E159,
-126E147, 126E148) is the highest-leverage follow-up.
+distribution is heavily skewed toward the first few PDFs processed: 156
+has 79 labels, 152 has 1. If you care about a larger held-out test set,
+labeling more sources from the tail PDFs (152, 154, 159,
+147, 148) is the highest-leverage follow-up.
 
 **The `_batch_*.py` scaffolding scripts are not committed** — the
 labeled.jsonl file is the canonical output. Those scripts were ad-hoc
@@ -420,8 +420,8 @@ from the start of `to_label.jsonl`. The 70/15/15 split-by-PDF therefore
 leaves only 2 PDFs and 27 sources in the test set. A single
 misclassified span shifts the F1 by roughly 3 points, so the +31 F1 gap is
 directionally correct but the exact number has wide error bars. Adding
-200–300 more labels from the currently under-represented PDFs (126E152,
-126E154, 126E159, 126E147, 126E148 have 1–10 labels each) would tighten
+200–300 more labels from the currently under-represented PDFs (152,
+154, 159, 147, 148 have 1–10 labels each) would tighten
 the confidence interval.
 
 **Public test F1 is our most reliable benchmark.** 269 sources from a

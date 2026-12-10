@@ -111,5 +111,5 @@ PAGE_FIRST, PAGE_LAST, ISSUE, VOLUME
 Span format (end-exclusive offsets into the pre-stripped `text`):
 
 ```json
-{"id":"126E146_ref_001","source_pdf":"126E146.pdf","text":"Smith J, Jones K. Title. Lancet 2020;395:1014-28.","entities":[{"start":0,"end":17,"label":"AUTHORS"},{"start":19,"end":24,"label":"TITLE"},{"start":26,"end":32,"label":"JOURNAL"},{"start":33,"end":37,"label":"PUBLICATION_YEAR"},{"start":38,"end":41,"label":"VOLUME"},{"start":42,"end":46,"label":"PAGE_FIRST"},{"start":47,"end":49,"label":"PAGE_LAST"}]}
+{"id":"146_ref_001","source_pdf":"146.pdf","text":"Smith J, Jones K. Title. Lancet 2020;395:1014-28.","entities":[{"start":0,"end":17,"label":"AUTHORS"},{"start":19,"end":24,"label":"TITLE"},{"start":26,"end":32,"label":"JOURNAL"},{"start":33,"end":37,"label":"PUBLICATION_YEAR"},{"start":38,"end":41,"label":"VOLUME"},{"start":42,"end":46,"label":"PAGE_FIRST"},{"start":47,"end":49,"label":"PAGE_LAST"}]}
 ```

@@ -477,7 +477,7 @@ function splitByEmptyLines(blocks: PageBlock[], pdfId: string): SourceRectangle[
   // its own citation (too short or no citation signals), reattach it to the
   // previous source instead of dropping it — those fragments are almost
   // always wrap-around tails (publisher+city, edition info) that the
-  // boundary detector falsely cleaved off. Driving case: 126E156 ref 9
+  // boundary detector falsely cleaved off. Driving case: 156 ref 9
   // where `Springer, New York.` was split off and dropped.
   const sources: SourceRectangle[] = []
   const sourceBlocks: PageBlock[][] = []
