@@ -3,7 +3,7 @@
 __version__ = "3.4.0"
 
 PRODUCT_NAME = "Kaynakça Kontrol Sistemi"
-WINDOW_TITLE = "ARDEB · Kaynakça Kontrol Sistemi"
+WINDOW_TITLE = "Kaynakça Kontrol Sistemi"
 # GitHub repository that publishes app releases (installer + SHA256SUMS)
 # and the one-time NER model release.
 RELEASE_REPO = "temasictfic/ATF-I-MEMNU-NEV"

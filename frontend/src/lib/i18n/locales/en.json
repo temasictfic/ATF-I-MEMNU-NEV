@@ -4,7 +4,7 @@
     "browse": "Browse"
   },
   "app": {
-    "windowTitle": "ARDEB · Source Control System",
+    "windowTitle": "Source Control System",
     "tabs": {
       "parsing": "Parsing",
       "verification": "Verification",
@@ -423,7 +423,7 @@
     "exportPdfBatch": "Export reports for PDFs above the cutoff",
     "exportPdfBatchDone": "Exported {{exported}} / {{total}} ({{skipped}} skipped)",
     "exportPdfBatchNothing": "No PDFs above the cutoff have verification results yet.",
-    "exportPdfHeader": "ARDEB Citation Control System\nVerification Report",
+    "exportPdfHeader": "Citation Control System\nVerification Report",
     "exportPdfProblems": "Problems",
     "exportPdfNoMatch": "No match found",
     "exportPdfSources": "sources",
@@ -431,7 +431,7 @@
     "exportPdfTotal": "Total",
     "exportPdfMatchGroup": "Match",
     "exportPdfDecisionGroup": "Decision",
-    "exportPdfReviewNotice": "Valid decisions issued for references by the decision-support system in the ARDEB Citation Control System should not be reviewed. Citation and Fabricated decisions are not final; references with these decisions should be reviewed.",
+    "exportPdfReviewNotice": "Valid decisions issued for references by the decision-support system in the Citation Control System should not be reviewed. Citation and Fabricated decisions are not final; references with these decisions should be reviewed.",
     "exportPdfDone": "Report saved: {{name}}",
     "exportFailed": "Export failed: {{error}}",
     "exportBatchFailed": "Export failed for {{count}} PDF(s).",

@@ -4,7 +4,7 @@
     "browse": "Gözat"
   },
   "app": {
-    "windowTitle": "ARDEB · Kaynakça Kontrol Sistemi",
+    "windowTitle": "Kaynakça Kontrol Sistemi",
     "tabs": {
       "parsing": "Ayrıştırma",
       "verification": "Doğrulama",
@@ -423,7 +423,7 @@
     "exportPdfBatch": "Sınır çizgisi üstündeki PDF'ler için raporları dışa aktar",
     "exportPdfBatchDone": "Dışa aktarıldı: {{exported}} / {{total}} ({{skipped}} atlandı)",
     "exportPdfBatchNothing": "Sınır çizgisi üstünde doğrulama sonucu olan PDF yok.",
-    "exportPdfHeader": "ARDEB Kaynakça Kontrol Sistemi\nDoğrulama Raporu",
+    "exportPdfHeader": "Kaynakça Kontrol Sistemi\nDoğrulama Raporu",
     "exportPdfProblems": "Sorunlar",
     "exportPdfNoMatch": "Eşleşme bulunamadı",
     "exportPdfSources": "kaynak",
@@ -431,7 +431,7 @@
     "exportPdfTotal": "Toplam",
     "exportPdfMatchGroup": "Eşleşme",
     "exportPdfDecisionGroup": "Karar",
-    "exportPdfReviewNotice": "ARDEB Kaynakça Kontrol Sistemi'ndeki kaynaklara dair verilen Geçerli kararları kontrol edilmemelidir.\nKünye ve Uydurma kararları ise nihai kararlar olmayıp, ilgili kararlara sahip kaynaklar kontrol edilmelidir.",
+    "exportPdfReviewNotice": "Kaynakça Kontrol Sistemi'ndeki kaynaklara dair verilen Geçerli kararları kontrol edilmemelidir.\nKünye ve Uydurma kararları ise nihai kararlar olmayıp, ilgili kararlara sahip kaynaklar kontrol edilmelidir.",
     "exportPdfDone": "Rapor kaydedildi: {{name}}",
     "exportFailed": "Dışa aktarma başarısız: {{error}}",
     "exportBatchFailed": "{{count}} PDF için dışa aktarma başarısız oldu.",
