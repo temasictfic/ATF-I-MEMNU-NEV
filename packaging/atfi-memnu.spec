@@ -53,6 +53,7 @@ datas = collect_data_files("certifi")
 datas += [(str(DIST_UI), "frontend_dist")]
 datas += [(str(ROOT / "resources" / "icon.ico"), "resources")]
 datas += [(str(ROOT / "atfi_app" / "model_manifest.json"), "atfi_app")]
+datas += [(str(ROOT / "atfi_app" / "exclusion_model_manifest.json"), "atfi_app")]
 
 excludes = [
     # heavy ML frameworks we don't use

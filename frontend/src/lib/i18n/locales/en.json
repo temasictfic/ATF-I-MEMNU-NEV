@@ -128,7 +128,9 @@
     "exclusionList": {
       "label": "Exclusion List",
       "desc": "Sources containing any listed word become Excluded. Loaded from online document.",
+      "descMlMode": "In Model mode, supplies centrally synced allowed non-DOI domains (e.g. nature.com) and acts as fallback if the model is unavailable.",
       "entriesLoaded": "{{count}} entries loaded",
+      "domainsLoaded": "{{count}} allowed domain(s) synced",
       "fetchFailed": "Failed to fetch the exclusion list from the URL.",
       "fetchFailedCached": "Fetch failed — using cached version.",
       "placeholder": "Google Sheets published TSV URL",
@@ -146,6 +148,25 @@
       "updated": "Updated",
       "cachedIndicator": "offline cache",
       "lastUpdated": "Updated: {{date}} {{time}}"
+    },
+    "exclusion": {
+      "modeLabel": "Exclusion Method",
+      "modeDesc": "Automatically mark non-journal references (theses, books, proceedings, preprints, reports, patents) as Excluded using the local lightweight model, or switch to the Google Sheets word table.",
+      "modeMl": "Model",
+      "modeSheet": "Table",
+      "configureModel": "Model Settings",
+      "modalTitle": "Model Exclusion Settings",
+      "done": "Done",
+      "statusReady": "Model ready",
+      "statusLoading": "Loading model…",
+      "statusFallback": "Model unavailable — using table fallback",
+      "categoriesLabel": "Excluded Reference Categories",
+      "categoriesDesc": "Choose which reference types the model automatically marks as Excluded.",
+      "yearBeforeLabel": "Exclude Older Publications",
+      "yearBeforeDesc": "Automatically exclude sources published before the specified year.",
+      "yearBeforePrefix": "Before",
+      "nonDoiUrlLabel": "Exclude Non-DOI Links",
+      "nonDoiUrlDesc": "Exclude sources containing a web link without a DOI (except domains allowed in the synced online table)."
     },
     "cache": {
       "title": "Exclusion | Record | Cache",
@@ -305,7 +326,17 @@
     "excluded": {
       "userDisabled": "User excluded it",
       "nonDoiUrl": "Non-DOI URL",
-      "yearBefore": "Publication before 2000"
+      "yearBefore": "Publication before 2000",
+      "yearBeforeDynamic": "Published before {{year}}",
+      "categories": {
+        "conference": "Conference Proceeding",
+        "book": "Book",
+        "book_chapter": "Book Chapter",
+        "thesis": "Thesis / Dissertation",
+        "preprint": "Preprint",
+        "patent": "Patent",
+        "report_other": "Report / Standard / Other"
+      }
     },
     "verifyNonValid": "Verify only non-Valid sources",
     "scholarPreparing": "Preparing…",

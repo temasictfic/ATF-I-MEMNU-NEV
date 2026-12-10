@@ -21,6 +21,7 @@ node_modules/
 
 # Model weights are downloaded at install/run time (see scripts/fetch_model.py)
 *.onnx
+backend/models/citation-exclusion-int8/
 
 # Local runtime data (dev)
 output/

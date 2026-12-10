@@ -10,7 +10,11 @@ import { POLL_INTERVAL_MS } from '../constants/timings'
 import { sanitizeSourceText } from '../utils/source-text'
 import { reconcileCheckedDbsWithResults, upsertDbCheck } from '../utils/status-helpers'
 import { effectiveTagOn, effectiveDecisionTag, shouldVerifyNonValid } from '../verification/tagState'
-import { computeExclusion } from '../verification/exclusion'
+import {
+  buildExclusionConfig,
+  computeExclusion,
+  normalizeExclusionCacheKey,
+} from '../verification/exclusion'
 import { getMuafReasons } from '../verification/muaf-reasons'
 import { useSettingsStore } from './settings-store'
 import { useSourcesStore } from './sources-store'
@@ -384,11 +388,14 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         next = true
       } else {
         const text = state.verifyTexts[sourceId] ?? state.sourceOriginalTexts[sourceId] ?? ''
+        const ss = useSettingsStore.getState()
         const info = computeExclusion(
           text,
           undefined,
-          useSettingsStore.getState().exclusionEntries,
+          ss.exclusionEntries,
           getMuafReasons(),
+          buildExclusionConfig(ss.settings, ss.mlExclusionReady),
+          ss.mlPredictions[normalizeExclusionCacheKey(text)],
         )
         next = info.excluded
       }
@@ -559,9 +566,22 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       // Build the excluded set via the same Muaf rules the renderer uses.
       // Pass `enabledSources[id]` raw (boolean | undefined) — undefined
       // means "no user choice", which lets auto-Muaf detection apply.
-      const exclusionEntries = useSettingsStore.getState().exclusionEntries
-      const muafReasons = getMuafReasons()
+      // Ensure ML exclusion predictions are populated before evaluating.
       const sourcesByPdf = useSourcesStore.getState().sourcesByPdf
+      const batchTextsToClassify: string[] = []
+      for (const pdfId of pdfIds) {
+        for (const source of sourcesByPdf[pdfId] ?? []) {
+          const text = verifyTexts[source.id] ?? source.text ?? ''
+          if (text) batchTextsToClassify.push(text)
+        }
+      }
+      await useSettingsStore.getState().classifyExclusionTexts(batchTextsToClassify)
+
+      const settingsState = useSettingsStore.getState()
+      const exclusionEntries = settingsState.exclusionEntries
+      const exclusionConfig = buildExclusionConfig(settingsState.settings, settingsState.mlExclusionReady)
+      const mlPredictions = settingsState.mlPredictions
+      const muafReasons = getMuafReasons()
       const excludedSet = new Set<string>()
       for (const pdfId of pdfIds) {
         const sources = sourcesByPdf[pdfId] ?? []
@@ -572,6 +592,8 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
             enabledSources[source.id],
             exclusionEntries,
             muafReasons,
+            exclusionConfig,
+            mlPredictions[normalizeExclusionCacheKey(text)],
           )
           if (info.excluded) excludedSet.add(source.id)
         }
@@ -773,10 +795,18 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       // ones. Without this, "verify non-Valid" would still queue auto-Muaf
       // cards (word match / non-DOI URL) — the same gate the full-batch
       // and single-source paths apply.
-      const exclusionEntries = useSettingsStore.getState().exclusionEntries
-      const muafReasons = getMuafReasons()
       const sourcesByPdf = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
       const sourceTextById = new Map(sourcesByPdf.map(s => [s.id, s.text]))
+      const toClassify = sourceIds
+        .map(sid => verifyTexts[sid] ?? sourceTextById.get(sid) ?? '')
+        .filter(Boolean)
+      await useSettingsStore.getState().classifyExclusionTexts(toClassify)
+
+      const settingsState = useSettingsStore.getState()
+      const exclusionEntries = settingsState.exclusionEntries
+      const exclusionConfig = buildExclusionConfig(settingsState.settings, settingsState.mlExclusionReady)
+      const mlPredictions = settingsState.mlPredictions
+      const muafReasons = getMuafReasons()
 
       const includeIds = sourceIds.filter(sourceId => {
         const result = resultsByPdf[pdfId]?.[sourceId]
@@ -787,6 +817,8 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
           enabledSources[sourceId],
           exclusionEntries,
           muafReasons,
+          exclusionConfig,
+          mlPredictions[normalizeExclusionCacheKey(text)],
         )
         return !info.excluded
       })
@@ -954,11 +986,17 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       const sources = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
       const source = sources.find(s => s.id === sourceId)
       const sourceText = text ?? state.verifyTexts[sourceId] ?? source?.text ?? ''
+      if (sourceText) {
+        await useSettingsStore.getState().classifyExclusionTexts([sourceText])
+      }
+      const ss = useSettingsStore.getState()
       const info = computeExclusion(
         sourceText,
         state.enabledSources[sourceId],
-        useSettingsStore.getState().exclusionEntries,
+        ss.exclusionEntries,
         getMuafReasons(),
+        buildExclusionConfig(ss.settings, ss.mlExclusionReady),
+        ss.mlPredictions[normalizeExclusionCacheKey(sourceText)],
       )
       if (info.excluded) return false
     }

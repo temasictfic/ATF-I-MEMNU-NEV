@@ -128,10 +128,49 @@ export interface DatabaseConfig {
   enabled: boolean
 }
 
+export type ExclusionMode = 'ml' | 'sheet'
+
+export type ExclusionCategory =
+  | 'journal_article'
+  | 'conference'
+  | 'book'
+  | 'book_chapter'
+  | 'thesis'
+  | 'preprint'
+  | 'patent'
+  | 'report_other'
+
+export type ExcludableCategory = Exclude<ExclusionCategory, 'journal_article'>
+
+export interface MlExclusionPrediction {
+  category: ExclusionCategory
+  confidence: number
+}
+
+export interface ExclusionStatusResponse {
+  ready: boolean
+  loading: boolean
+  error: string | null
+  categories: ExclusionCategory[]
+  default_threshold: number
+  temperature: number
+}
+
+export interface ExclusionClassifyResponse {
+  ready: boolean
+  predictions: Record<string, MlExclusionPrediction>
+}
+
 export interface AppSettings {
   exported_pdf_dir?: string
   exclusion_list_url?: string
   exclusion_edit_url?: string
+  exclusion_mode?: ExclusionMode
+  exclusion_categories?: Record<ExcludableCategory, boolean>
+  exclusion_confidence_threshold?: number
+  exclusion_year_before_enabled?: boolean
+  exclusion_year_before?: number
+  exclusion_non_doi_url_enabled?: boolean
   databases: DatabaseConfig[]
   api_keys?: Record<string, string>
   polite_pool_email?: string

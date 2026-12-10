@@ -1,18 +1,34 @@
+import type { TFunction } from 'i18next'
 import i18n from '../i18n'
+import type { ExcludableCategory, ExclusionReasons } from './exclusion'
 
-export interface MuafReasons {
-  userDisabled: string
-  nonDoiUrl: string
-  yearBefore: string
-}
+export type MuafReasons = ExclusionReasons
 
 /** Build the localized Muaf exclusion reasons object using the supplied translator (or default i18n). */
 export function getMuafReasons(
-  translate: (key: string) => string = (key) => i18n.t(key),
+  translate: TFunction | ((key: string) => string) = i18n.t.bind(i18n),
 ): MuafReasons {
+  const tr = (key: string, opts?: Record<string, string | number>): string => {
+    if (opts) {
+      return String((translate as TFunction)(key, opts))
+    }
+    return String(translate(key))
+  }
+  const categories: Record<ExcludableCategory, string> = {
+    conference: tr('verification.excluded.categories.conference'),
+    book: tr('verification.excluded.categories.book'),
+    book_chapter: tr('verification.excluded.categories.book_chapter'),
+    thesis: tr('verification.excluded.categories.thesis'),
+    preprint: tr('verification.excluded.categories.preprint'),
+    patent: tr('verification.excluded.categories.patent'),
+    report_other: tr('verification.excluded.categories.report_other'),
+  }
   return {
-    userDisabled: translate('verification.excluded.userDisabled'),
-    nonDoiUrl: translate('verification.excluded.nonDoiUrl'),
-    yearBefore: translate('verification.excluded.yearBefore'),
+    userDisabled: tr('verification.excluded.userDisabled'),
+    nonDoiUrl: tr('verification.excluded.nonDoiUrl'),
+    yearBefore: tr('verification.excluded.yearBefore'),
+    yearBeforeWithYear: (year: number) =>
+      tr('verification.excluded.yearBeforeDynamic', { year, prevYear: year - 1 }),
+    categories,
   }
 }

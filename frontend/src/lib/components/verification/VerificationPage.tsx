@@ -11,7 +11,11 @@ import { scholarScanner, PROBE_PAGE_STATE_SCRIPT, buildSearchUrl } from '../../s
 import type { VerificationResult } from '../../api/types'
 import { api } from '../../api/rest-client'
 import { effectiveDecisionTag, shouldVerifyNonValid } from '../../verification/tagState'
-import { computeExclusion } from '../../verification/exclusion'
+import {
+  buildExclusionConfig,
+  computeExclusion,
+  normalizeExclusionCacheKey,
+} from '../../verification/exclusion'
 import { getMuafReasons } from '../../verification/muaf-reasons'
 import { sanitizeSourceText, sanitizeSourceTextForSearch } from '../../utils/source-text'
 import { sortDatabasesForAutoOrder } from '../../utils/database-order'
@@ -123,11 +127,19 @@ export default function VerificationPage() {
     return ordered.filter(db => db.enabled).map(db => db.name)
   }, [configuredDatabases, autoDatabaseOrder, apiKeys, politePoolEmail])
   const exclusionEntries = useSettingsStore(s => s.exclusionEntries)
+  const appSettings = useSettingsStore(s => s.settings)
+  const mlExclusionReady = useSettingsStore(s => s.mlExclusionReady)
+  const mlPredictions = useSettingsStore(s => s.mlPredictions)
+  const classifyExclusionTexts = useSettingsStore(s => s.classifyExclusionTexts)
+  const exclusionConfig = useMemo(
+    () => buildExclusionConfig(appSettings, mlExclusionReady),
+    [appSettings, mlExclusionReady],
+  )
 
   // Narrow subscriptions: whole-map selectors re-rendered the page on every
   // WebSocket event of every PDF. See pdf-overview.ts.
   const pdfOverview = useVerificationStore(
-    useShallow(state => selectPdfOverview(state, sourcesByPdf, exclusionEntries)),
+    useShallow(state => selectPdfOverview(state, sourcesByPdf, exclusionEntries, exclusionConfig, mlPredictions)),
   )
   // Coarse per-PDF summary state (only changes on start/finish, not per-source count ticks).
   const summaryStateByPdf = useVerificationStore(
@@ -339,7 +351,10 @@ export default function VerificationPage() {
       // without producing any WS events. The completion effect waits on
       // summary.completed, which never arrives, so the queue would hang
       // and the global button would stay stuck on Stop.
-      const exclusionEntries = useSettingsStore.getState().exclusionEntries
+      const ss = useSettingsStore.getState()
+      const exclusionEntries = ss.exclusionEntries
+      const exclCfg = buildExclusionConfig(ss.settings, ss.mlExclusionReady)
+      const mlPreds = ss.mlPredictions
       const muafReasons = getMuafReasons(t)
       const verifyTextsSnapshot = useVerificationStore.getState().verifyTexts
       const enabledSourcesSnapshot = useVerificationStore.getState().enabledSources
@@ -350,6 +365,8 @@ export default function VerificationPage() {
           enabledSourcesSnapshot[sourceId],
           exclusionEntries,
           muafReasons,
+          exclCfg,
+          mlPreds[normalizeExclusionCacheKey(text)],
         ).excluded
       }
 
@@ -415,11 +432,32 @@ export default function VerificationPage() {
     return orderedSourceIds.map(id => sourceMap.get(id)).filter(Boolean) as typeof sources
   }, [sources, orderedSourceIds])
 
+  // Classify visible PDF sources with the lightweight ONNX exclusion model
+  // whenever sources change, card text is edited (debounced), or mode switches to ML.
+  useEffect(() => {
+    if (exclusionConfig.mode !== 'ml' || orderedSources.length === 0) return
+    const texts = orderedSources
+      .map(s => verifyTexts[s.id] ?? s.text ?? '')
+      .filter(Boolean)
+    if (texts.length === 0) return
+    const timer = setTimeout(() => {
+      void classifyExclusionTexts(texts)
+    }, 200)
+    return () => clearTimeout(timer)
+  }, [orderedSources, verifyTexts, exclusionConfig.mode, classifyExclusionTexts])
+
   const sourceCards = useMemo(
     () => orderedSources.map(source => {
       const override = enabledSources[source.id]
       const text = verifyTexts[source.id] ?? source.text ?? ''
-      const exclusion = computeExclusion(text, override, exclusionEntries, muafReasons)
+      const exclusion = computeExclusion(
+        text,
+        override,
+        exclusionEntries,
+        muafReasons,
+        exclusionConfig,
+        mlPredictions[normalizeExclusionCacheKey(text)],
+      )
       return {
         source,
         result: results[source.id] as VerificationResult | undefined,
@@ -431,7 +469,7 @@ export default function VerificationPage() {
         exclusion,
       }
     }),
-    [orderedSources, results, enabledSources, verifyTexts, exclusionEntries, muafReasons],
+    [orderedSources, results, enabledSources, verifyTexts, exclusionEntries, muafReasons, exclusionConfig, mlPredictions],
   )
 
   const enabledCount = useMemo(
@@ -444,9 +482,16 @@ export default function VerificationPage() {
   const nonMuafCount = useMemo(() => {
     return orderedSources.filter(source => {
       const text = verifyTexts[source.id] ?? source.text ?? ''
-      return !computeExclusion(text, undefined, exclusionEntries, muafReasons).excluded
+      return !computeExclusion(
+        text,
+        undefined,
+        exclusionEntries,
+        muafReasons,
+        exclusionConfig,
+        mlPredictions[normalizeExclusionCacheKey(text)],
+      ).excluded
     }).length
-  }, [orderedSources, verifyTexts, exclusionEntries, muafReasons])
+  }, [orderedSources, verifyTexts, exclusionEntries, muafReasons, exclusionConfig, mlPredictions])
 
   // --- Left panel sorting (persisted in store) ---
   const { togglePdfSort } = useVerificationStore.getState()
@@ -866,9 +911,21 @@ export default function VerificationPage() {
       const verifyTextsSnap = useVerificationStore.getState().verifyTexts
       const enabledSnap = useVerificationStore.getState().enabledSources
       const resultsSnap = useVerificationStore.getState().resultsByPdf[pdfId] ?? {}
+      const ss = useSettingsStore.getState()
+      const exclCfg = buildExclusionConfig(ss.settings, ss.mlExclusionReady)
+      const mlPreds = ss.mlPredictions
       return sources.some(s => {
         const text = verifyTextsSnap[s.id] ?? s.text ?? ''
-        if (computeExclusion(text, enabledSnap[s.id], exclusionEntries, reasons).excluded) {
+        if (
+          computeExclusion(
+            text,
+            enabledSnap[s.id],
+            exclusionEntries,
+            reasons,
+            exclCfg,
+            mlPreds[normalizeExclusionCacheKey(text)],
+          ).excluded
+        ) {
           return false
         }
         if (mode === 'nonValid' && !shouldVerifyNonValid(resultsSnap[s.id])) return false
@@ -1017,11 +1074,21 @@ export default function VerificationPage() {
     const allVerifyTexts = useVerificationStore.getState().verifyTexts
     const exclusionList = useSettingsStore.getState().exclusionEntries
     const reportMuafReasons = getMuafReasons()
+    const ssReport = useSettingsStore.getState()
+    const reportExclCfg = buildExclusionConfig(ssReport.settings, ssReport.mlExclusionReady)
+    const reportMlPreds = ssReport.mlPredictions
 
     const cards = sourcesForPdf.map(source => {
       const override = enabledMap[source.id]
       const text = allVerifyTexts[source.id] ?? source.text ?? ''
-      const exclusion = computeExclusion(text, override, exclusionList, reportMuafReasons)
+      const exclusion = computeExclusion(
+        text,
+        override,
+        exclusionList,
+        reportMuafReasons,
+        reportExclCfg,
+        reportMlPreds[normalizeExclusionCacheKey(text)],
+      )
       return {
         source,
         result: pdfResults[source.id] as VerificationResult | undefined,

@@ -2,7 +2,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter
-from models.settings import AppSettings
+from models.settings import (
+    DEFAULT_EXCLUSION_CATEGORIES,
+    EXCLUSION_CATEGORY_KEYS,
+    AppSettings,
+)
 from pydantic import BaseModel
 from scrapers.rate_limiter import rate_limiter
 from services.openaire_token_manager import (
@@ -65,7 +69,19 @@ async def update_settings(patch: dict[str, Any]):
             coerced = max(1, min(int(coerced), 50))
         elif key == "max_concurrent_sources_per_pdf":
             coerced = max(1, min(int(coerced), 20))
+        elif key == "exclusion_year_before":
+            coerced = max(1900, min(int(coerced), 2100))
+        elif key == "exclusion_confidence_threshold":
+            coerced = round(max(0.50, min(float(coerced), 0.95)), 2)
         updates[key] = coerced
+
+    if "exclusion_categories" in updates:
+        incoming_cats = updates["exclusion_categories"] or {}
+        merged_cats = {**DEFAULT_EXCLUSION_CATEGORIES, **previous.exclusion_categories}
+        for k in EXCLUSION_CATEGORY_KEYS:
+            if k in incoming_cats:
+                merged_cats[k] = bool(incoming_cats[k])
+        updates["exclusion_categories"] = merged_cats
 
     if "api_keys" in updates:
         # Per-key merge: existing keys not listed in the patch survive,

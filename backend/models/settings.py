@@ -1,5 +1,7 @@
+from typing import Literal
+
 from config import settings as app_config
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 DEFAULT_EXCLUSION_LIST_URL = (
@@ -8,6 +10,20 @@ DEFAULT_EXCLUSION_LIST_URL = (
 DEFAULT_EXCLUSION_EDIT_URL = (
     "https://docs.google.com/spreadsheets/d/1-d9yoAdZJAD64XZOIPy2vMc314s9jsUGVwZV5uqnx1E/edit?usp=sharing"
 )
+
+EXCLUSION_CATEGORY_KEYS: tuple[str, ...] = (
+    "conference",
+    "book",
+    "book_chapter",
+    "thesis",
+    "preprint",
+    "patent",
+    "report_other",
+)
+
+DEFAULT_EXCLUSION_CATEGORIES: dict[str, bool] = {
+    key: True for key in EXCLUSION_CATEGORY_KEYS
+}
 
 
 class DatabaseConfig(BaseModel):
@@ -21,10 +37,28 @@ class AppSettings(BaseModel):
     # written to. Blank means "prompt me each time" via the renderer's
     # native file-save dialog.
     exported_pdf_dir: str = ""
-    # The Electron main process fetches this URL on startup
-    # and caches the result locally for offline use.
+    # The desktop host fetches this URL on startup and caches it locally for
+    # offline use. In ML mode it supplies centrally synced non-DOI URL domain
+    # allowlist entries (e.g. nature.com) and serves as the transitional
+    # fallback if the ML classifier model isn't ready yet.
     exclusion_list_url: str = DEFAULT_EXCLUSION_LIST_URL
     exclusion_edit_url: str = DEFAULT_EXCLUSION_EDIT_URL
+    # Transitional exclusion engine selector: "ml" uses the lightweight ONNX
+    # citation-type classifier (auto-falling back to "sheet" when unavailable);
+    # "sheet" forces the legacy Google Sheets keyword/directive list.
+    exclusion_mode: Literal["ml", "sheet"] = "ml"
+    # Per-category auto-exclusion toggles used in ML mode.
+    exclusion_categories: dict[str, bool] = Field(
+        default_factory=lambda: dict(DEFAULT_EXCLUSION_CATEGORIES)
+    )
+    # Minimum calibrated probability required before ML auto-excludes a source.
+    exclusion_confidence_threshold: float = 0.70
+    # Deterministic year-cutoff rule (ML mode; Sheet mode uses @year-before).
+    exclusion_year_before_enabled: bool = True
+    exclusion_year_before: int = 2001
+    # Deterministic non-DOI URL rule (ML mode; exceptions still come from the
+    # centrally synced Google Sheet's bare-domain allowlist entries).
+    exclusion_non_doi_url_enabled: bool = True
     databases: list[DatabaseConfig] = []
     api_keys: dict[str, str] = {}
     # Contact email advertised to Crossref / arXiv / OpenAlex polite pools.

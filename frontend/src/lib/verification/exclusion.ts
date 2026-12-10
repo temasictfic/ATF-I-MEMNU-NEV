@@ -1,12 +1,98 @@
 import { foldExclusionText, type ExclusionEntry } from '../utils/exclusion-list'
 
+export type ExclusionCategory =
+  | 'journal_article'
+  | 'conference'
+  | 'book'
+  | 'book_chapter'
+  | 'thesis'
+  | 'preprint'
+  | 'patent'
+  | 'report_other'
+
+export type ExcludableCategory = Exclude<ExclusionCategory, 'journal_article'>
+
+export const EXCLUDABLE_CATEGORIES: readonly ExcludableCategory[] = [
+  'conference',
+  'book',
+  'book_chapter',
+  'thesis',
+  'preprint',
+  'patent',
+  'report_other',
+]
+
+export const DEFAULT_EXCLUSION_CATEGORIES: Record<ExcludableCategory, boolean> = {
+  conference: true,
+  book: true,
+  book_chapter: true,
+  thesis: true,
+  preprint: true,
+  patent: true,
+  report_other: true,
+}
+
+export interface MlExclusionPrediction {
+  category: ExclusionCategory
+  confidence: number
+}
+
+export interface ExclusionConfig {
+  mode: 'ml' | 'sheet'
+  mlReady: boolean
+  categories: Record<ExcludableCategory, boolean>
+  confidenceThreshold: number
+  yearBeforeEnabled: boolean
+  yearBefore: number
+  nonDoiUrlEnabled: boolean
+}
+
 export type ExclusionInfo =
-  | { excluded: true; reason: string; kind: 'user' | 'word' | 'non-doi-url' | 'year-before' }
-  | { excluded: false }
+  | {
+      excluded: true
+      reason: string
+      kind: 'user' | 'ml' | 'word' | 'non-doi-url' | 'year-before'
+      category?: ExclusionCategory
+      confidence?: number
+    }
+  | {
+      excluded: false
+      category?: ExclusionCategory
+      confidence?: number
+    }
 
 const URL_RE = /(?:https?:\/\/|www\.)[^\s<>()]+/gi
 const DOI_RE = /\b10\.\d{4,9}\/\S+/gi
 const YEAR_RE = /(?:19|20)\d{2}/
+
+export function normalizeExclusionCacheKey(text: string): string {
+  return (text || '').trim().replace(/\s+/g, ' ')
+}
+
+export function buildExclusionConfig(
+  settings: {
+    exclusion_mode?: 'ml' | 'sheet'
+    exclusion_categories?: Partial<Record<ExcludableCategory, boolean>>
+    exclusion_confidence_threshold?: number
+    exclusion_year_before_enabled?: boolean
+    exclusion_year_before?: number
+    exclusion_non_doi_url_enabled?: boolean
+  } | undefined,
+  mlReady: boolean,
+): ExclusionConfig {
+  return {
+    mode: settings?.exclusion_mode === 'sheet' ? 'sheet' : 'ml',
+    mlReady,
+    categories: {
+      ...DEFAULT_EXCLUSION_CATEGORIES,
+      ...(settings?.exclusion_categories ?? {}),
+    },
+    confidenceThreshold: settings?.exclusion_confidence_threshold ?? 0.70,
+    yearBeforeEnabled: settings?.exclusion_year_before_enabled ?? true,
+    yearBefore: settings?.exclusion_year_before ?? 2001,
+    nonDoiUrlEnabled: settings?.exclusion_non_doi_url_enabled ?? true,
+  }
+}
 
 /**
  * Find a publication-year-shaped value without invoking the citation NER
@@ -34,10 +120,12 @@ export function extractCitationYear(sourceText: string): number | undefined {
   return undefined
 }
 
-interface Reasons {
+export interface ExclusionReasons {
   userDisabled: string
   nonDoiUrl: string
   yearBefore: string
+  yearBeforeWithYear?: (year: number) => string
+  categories?: Partial<Record<ExcludableCategory, string>>
 }
 
 function urlHostname(rawUrl: string): string | null {
@@ -71,75 +159,144 @@ function isAllowedHostname(hostname: string | null, allowedDomains: string[]): b
  *
  * Priority (first match wins):
  *   1. `override === true` → user override beats every other rule. Not Muaf.
- *   2. Word from the exclusion file appears in the text → file's reason.
- *   3. A citation-style publication year is below the configured `@year-before`
- *      threshold → directive's reason.
- *   4. The exclusion file declares `@non-doi-url` AND one of the text's
- *      non-DOI URLs is not a bare-domain allowlist entry.
- *   5. `override === false` → "User excluded it".
- *   6. Otherwise → not Muaf.
- *
- * The "user excluded it" reason only surfaces when no automatic rule
- * applies — clicking the ref-badge on an auto-Muaf card and then clicking
- * again returns the card to its automatic reason, not the user reason.
+ *   2. Active automatic rules:
+ *      - **Hybrid ML mode** (`config.mode === 'ml' && config.mlReady`):
+ *        a. Deterministic year cutoff (`config.yearBeforeEnabled && year < config.yearBefore`)
+ *        b. Deterministic non-DOI URL (`config.nonDoiUrlEnabled`) using the
+ *           centrally synced `non-doi-domain` allowlist entries from `exclusionEntries`
+ *        c. ML reference-type prediction (`category !== 'journal_article'`,
+ *           category enabled in `config.categories`, `confidence >= config.confidenceThreshold`)
+ *      - **Legacy Sheet mode / Transitional fallback** (`!config || config.mode === 'sheet' || !config.mlReady`):
+ *        a. Word from the exclusion file appears in the text → file's reason
+ *        b. `@year-before` directive in exclusion file
+ *        c. `@non-doi-url` directive in exclusion file + bare-domain allowlist
+ *   3. `override === false` → "User excluded it".
+ *   4. Otherwise → not Muaf.
  */
 export function computeExclusion(
   sourceText: string,
   override: boolean | undefined,
   exclusionEntries: ExclusionEntry[],
-  reasons: Reasons,
+  reasons: ExclusionReasons,
+  config?: ExclusionConfig,
+  mlPrediction?: MlExclusionPrediction,
 ): ExclusionInfo {
-  if (override === true) return { excluded: false }
+  const mlMeta = mlPrediction
+    ? { category: mlPrediction.category, confidence: mlPrediction.confidence }
+    : {}
 
-  const lower = foldExclusionText(sourceText)
+  if (override === true) return { excluded: false, ...mlMeta }
+
+  const useMl = config?.mode === 'ml' && config.mlReady === true
+
+  // Collect centrally synced `non-doi-domain` allowlist entries from the
+  // Google Sheet in both ML mode and Legacy Sheet mode so updating allowed
+  // domains in the Sheet propagates automatically to all users.
   let nonDoiUrlEntry: ExclusionEntry | null = null
   let yearBeforeEntry: ExclusionEntry | null = null
   const allowedDomains: string[] = []
   for (const entry of exclusionEntries) {
     if (entry.kind === 'non-doi-url') {
-      // Remember it so step 3 can consult it after the word loop, but
-      // don't try to substring-match the literal `@non-doi-url` token.
       nonDoiUrlEntry = entry
-      continue
-    }
-    if (entry.kind === 'non-doi-domain') {
+    } else if (entry.kind === 'non-doi-domain') {
       if (entry.domain) allowedDomains.push(entry.domain)
-      continue
-    }
-    if (entry.kind === 'year-before') {
+    } else if (entry.kind === 'year-before') {
       yearBeforeEntry ??= entry
-      continue
-    }
-    if (entry.word && lower.includes(entry.word)) {
-      return { excluded: true, reason: entry.reason || entry.word, kind: 'word' }
     }
   }
+
   const citationYear = extractCitationYear(sourceText)
-  if (
-    yearBeforeEntry?.yearBefore !== undefined
-    && citationYear !== undefined
-    && citationYear < yearBeforeEntry.yearBefore
-  ) {
-    return {
-      excluded: true,
-      reason: yearBeforeEntry.reason || reasons.yearBefore,
-      kind: 'year-before',
-    }
-  }
   const nonDoiUrls = (sourceText.match(URL_RE) ?? [])
     .filter(url => !isDoiHostname(urlHostname(url)))
-  if (
-    nonDoiUrlEntry !== null
-    && nonDoiUrls.some(url => !isAllowedHostname(urlHostname(url), allowedDomains))
-  ) {
-    return {
-      excluded: true,
-      reason: nonDoiUrlEntry.reason || reasons.nonDoiUrl,
-      kind: 'non-doi-url',
+
+  if (useMl && config) {
+    if (
+      config.yearBeforeEnabled
+      && citationYear !== undefined
+      && citationYear < config.yearBefore
+    ) {
+      const yearReason = reasons.yearBeforeWithYear
+        ? reasons.yearBeforeWithYear(config.yearBefore)
+        : reasons.yearBefore
+      return {
+        excluded: true,
+        reason: yearReason,
+        kind: 'year-before',
+        ...mlMeta,
+      }
+    }
+
+    if (
+      config.nonDoiUrlEnabled
+      && nonDoiUrls.some(url => !isAllowedHostname(urlHostname(url), allowedDomains))
+    ) {
+      return {
+        excluded: true,
+        reason: reasons.nonDoiUrl,
+        kind: 'non-doi-url',
+        ...mlMeta,
+      }
+    }
+
+    if (
+      mlPrediction
+      && mlPrediction.category !== 'journal_article'
+      && config.categories[mlPrediction.category] !== false
+      && mlPrediction.confidence >= config.confidenceThreshold
+    ) {
+      const catReason = reasons.categories?.[mlPrediction.category] || mlPrediction.category
+      return {
+        excluded: true,
+        reason: catReason,
+        kind: 'ml',
+        category: mlPrediction.category,
+        confidence: mlPrediction.confidence,
+      }
+    }
+  } else {
+    // Legacy Google Sheet mode (or automatic transitional fallback when ML isn't ready)
+    const lower = foldExclusionText(sourceText)
+    for (const entry of exclusionEntries) {
+      if (
+        entry.kind === 'non-doi-url'
+        || entry.kind === 'non-doi-domain'
+        || entry.kind === 'year-before'
+      ) {
+        continue
+      }
+      if (entry.word && lower.includes(entry.word)) {
+        return { excluded: true, reason: entry.reason || entry.word, kind: 'word', ...mlMeta }
+      }
+    }
+
+    if (
+      yearBeforeEntry?.yearBefore !== undefined
+      && citationYear !== undefined
+      && citationYear < yearBeforeEntry.yearBefore
+    ) {
+      return {
+        excluded: true,
+        reason: yearBeforeEntry.reason || reasons.yearBefore,
+        kind: 'year-before',
+        ...mlMeta,
+      }
+    }
+
+    if (
+      nonDoiUrlEntry !== null
+      && nonDoiUrls.some(url => !isAllowedHostname(urlHostname(url), allowedDomains))
+    ) {
+      return {
+        excluded: true,
+        reason: nonDoiUrlEntry.reason || reasons.nonDoiUrl,
+        kind: 'non-doi-url',
+        ...mlMeta,
+      }
     }
   }
+
   if (override === false) {
-    return { excluded: true, reason: reasons.userDisabled, kind: 'user' }
+    return { excluded: true, reason: reasons.userDisabled, kind: 'user', ...mlMeta }
   }
-  return { excluded: false }
+  return { excluded: false, ...mlMeta }
 }

@@ -39,6 +39,7 @@ from .events import HostEvents
 logger = logging.getLogger("atfi.model")
 
 MANIFEST_PATH = Path(__file__).with_name("model_manifest.json")
+EXCLUSION_MANIFEST_PATH = Path(__file__).with_name("exclusion_model_manifest.json")
 MARKER = ".verified"
 
 
@@ -71,6 +72,7 @@ class ModelManager:
         manifest: dict[str, Any] | None = None,
         dev_model_dir: Path | None = None,
         legacy_dirs: list[Path] | None = None,
+        event_name: str = "model:status",
     ) -> None:
         self._events = events
         self._manifest = manifest or load_manifest()
@@ -78,6 +80,7 @@ class ModelManager:
         self.model_dir = self._root / self._manifest["version"]
         self._dev_dir = dev_model_dir
         self._legacy_dirs = legacy_dirs if legacy_dirs is not None else legacy_electron_model_dirs()
+        self._event_name = event_name
         self._status: dict[str, Any] = {"state": "missing"}
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -92,7 +95,7 @@ class ModelManager:
     def _set_status(self, status: dict[str, Any]) -> None:
         with self._lock:
             self._status = status
-        self._events.publish("model:status", status)
+        self._events.publish(self._event_name, status)
 
     def ready_path(self) -> Path | None:
         """Directory of a usable model, if one is present right now."""

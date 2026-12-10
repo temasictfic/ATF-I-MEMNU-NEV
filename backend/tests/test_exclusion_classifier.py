@@ -1,0 +1,127 @@
+"""Tests for the lightweight INT8 ONNX citation-exclusion classifier, endpoints, and settings."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from config import settings as app_config
+from fastapi.testclient import TestClient
+from main import create_app
+from services import exclusion_model_manager as emm
+
+MODEL_DIR = Path(__file__).resolve().parents[1] / "models" / "citation-exclusion-int8"
+HAS_LOCAL_MODEL = MODEL_DIR.exists() and any(MODEL_DIR.glob("*.onnx"))
+
+
+def test_normalize_for_exclusion_strips_numbering_and_whitespace() -> None:
+    raw = "[12]   Smith, J. (2022).Title.   Journal, 10(2), 1-15."
+    norm = emm.normalize_for_exclusion(raw)
+    assert norm == "Smith, J. (2022). Title. Journal, 10(2), 1-15."
+
+
+def test_classify_graceful_fallback_when_disabled(monkeypatch) -> None:
+    monkeypatch.setattr(app_config, "exclusion_model_enabled", False)
+    ready, preds = asyncio.run(emm.classify_citation_texts({"k1": "Smith (2022). Paper."}))
+    assert ready is False
+    assert preds == {}
+
+
+@pytest.mark.skipif(not HAS_LOCAL_MODEL, reason="Local INT8 exclusion model not present")
+def test_real_onnx_classifier_predictions_and_cache() -> None:
+    ok = asyncio.run(emm.reload_exclusion_pipeline(str(MODEL_DIR)))
+    assert ok is True
+    assert emm.is_exclusion_model_ready() is True
+
+    samples = {
+        "journal": "Smith, J., & Doe, A. (2023). Deep learning in radiology. Nature Medicine, 29(4), 812-824. https://doi.org/10.1038/s41591-023-02210-x",
+        "hard_neg_journal": "Kaya, M., & Yılmaz, A. (2024). OECD ülkelerinde eğitim harcamaları ve ekonomik büyüme ilişkisi. İktisat Politikası Araştırmaları Dergisi, 11(2), 145-170.",
+        "conference": "Deng, J., Guo, J., Xue, N., & Zafeiriou, S. (2019). ArcFace: Additive Angular Margin Loss for Deep Face Recognition. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) (pp. 4690-4699).",
+        "book": "Hatcher, A. (2002). Algebraic Topology. Cambridge University Press.",
+        "book_chapter": "BeMiller, J. N. (2010). Carbohydrate analysis. In S. S. Nielsen (Ed.), Food Analysis (pp. 147-177). Springer.",
+        "thesis": "Demir, S. (2023). Derin öğrenme tabanlı tıbbi görüntü segmentasyonu [Doktora Tezi]. İstanbul Teknik Üniversitesi, Fen Bilimleri Enstitüsü.",
+        "preprint": "Kellnhofer, P., Recasens, A., Stent, S., & Torralba, A. (2019). Gaze360: Physically Unconstrained Gaze Estimation in the Wild. arXiv preprint arXiv:1910.10088.",
+        "patent": "Brown, M., & Lee, W. (2022). Adaptive beamforming antenna array (U.S. Patent 11,452,891). U.S. Patent and Trademark Office.",
+        "unseen_tr_inst": "AFAD (2023). Türkiye Afet Risk Azaltma Planı (TARAP) Faaliyet Raporu. Ankara.",
+        "unseen_intl_inst": "UNESCO (2023). Global Education Monitoring Report 2023: Technology in Education. Paris: UNESCO.",
+    }
+
+    ready, preds = asyncio.run(emm.classify_citation_texts(samples))
+    assert ready is True
+    assert set(preds.keys()) == set(samples.keys())
+
+    assert preds["journal"]["category"] == "journal_article"
+    assert preds["hard_neg_journal"]["category"] == "journal_article"
+    assert preds["conference"]["category"] == "conference"
+    assert preds["book"]["category"] in ("book", "book_chapter")
+    assert preds["book_chapter"]["category"] == "book_chapter"
+    assert preds["thesis"]["category"] == "thesis"
+    assert preds["preprint"]["category"] == "preprint"
+    assert preds["patent"]["category"] == "patent"
+    assert preds["unseen_tr_inst"]["category"] == "report_other"
+    assert preds["unseen_intl_inst"]["category"] == "report_other"
+
+    for key, pred in preds.items():
+        assert 0.0 <= pred["confidence"] <= 1.0, f"bad confidence for {key}: {pred}"
+
+    # Second call should serve identical cached predictions
+    ready2, preds2 = asyncio.run(emm.classify_citation_texts(samples))
+    assert ready2 is True
+    assert preds2 == preds
+
+
+def test_exclusion_api_and_settings_validation(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(app_config, "output_dir", str(tmp_path))
+    monkeypatch.setattr(app_config, "ner_enabled", False)
+    from services import settings_store
+
+    monkeypatch.setattr(settings_store, "_current_settings", None)
+
+    app = create_app(token="test-token")
+    headers = {"X-Atfi-Token": "test-token"}
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        st = client.get("/api/exclusion/status", headers=headers)
+        assert st.status_code == 200
+        body = st.json()
+        assert "ready" in body
+        assert "categories" in body
+        assert "conference" in body["categories"]
+
+        # Settings defaults & clamping
+        s0 = client.get("/api/settings", headers=headers).json()
+        assert s0["exclusion_mode"] == "ml"
+        assert s0["exclusion_year_before"] == 2001
+        assert s0["exclusion_year_before_enabled"] is True
+        assert s0["exclusion_non_doi_url_enabled"] is True
+        assert s0["exclusion_categories"]["conference"] is True
+
+        # Partial category patch + out-of-range clamping + unknown category ignored
+        s1 = client.put(
+            "/api/settings",
+            headers=headers,
+            json={
+                "exclusion_mode": "sheet",
+                "exclusion_year_before": 1700,
+                "exclusion_confidence_threshold": 0.99,
+                "exclusion_categories": {"conference": False, "unknown_cat": False},
+                "exclusion_non_doi_url_enabled": False,
+            },
+        ).json()
+        assert s1["exclusion_mode"] == "sheet"
+        assert s1["exclusion_year_before"] == 1900
+        assert s1["exclusion_confidence_threshold"] == 0.95
+        assert s1["exclusion_categories"]["conference"] is False
+        assert s1["exclusion_categories"]["book"] is True
+        assert "unknown_cat" not in s1["exclusion_categories"]
+        assert s1["exclusion_non_doi_url_enabled"] is False
+
+        # Classify endpoint returns clean shape
+        res = client.post(
+            "/api/exclusion/classify",
+            headers=headers,
+            json={"texts": {"s1": "Smith, J. (2023). Sample. Nature, 615, 1-10."}},
+        )
+        assert res.status_code == 200
+        cdata = res.json()
+        assert "ready" in cdata and "predictions" in cdata

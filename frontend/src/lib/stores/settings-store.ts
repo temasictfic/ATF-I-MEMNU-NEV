@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AppSettings, DatabaseConfig } from '../api/types'
+import type { AppSettings, DatabaseConfig, ExcludableCategory, MlExclusionPrediction } from '../api/types'
 import { api } from '../api/rest-client'
 import {
   SETTINGS_ERROR_FLASH_MS,
@@ -7,6 +7,10 @@ import {
 } from '../constants/timings'
 import i18n from '../i18n'
 import { parseExclusionList, type ExclusionEntry } from '../utils/exclusion-list'
+import {
+  DEFAULT_EXCLUSION_CATEGORIES,
+  normalizeExclusionCacheKey,
+} from '../verification/exclusion'
 import { hostAPI } from '../host/bridge'
 
 export const DEFAULT_EXCLUSION_LIST_URL =
@@ -52,8 +56,16 @@ interface SettingsState {
   exclusionLoadError: string | null
   exclusionFromCache: boolean
   exclusionLastUpdated: string | null
+  // Lightweight ONNX citation-type exclusion classifier state (renderer-only).
+  mlExclusionReady: boolean
+  mlExclusionLoading: boolean
+  mlExclusionError: string | null
+  mlPredictions: Record<string, MlExclusionPrediction>
   loadSettings: () => Promise<void>
   updateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void
+  toggleExclusionCategory: (category: ExcludableCategory) => void
+  refreshExclusionModelStatus: () => Promise<void>
+  classifyExclusionTexts: (texts: string[]) => Promise<void>
   toggleDatabase: (dbId: string) => void
   removeDatabase: (dbId: string) => void
   reorderDatabases: (fromIdx: number, toIdx: number) => void
@@ -168,6 +180,8 @@ function _debouncedSave(
 }
 
 let _exclusionReloadSeq = 0
+let _exclusionEventBound = false
+const _mlInFlightKeys = new Set<string>()
 
 // Runs a granular database operation: surfaces save status flashes and
 // syncs the renderer state to the backend's authoritative response. The
@@ -225,10 +239,20 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   exclusionLoadError: null,
   exclusionFromCache: false,
   exclusionLastUpdated: null,
+  mlExclusionReady: false,
+  mlExclusionLoading: false,
+  mlExclusionError: null,
+  mlPredictions: {},
   settings: {
     exported_pdf_dir: '',
     exclusion_list_url: DEFAULT_EXCLUSION_LIST_URL,
     exclusion_edit_url: DEFAULT_EXCLUSION_EDIT_URL,
+    exclusion_mode: 'ml',
+    exclusion_categories: { ...DEFAULT_EXCLUSION_CATEGORIES },
+    exclusion_confidence_threshold: 0.70,
+    exclusion_year_before_enabled: true,
+    exclusion_year_before: 2001,
+    exclusion_non_doi_url_enabled: true,
     databases: defaultDatabases,
     api_keys: {},
     polite_pool_email: '',
@@ -257,6 +281,19 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
           i18n.changeLanguage(s.language)
         }
         void get().reloadExclusionList()
+        void get().refreshExclusionModelStatus()
+        if (!_exclusionEventBound) {
+          _exclusionEventBound = true
+          hostAPI.onExclusionModelStatus(st => {
+            if (st.state === 'ready') {
+              void get().refreshExclusionModelStatus()
+            } else if (st.state === 'downloading' || st.state === 'verifying') {
+              set({ mlExclusionLoading: true })
+            } else if (st.state === 'error') {
+              set({ mlExclusionLoading: false, mlExclusionError: st.message ?? 'download_failed' })
+            }
+          })
+        }
       } catch {
         // Don't flip settingsLoaded on failure.
       } finally {
@@ -276,6 +313,72 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     // matches stay in sync without needing an explicit Update click.
     if (key === 'exclusion_list_url') {
       void get().reloadExclusionList()
+    }
+    if (key === 'exclusion_mode' && value === 'ml') {
+      void get().refreshExclusionModelStatus()
+    }
+  },
+
+  toggleExclusionCategory: (category) => {
+    set(state => {
+      const current = {
+        ...DEFAULT_EXCLUSION_CATEGORIES,
+        ...(state.settings.exclusion_categories ?? {}),
+      }
+      return {
+        settings: {
+          ...state.settings,
+          exclusion_categories: { ...current, [category]: !current[category] },
+        },
+      }
+    })
+    _debouncedSave(get, 'exclusion_categories')
+  },
+
+  refreshExclusionModelStatus: async () => {
+    try {
+      const st = await api.getExclusionStatus()
+      set({
+        mlExclusionReady: st.ready,
+        mlExclusionLoading: st.loading,
+        mlExclusionError: st.error,
+      })
+    } catch {
+      // Backend might still be warming up; keep current state.
+    }
+  },
+
+  classifyExclusionTexts: async (texts) => {
+    const state = get()
+    if (state.settings.exclusion_mode === 'sheet') return
+    const existing = state.mlPredictions
+    const missing: Record<string, string> = {}
+    const claimed: string[] = []
+    for (const raw of texts) {
+      const key = normalizeExclusionCacheKey(raw)
+      if (!key || key in existing || _mlInFlightKeys.has(key) || key in missing) continue
+      missing[key] = raw
+      claimed.push(key)
+    }
+    if (claimed.length === 0) return
+
+    for (const k of claimed) _mlInFlightKeys.add(k)
+    try {
+      const res = await api.classifyExclusion(missing)
+      if (!res.ready) {
+        set({ mlExclusionReady: false })
+        return
+      }
+      set(prev => ({
+        mlExclusionReady: true,
+        mlExclusionLoading: false,
+        mlExclusionError: null,
+        mlPredictions: { ...prev.mlPredictions, ...res.predictions },
+      }))
+    } catch (err) {
+      console.warn('Exclusion classification request failed:', err)
+    } finally {
+      for (const k of claimed) _mlInFlightKeys.delete(k)
     }
   },
 

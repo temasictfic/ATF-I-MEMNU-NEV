@@ -16,12 +16,22 @@ registerHooks({
 })
 
 const { parseExclusionList, foldExclusionText } = await import('../src/lib/utils/exclusion-list.ts')
-const { computeExclusion } = await import('../src/lib/verification/exclusion.ts')
+const { computeExclusion, buildExclusionConfig } = await import('../src/lib/verification/exclusion.ts')
 
 const REASONS = {
   userDisabled: 'Disabled by user',
   nonDoiUrl: 'Non-DOI URL',
   yearBefore: 'Published before cutoff',
+  yearBeforeWithYear: (y) => `Published before ${y}`,
+  categories: {
+    conference: 'Conference Proceeding',
+    book: 'Book',
+    book_chapter: 'Book Chapter',
+    thesis: 'Thesis',
+    preprint: 'Preprint',
+    patent: 'Patent',
+    report_other: 'Report / Other',
+  },
 }
 
 test('foldExclusionText handles Turkish İ/ı and English I/i without conflict', () => {
@@ -107,4 +117,171 @@ test('computeExclusion handles @year-before, @non-doi-url, domain allowlist, and
     computeExclusion('Smith, J. (2022). Normal Paper.', false, entries, REASONS),
     { excluded: true, reason: REASONS.userDisabled, kind: 'user' },
   )
+})
+
+
+test('computeExclusion hybrid ML mode honors per-category toggles, confidence floor, year cutoff, and synced non-DOI domains', () => {
+  // Legacy sheet has word rules + bare domain allowlist; in ML mode ONLY bare-domain
+  // entries apply to non-DOI URLs while word rules are ignored (fixing false positives!).
+  const entries = parseExclusionList([
+    '@year-before 2001\tPre-2001',
+    '@non-doi-url\tNon-DOI link',
+    'nature.com',
+    'OECD\tDiğer',
+    'Conference\tBildiri',
+  ].join('\n'))
+
+  const mlCfg = buildExclusionConfig({
+    exclusion_mode: 'ml',
+    exclusion_categories: { conference: true, book: true, thesis: false },
+    exclusion_confidence_threshold: 0.70,
+    exclusion_year_before_enabled: true,
+    exclusion_year_before: 2010,
+    exclusion_non_doi_url_enabled: true,
+  }, true)
+
+  // Hard negative journal article mentioning "OECD" and "Conference" is NOT excluded in ML mode
+  const oecdJournal = computeExclusion(
+    'Smith, J. (2022). Post-Conference OECD Economic Analysis. Journal of Finance, 12(1), 1-20.',
+    undefined,
+    entries,
+    REASONS,
+    mlCfg,
+    { category: 'journal_article', confidence: 0.98 },
+  )
+  assert.equal(oecdJournal.excluded, false)
+
+  // Enabled ML category above threshold -> excluded with localized category reason
+  const conf = computeExclusion(
+    'Deng, J. (2019). ArcFace. CVPR 2019, pp. 4690-4699.',
+    undefined,
+    entries,
+    REASONS,
+    mlCfg,
+    { category: 'conference', confidence: 0.96 },
+  )
+  assert.deepEqual(conf, {
+    excluded: true,
+    reason: 'Conference Proceeding',
+    kind: 'ml',
+    category: 'conference',
+    confidence: 0.96,
+  })
+
+  // Disabled ML category (thesis: false) -> NOT excluded
+  const thesis = computeExclusion(
+    'Kaya, M. (2023). Derin Öğrenme [Doktora Tezi]. İTÜ.',
+    undefined,
+    entries,
+    REASONS,
+    mlCfg,
+    { category: 'thesis', confidence: 0.99 },
+  )
+  assert.equal(thesis.excluded, false)
+
+  // Below confidence threshold (0.62 < 0.70) -> NOT excluded (safety floor)
+  const lowConf = computeExclusion(
+    'Ambiguous Citation (2022). Some Work.',
+    undefined,
+    entries,
+    REASONS,
+    mlCfg,
+    { category: 'book', confidence: 0.62 },
+  )
+  assert.equal(lowConf.excluded, false)
+
+  // Custom year cutoff (2010)
+  const oldPaper = computeExclusion(
+    'Smith, J. (2005). Older Study. Nature.',
+    undefined,
+    entries,
+    REASONS,
+    mlCfg,
+    { category: 'journal_article', confidence: 0.99 },
+  )
+  assert.equal(oldPaper.excluded, true)
+  assert.equal(oldPaper.kind, 'year-before')
+  assert.equal(oldPaper.reason, 'Published before 2010')
+
+  // Year cutoff turned OFF -> 2005 paper is allowed
+  const noYearCfg = { ...mlCfg, yearBeforeEnabled: false }
+  assert.equal(
+    computeExclusion(
+      'Smith, J. (2005). Older Study. Nature.',
+      undefined,
+      entries,
+      REASONS,
+      noYearCfg,
+      { category: 'journal_article', confidence: 0.99 },
+    ).excluded,
+    false,
+  )
+
+  // Non-DOI URL uses centrally synced bare domains from exclusionEntries (nature.com passes, blog fails)
+  assert.equal(
+    computeExclusion(
+      'Smith, J. (2022). Study. https://www.nature.com/articles/s41586',
+      undefined,
+      entries,
+      REASONS,
+      mlCfg,
+      { category: 'journal_article', confidence: 0.99 },
+    ).excluded,
+    false,
+  )
+  const blog = computeExclusion(
+    'Smith, J. (2022). Study. https://example.org/blog',
+    undefined,
+    entries,
+    REASONS,
+    mlCfg,
+    { category: 'journal_article', confidence: 0.99 },
+  )
+  assert.equal(blog.excluded, true)
+  assert.equal(blog.kind, 'non-doi-url')
+
+  // Non-DOI URL toggle OFF -> blog URL not excluded by deterministic rule
+  const noUrlCfg = { ...mlCfg, nonDoiUrlEnabled: false }
+  assert.equal(
+    computeExclusion(
+      'Smith, J. (2022). Study. https://example.org/blog',
+      undefined,
+      entries,
+      REASONS,
+      noUrlCfg,
+      { category: 'journal_article', confidence: 0.99 },
+    ).excluded,
+    false,
+  )
+
+  // Per-card click overrides still beat ML and deterministic rules
+  assert.equal(
+    computeExclusion(
+      'Deng, J. (2019). ArcFace. CVPR 2019.',
+      true,
+      entries,
+      REASONS,
+      mlCfg,
+      { category: 'conference', confidence: 0.99 },
+    ).excluded,
+    false,
+  )
+  const userExcl = computeExclusion(
+    'Smith, J. (2023). Normal Paper. Nature.',
+    false,
+    entries,
+    REASONS,
+    mlCfg,
+    { category: 'journal_article', confidence: 0.99 },
+  )
+  assert.equal(userExcl.excluded, true)
+  assert.equal(userExcl.kind, 'user')
+})
+
+test('computeExclusion falls back to legacy Sheet when ML mode is enabled but model is not ready', () => {
+  const entries = parseExclusionList('OECD\tDiğer\n@year-before 2001\tPre-2001')
+  const fallbackCfg = buildExclusionConfig({ exclusion_mode: 'ml' }, false)
+
+  const r = computeExclusion('OECD (2023). Economic Outlook.', undefined, entries, REASONS, fallbackCfg)
+  assert.deepEqual(r, { excluded: true, reason: 'Diğer', kind: 'word' })
 })

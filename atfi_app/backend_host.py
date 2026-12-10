@@ -41,7 +41,13 @@ def bind_loopback_socket(port: int = 0) -> socket.socket:
     return sock
 
 
-def prepare_backend_import(backend_dir: Path, *, output_dir: Path, model_dir: Path | None) -> None:
+def prepare_backend_import(
+    backend_dir: Path,
+    *,
+    output_dir: Path,
+    model_dir: Path | None,
+    exclusion_model_dir: Path | None = None,
+) -> None:
     """Configure environment + sys.path before anything imports the backend.
 
     The backend reads ``ATFI_*`` settings at import time (pydantic-settings),
@@ -51,6 +57,8 @@ def prepare_backend_import(backend_dir: Path, *, output_dir: Path, model_dir: Pa
     os.environ["PYTHONUTF8"] = "1"
     if model_dir is not None:
         os.environ["ATFI_NER_LOCAL_MODEL_PATH"] = str(model_dir)
+    if exclusion_model_dir is not None:
+        os.environ["ATFI_EXCLUSION_LOCAL_MODEL_PATH"] = str(exclusion_model_dir)
     if str(backend_dir) not in sys.path:
         sys.path.insert(0, str(backend_dir))
 
@@ -153,6 +161,12 @@ class BackendHost:
 
         ok = self.run_coroutine(reload_pipeline(str(model_dir))).result(timeout=300)
         logger.info("NER model hot-reload %s", "succeeded" if ok else "failed")
+
+    def reload_exclusion_model(self, model_dir: Path) -> None:
+        from services.exclusion_model_manager import reload_exclusion_pipeline
+
+        ok = self.run_coroutine(reload_exclusion_pipeline(str(model_dir))).result(timeout=300)
+        logger.info("Exclusion model hot-reload %s", "succeeded" if ok else "failed")
 
     def stop(self, timeout: float = 15.0) -> None:
         if self._server is None or self._thread is None:

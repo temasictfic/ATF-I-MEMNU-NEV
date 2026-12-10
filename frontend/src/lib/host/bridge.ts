@@ -179,10 +179,12 @@ export const hostAPI = {
   getUpdateState: (): Promise<{ stage: string; version?: string; percent?: number; error?: string } | null> =>
     rpc('getUpdateState'),
 
-  // ---- NER model (downloaded once per machine, not shipped per release) --
+  // ---- NER & Exclusion models (downloaded once per machine) ---------------
   getModelStatus: (): Promise<ModelStatus> => rpc('getModelStatus'),
   onModelStatus: (cb: (status: ModelStatus) => void) => onHostEvent('model:status', cb),
   retryModelDownload: (): void => notify('retryModelDownload'),
+  onExclusionModelStatus: (cb: (status: ModelStatus) => void) =>
+    onHostEvent('exclusionModel:status', cb),
 }
 
 export type HostAPI = typeof hostAPI

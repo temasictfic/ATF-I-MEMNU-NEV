@@ -1,0 +1,34 @@
+{
+  "_comment": "Citation exclusion classifier downloaded once per machine (see atfi_app/model_manager.py). Base model: intfloat/multilingual-e5-small (MIT), vocab-pruned & INT8 quantized. Bump 'version' to roll out a new model.",
+  "name": "citation-exclusion-int8",
+  "version": "v1",
+  "files": [
+    {
+      "name": "model_quantized.onnx",
+      "size": 34724919,
+      "sha256": "0eedf4bd06d485a3ceeb450b99fdc445b36420f8d1e5bcaf30448b791bd4beea",
+      "urls": [
+        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-exclusion-int8-v1/model_quantized.onnx",
+        "https://huggingface.co/temasictfic/citation-exclusion-int8/resolve/main/model_quantized.onnx"
+      ]
+    },
+    {
+      "name": "config.json",
+      "size": 1137,
+      "sha256": "9b09d3bb2f4ff9098afbd71881802aca8f2110e03258d73c4a50d919a81b53cf",
+      "urls": [
+        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-exclusion-int8-v1/config.json",
+        "https://huggingface.co/temasictfic/citation-exclusion-int8/resolve/main/config.json"
+      ]
+    },
+    {
+      "name": "tokenizer.json",
+      "size": 2336347,
+      "sha256": "2ecc50397e938f4af2d754fc60cde230ca895da82a928eb4e1b15c84624d1306",
+      "urls": [
+        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-exclusion-int8-v1/tokenizer.json",
+        "https://huggingface.co/temasictfic/citation-exclusion-int8/resolve/main/tokenizer.json"
+      ]
+    }
+  ]
+}

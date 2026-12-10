@@ -128,7 +128,9 @@
     "exclusionList": {
       "label": "Muaf Listesi",
       "desc": "Listedeki herhangi bir kelimeyi içeren kaynaklar Muaf olur. Çevrimiçi belgeden yüklenir.",
+      "descMlMode": "Model modunda, DOI olmayan bağlantı istisna alan adlarını (örn. nature.com) merkezi olarak senkronize eder ve model hazır değilse yedek tablo olarak çalışır.",
       "entriesLoaded": "{{count}} kayıt yüklendi",
+      "domainsLoaded": "{{count}} izinli alan adı senkronize edildi",
       "fetchFailed": "Muaf listesi URL'den yüklenemedi.",
       "fetchFailedCached": "Yükleme başarısız - önbellek kullanılıyor.",
       "placeholder": "Google Sheets yayınlanmış TSV URL'si",
@@ -146,6 +148,25 @@
       "updated": "Güncellendi",
       "cachedIndicator": "çevrimdışı önbellek",
       "lastUpdated": "Güncelleme: {{date}} {{time}}"
+    },
+    "exclusion": {
+      "modeLabel": "Muafiyet Yöntemi",
+      "modeDesc": "Yerel hafif model ile dergi makalesi dışındaki kaynakları (tez, kitap, bildiri, ön baskı, rapor, patent) otomatik muaf tutun veya Google Sheets kelime tablosuna geçin.",
+      "modeMl": "Model",
+      "modeSheet": "Tablo",
+      "configureModel": "Model Ayarları",
+      "modalTitle": "Model Muafiyet Ayarları",
+      "done": "Tamam",
+      "statusReady": "Model hazır",
+      "statusLoading": "Model yükleniyor…",
+      "statusFallback": "Model kullanılamıyor — tablo yedeği aktif",
+      "categoriesLabel": "Muaf Tutulacak Kaynak Türleri",
+      "categoriesDesc": "Modelin otomatik olarak Muaf işaretleyeceği kaynak türlerini seçin.",
+      "yearBeforeLabel": "Eski Yayınları Muaf Tut",
+      "yearBeforeDesc": "Belirtilen yıldan önce yayımlanmış kaynakları otomatik olarak Muaf tut.",
+      "yearBeforePrefix": "Öncesi",
+      "nonDoiUrlLabel": "DOI Olmayan Bağlantıları Muaf Tut",
+      "nonDoiUrlDesc": "DOI içermeyen web bağlantılı kaynakları Muaf tut (çevrimiçi tabloda izin verilen alan adları hariç)."
     },
     "cache": {
       "title": "Muafiyet | Kayıtlar | Önbellek",
@@ -305,7 +326,17 @@
     "excluded": {
       "userDisabled": "Kullanıcı tarafından muaf tutuldu",
       "nonDoiUrl": "DOI olmayan bağlantı",
-      "yearBefore": "2000 öncesi yayın"
+      "yearBefore": "2000 öncesi yayın",
+      "yearBeforeDynamic": "{{year}} öncesi yayın",
+      "categories": {
+        "conference": "Bildiri",
+        "book": "Kitap",
+        "book_chapter": "Kitap Bölümü",
+        "thesis": "Tez",
+        "preprint": "Ön Baskı",
+        "patent": "Patent",
+        "report_other": "Kurum / Rapor / Diğer"
+      }
     },
     "verifyNonValid": "Geçerli harici doğrula",
     "scholarPreparing": "Hazırlanıyor…",

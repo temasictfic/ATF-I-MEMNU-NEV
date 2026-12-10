@@ -7,6 +7,10 @@ import {
   DEFAULT_EXCLUSION_LIST_URL,
   DEFAULT_EXCLUSION_EDIT_URL,
 } from '../../stores/settings-store'
+import {
+  DEFAULT_EXCLUSION_CATEGORIES,
+  EXCLUDABLE_CATEGORIES,
+} from '../../verification/exclusion'
 import styles from './SettingsPage.module.css'
 import { hostAPI } from '../../host/bridge'
 import { api } from '../../api/rest-client'
@@ -142,9 +146,13 @@ export default function SettingsPage() {
   const exclusionLoadError = useSettingsStore(s => s.exclusionLoadError)
   const exclusionFromCache = useSettingsStore(s => s.exclusionFromCache)
   const exclusionLastUpdated = useSettingsStore(s => s.exclusionLastUpdated)
+  const mlExclusionReady = useSettingsStore(s => s.mlExclusionReady)
+  const mlExclusionLoading = useSettingsStore(s => s.mlExclusionLoading)
   const {
     toggleDatabase,
     updateSetting,
+    toggleExclusionCategory,
+    refreshExclusionModelStatus,
     removeDatabase,
     reorderDatabases,
     updateApiKey,
@@ -166,12 +174,14 @@ export default function SettingsPage() {
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
+    void refreshExclusionModelStatus()
     return () => {
       mountedRef.current = false
       if (exclusionMessageTimerRef.current) clearTimeout(exclusionMessageTimerRef.current)
     }
-  }, [])
+  }, [refreshExclusionModelStatus])
   const [exclusionModalOpen, setExclusionModalOpen] = useState(false)
+  const [modelExclusionModalOpen, setModelExclusionModalOpen] = useState(false)
   const [modalListUrl, setModalListUrl] = useState('')
   const [modalEditUrl, setModalEditUrl] = useState('')
 
@@ -917,64 +927,246 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          <div className={styles['setting-row']} style={{ borderBottom: 'none', paddingBottom: 0 }}>
-            <div className={styles['setting-info']}>
-              <span className={styles['setting-label']}>{t('settings.exclusionList.label')}</span>
-              <span className={styles['setting-desc']}>{t('settings.exclusionList.desc')}</span>
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              {settings.exclusion_edit_url && (
-                <a
-                  className={`${styles['request-key-link']} ${styles['exclusion-link']}`}
-                  href={settings.exclusion_edit_url}
-                  onClick={handleOpenExternalLink(settings.exclusion_edit_url)}
-                >
-                  {t('settings.exclusionList.editLink')}
-                  <svg viewBox="0 0 10 10" aria-hidden="true">
-                    <path d="M2 2h5v5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                    <path d="M7 2L2 7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                  </svg>
-                </a>
-              )}
-              <button
-                type="button"
-                className={styles['action-button']}
-                onClick={handleOpenExclusionModal}
-              >
-                {t('settings.exclusionList.change')}
-              </button>
-            </div>
-          </div>
+          {(() => {
+            const isMlMode = (settings.exclusion_mode ?? 'ml') === 'ml'
+            const catMap = { ...DEFAULT_EXCLUSION_CATEGORIES, ...(settings.exclusion_categories ?? {}) }
+            const yearBeforeEnabled = settings.exclusion_year_before_enabled ?? true
+            const yearBefore = settings.exclusion_year_before ?? 2001
+            const nonDoiUrlEnabled = settings.exclusion_non_doi_url_enabled ?? true
+            const allowedDomainCount = exclusionEntries.filter(e => e.kind === 'non-doi-domain').length
+            return (
+              <>
+                <div className={styles['setting-row']}>
+                  <div className={styles['setting-info']}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className={styles['setting-label']}>{t('settings.exclusion.modeLabel')}</span>
+                      {isMlMode && (
+                        <span
+                          className={`${styles['exclusion-status-pill']} ${
+                            mlExclusionReady
+                              ? styles['exclusion-status-ready']
+                              : styles['exclusion-status-fallback']
+                          }`}
+                        >
+                          {mlExclusionReady
+                            ? t('settings.exclusion.statusReady')
+                            : mlExclusionLoading
+                              ? t('settings.exclusion.statusLoading')
+                              : t('settings.exclusion.statusFallback')}
+                        </span>
+                      )}
+                    </div>
+                    <span className={styles['setting-desc']}>{t('settings.exclusion.modeDesc')}</span>
+                  </div>
+                  <div className={styles['exclusion-mode-controls']}>
+                    <div className={styles['mode-toggle']} role="radiogroup" aria-label={t('settings.exclusion.modeLabel')}>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={isMlMode}
+                        className={`${styles['mode-toggle-btn']} ${isMlMode ? styles['mode-toggle-active'] : ''}`}
+                        onClick={() => updateSetting('exclusion_mode', 'ml')}
+                      >
+                        {t('settings.exclusion.modeMl')}
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!isMlMode}
+                        className={`${styles['mode-toggle-btn']} ${!isMlMode ? styles['mode-toggle-active'] : ''}`}
+                        onClick={() => updateSetting('exclusion_mode', 'sheet')}
+                      >
+                        {t('settings.exclusion.modeSheet')}
+                      </button>
+                    </div>
+                    {isMlMode && (
+                      <button
+                        type="button"
+                        className={styles['action-button']}
+                        onClick={() => setModelExclusionModalOpen(true)}
+                      >
+                        {t('settings.exclusion.configureModel')}
+                      </button>
+                    )}
+                  </div>
+                </div>
 
-          <div className={styles['setting-row']} style={{ paddingTop: 4 }}>
-            <div className={styles['setting-info']}>
-              <span className={styles['setting-desc']}>
-                {exclusionLoadError && !exclusionFromCache
-                  ? t('settings.exclusionList.fetchFailed')
-                  : t('settings.exclusionList.entriesLoaded', { count: exclusionEntries.length })}
-                {exclusionFromCache && (
-                  <> · <span style={{ color: '#b45309' }}>{t('settings.exclusionList.cachedIndicator')}</span></>
+                {/* Model exclusion settings modal */}
+                {modelExclusionModalOpen && (
+                  <div
+                    className={styles['modal-overlay']}
+                    onMouseDown={e => {
+                      if (e.target === e.currentTarget) setModelExclusionModalOpen(false)
+                    }}
+                  >
+                    <div
+                      className={`${styles['modal-card']} ${styles['modal-card-wide']}`}
+                      role="dialog"
+                      aria-modal="true"
+                      onKeyDown={e => {
+                        if (e.key === 'Escape') setModelExclusionModalOpen(false)
+                      }}
+                    >
+                      <div className={styles['modal-header']}>
+                        <h3 className={styles['modal-title']}>{t('settings.exclusion.modalTitle')}</h3>
+                        <button
+                          type="button"
+                          className={styles['modal-close-btn']}
+                          onClick={() => setModelExclusionModalOpen(false)}
+                          title={t('settings.exclusion.done')}
+                          aria-label={t('settings.exclusion.done')}
+                        >
+                          &#10005;
+                        </button>
+                      </div>
+
+                      <div className={styles['modal-setting-block']}>
+                        <div className={styles['setting-info']}>
+                          <span className={styles['setting-label']}>{t('settings.exclusion.categoriesLabel')}</span>
+                          <span className={styles['setting-desc']}>{t('settings.exclusion.categoriesDesc')}</span>
+                        </div>
+                        <div className={styles['exclusion-category-grid']}>
+                          {EXCLUDABLE_CATEGORIES.map(cat => {
+                            const active = catMap[cat] !== false
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                aria-pressed={active}
+                                className={`${styles['exclusion-cat-chip']} ${active ? styles['exclusion-cat-chip-active'] : ''}`}
+                                onClick={() => toggleExclusionCategory(cat)}
+                              >
+                                <span className={styles['exclusion-cat-check']} aria-hidden="true">
+                                  {active ? '✓' : ''}
+                                </span>
+                                {t(`verification.excluded.categories.${cat}`)}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+
+                      <div className={styles['modal-setting-row']}>
+                        <div className={styles['setting-info']}>
+                          <span className={styles['setting-label']}>{t('settings.exclusion.yearBeforeLabel')}</span>
+                          <span className={styles['setting-desc']}>{t('settings.exclusion.yearBeforeDesc')}</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                          <NumberSettingInput
+                            value={yearBefore}
+                            min={1900}
+                            max={2100}
+                            className={styles['setting-input-year']}
+                            onCommit={val => updateSetting('exclusion_year_before', val)}
+                          />
+                          <label className={styles['db-toggle']}>
+                            <input
+                              type="checkbox"
+                              checked={yearBeforeEnabled}
+                              onChange={e => updateSetting('exclusion_year_before_enabled', e.target.checked)}
+                            />
+                            <span className={styles['toggle-track']}>
+                              <span className={styles['toggle-thumb']} />
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className={styles['modal-setting-row']} style={{ borderBottom: 'none', paddingBottom: 0 }}>
+                        <div className={styles['setting-info']}>
+                          <span className={styles['setting-label']}>{t('settings.exclusion.nonDoiUrlLabel')}</span>
+                          <span className={styles['setting-desc']}>{t('settings.exclusion.nonDoiUrlDesc')}</span>
+                        </div>
+                        <label className={styles['db-toggle']} style={{ flexShrink: 0 }}>
+                          <input
+                            type="checkbox"
+                            checked={nonDoiUrlEnabled}
+                            onChange={e => updateSetting('exclusion_non_doi_url_enabled', e.target.checked)}
+                          />
+                          <span className={styles['toggle-track']}>
+                            <span className={styles['toggle-thumb']} />
+                          </span>
+                        </label>
+                      </div>
+
+                      <div className={styles['modal-footer']} style={{ justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          className={styles['action-button-filled']}
+                          onClick={() => setModelExclusionModalOpen(false)}
+                        >
+                          {t('settings.exclusion.done')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 )}
-                {exclusionLastUpdated && (
-                  <> · {t('settings.exclusionList.lastUpdated', {
-                    date: new Date(exclusionLastUpdated).toLocaleDateString(),
-                    time: new Date(exclusionLastUpdated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                  })}</>
-                )}
-              </span>
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              {exclusionMessage && <span className={styles['action-message']}>{exclusionMessage}</span>}
-              <button
-                type="button"
-                className={styles['action-button']}
-                onClick={handleUpdateExclusionList}
-                disabled={exclusionBusy}
-              >
-                {t('settings.exclusionList.update')}
-              </button>
-            </div>
-          </div>
+
+                <div className={styles['setting-row']} style={{ borderBottom: 'none', paddingBottom: 0 }}>
+                  <div className={styles['setting-info']}>
+                    <span className={styles['setting-label']}>{t('settings.exclusionList.label')}</span>
+                    <span className={styles['setting-desc']}>
+                      {isMlMode ? t('settings.exclusionList.descMlMode') : t('settings.exclusionList.desc')}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    {settings.exclusion_edit_url && (
+                      <a
+                        className={`${styles['request-key-link']} ${styles['exclusion-link']}`}
+                        href={settings.exclusion_edit_url}
+                        onClick={handleOpenExternalLink(settings.exclusion_edit_url)}
+                      >
+                        {t('settings.exclusionList.editLink')}
+                        <svg viewBox="0 0 10 10" aria-hidden="true">
+                          <path d="M2 2h5v5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                          <path d="M7 2L2 7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                        </svg>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      className={styles['action-button']}
+                      onClick={handleOpenExclusionModal}
+                    >
+                      {t('settings.exclusionList.change')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className={styles['setting-row']} style={{ paddingTop: 4 }}>
+                  <div className={styles['setting-info']}>
+                    <span className={styles['setting-desc']}>
+                      {exclusionLoadError && !exclusionFromCache
+                        ? t('settings.exclusionList.fetchFailed')
+                        : isMlMode && mlExclusionReady
+                          ? t('settings.exclusionList.domainsLoaded', { count: allowedDomainCount })
+                          : t('settings.exclusionList.entriesLoaded', { count: exclusionEntries.length })}
+                      {exclusionFromCache && (
+                        <> · <span style={{ color: '#b45309' }}>{t('settings.exclusionList.cachedIndicator')}</span></>
+                      )}
+                      {exclusionLastUpdated && (
+                        <> · {t('settings.exclusionList.lastUpdated', {
+                          date: new Date(exclusionLastUpdated).toLocaleDateString(),
+                          time: new Date(exclusionLastUpdated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                        })}</>
+                      )}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    {exclusionMessage && <span className={styles['action-message']}>{exclusionMessage}</span>}
+                    <button
+                      type="button"
+                      className={styles['action-button']}
+                      onClick={handleUpdateExclusionList}
+                      disabled={exclusionBusy}
+                    >
+                      {t('settings.exclusionList.update')}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )
+          })()}
 
           {/* Exclusion URL modal */}
           {exclusionModalOpen && (

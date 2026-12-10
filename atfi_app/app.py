@@ -26,7 +26,7 @@ from typing import Any
 
 from . import logging_setup, paths
 from .events import HostEvents
-from .model_manager import ModelManager
+from .model_manager import EXCLUSION_MANIFEST_PATH, ModelManager, load_manifest
 from .session_store import SessionStore
 from .single_instance import SingleInstance
 from .updater import Updater
@@ -87,6 +87,18 @@ def main(argv: list[str] | None = None) -> int:
     dev_model_dir = None if paths.IS_FROZEN else paths.backend_dir() / "models" / "citation-ner-int8"
     model = ModelManager(events, paths.models_dir(), dev_model_dir=dev_model_dir)
 
+    dev_exclusion_model_dir = (
+        None if paths.IS_FROZEN else paths.backend_dir() / "models" / "citation-exclusion-int8"
+    )
+    exclusion_model = ModelManager(
+        events,
+        paths.models_dir(),
+        manifest=load_manifest(EXCLUSION_MANIFEST_PATH),
+        dev_model_dir=dev_exclusion_model_dir,
+        legacy_dirs=[],
+        event_name="exclusionModel:status",
+    )
+
     updates_enabled = paths.IS_FROZEN and not paths.is_portable() and not dev_browser
     updater = Updater(events, paths.updates_dir(), enabled=updates_enabled)
 
@@ -106,7 +118,12 @@ def main(argv: list[str] | None = None) -> int:
     # ---- backend ------------------------------------------------------------
     from .backend_host import BackendHost, prepare_backend_import
 
-    prepare_backend_import(paths.backend_dir(), output_dir=paths.output_dir(), model_dir=model.ready_path())
+    prepare_backend_import(
+        paths.backend_dir(),
+        output_dir=paths.output_dir(),
+        model_dir=model.ready_path(),
+        exclusion_model_dir=exclusion_model.ready_path(),
+    )
     from .host_api import HostServices, build_router
 
     services = HostServices(platform, session=session, updater=updater, model=model)
@@ -151,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("Backend serving %s", host.url)
 
     model.start(on_ready=host.reload_ner)
+    exclusion_model.start(on_ready=host.reload_exclusion_model)
 
     exit_code = 0
     try:
