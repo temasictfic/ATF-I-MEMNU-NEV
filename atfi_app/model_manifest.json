@@ -9,7 +9,7 @@
       "sha256": "e12dee93965c4c0683f35b23ac387305b0d53033aea332b4854d76d4849f460b",
       "urls": [
         "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-ner-int8-v1/model_quantized.onnx",
-        "https://media.githubusercontent.com/media/temasictfic/Atf-I-Memnu/3d23a98ed064612534badeaa6558b7d228631b98/backend/models/citation-ner-int8/model_quantized.onnx"
+        "https://huggingface.co/temasictfic/citation-ner-int8/resolve/main/model_quantized.onnx"
       ]
     },
     {
@@ -18,7 +18,7 @@
       "sha256": "00bf353f6a503157d5eba166fa9fab6ddf16480d47ac3d765b8ab41db3cc2e76",
       "urls": [
         "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-ner-int8-v1/config.json",
-        "https://raw.githubusercontent.com/temasictfic/Atf-I-Memnu/3d23a98ed064612534badeaa6558b7d228631b98/backend/models/citation-ner-int8/config.json"
+        "https://huggingface.co/temasictfic/citation-ner-int8/resolve/main/config.json"
       ]
     },
     {
@@ -27,7 +27,7 @@
       "sha256": "5ded8caf91aeee54e8ce00bfc1272336da51d7b58df17eeff01b8c36b428c194",
       "urls": [
         "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-ner-int8-v1/tokenizer.json",
-        "https://raw.githubusercontent.com/temasictfic/Atf-I-Memnu/3d23a98ed064612534badeaa6558b7d228631b98/backend/models/citation-ner-int8/tokenizer.json"
+        "https://huggingface.co/temasictfic/citation-ner-int8/resolve/main/tokenizer.json"
       ]
     }
   ]

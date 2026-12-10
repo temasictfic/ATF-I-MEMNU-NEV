@@ -81,6 +81,8 @@ turkish.RemoveLegacy=Bilgisayarda uygulamanın eski (Electron tabanlı) sürüm�
 english.RemoveLegacy=An older (Electron-based) version of the app is installed. Remove it?%n%nYour settings, API keys and records are kept.
 turkish.RemovingLegacy=Eski sürüm kaldırılıyor...
 english.RemovingLegacy=Removing the old version...
+turkish.UninstallRemoveData=İndirilen kaynakça modeli (~125 MB) ve uygulama verileri (ayarlar, API anahtarları, önbellek) de silinsin mi?%n%nYeniden kurmayı planlıyorsanız "Hayır" seçeneğini seçin.
+english.UninstallRemoveData=Also remove the downloaded citation model (~125 MB) and app data (settings, API keys, cache)?%n%nChoose "No" if you plan to reinstall.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; Flags: unchecked
@@ -98,8 +100,9 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#StringChange(AppN
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: ShouldRelaunch
 
 [UninstallDelete]
-; Machine-local, re-creatable data only. The NER model and the roaming
-; settings in %APPDATA% stay, so a reinstall is instant and nothing is lost.
+; Machine-local, re-creatable data removed unconditionally. The NER model,
+; WebView2 profile, and roaming settings in %APPDATA% are kept unless the user
+; chooses to remove them in CurUninstallStepChanged below.
 Type: filesandordirs; Name: "{localappdata}\atfi-memnu-app\updates"
 Type: filesandordirs; Name: "{localappdata}\atfi-memnu-app\logs"
 
@@ -405,5 +408,22 @@ begin
   begin
     InstallModelFiles();
     EnsureShortcuts();
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  LocalDataDir, RoamingDataDir: String;
+begin
+  if (CurUninstallStep = usPostUninstall) and (not UninstallSilent()) then
+  begin
+    LocalDataDir := ExpandConstant('{localappdata}\atfi-memnu-app');
+    RoamingDataDir := ExpandConstant('{userappdata}\atfi-memnu-app');
+    if (DirExists(LocalDataDir) or DirExists(RoamingDataDir)) and
+       (MsgBox(CustomMessage('UninstallRemoveData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+    begin
+      DelTree(LocalDataDir, True, True, True);
+      DelTree(RoamingDataDir, True, True, True);
+    end;
   end;
 end;
