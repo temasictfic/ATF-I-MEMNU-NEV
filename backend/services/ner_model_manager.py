@@ -1,11 +1,11 @@
 """Singleton manager for the bundled citation-parser NER model.
 
-Loads the bundled fine-tuned INT8 ONNX model at startup using ONNX Runtime
-and the `tokenizers` library directly — no transformers, no optimum, no
-torch. The resulting pipeline object is callable with raw text and returns
-a list of entity dicts matching HuggingFace's "simple" aggregation output
-(keys: entity_group, score, start, end), so ner_extractor.py needs no
-changes.
+Loads the quantized INT8 ONNX citation-parser model (`hedwigai/citeparse-32m`,
+ModernBERT-32M QUInt8) at startup using ONNX Runtime and the `tokenizers`
+library directly — no transformers, no optimum, no torch. The resulting
+pipeline object is callable with raw text and returns a list of entity dicts
+matching HuggingFace's "simple" aggregation output
+(keys: entity_group, score, start, end).
 
 Execution provider is auto-detected:
   - CUDA (NVIDIA GPUs)
@@ -38,8 +38,8 @@ _preload_complete = False
 # desktop host calls after it finishes downloading the model.
 _load_failed = False
 
-# RoBERTa's positional embedding is 514 (512 content + 2 special). Keep the
-# tokenizer capped at 512 total so input_ids never exceed the model window.
+# Cap token length at 512 so long bibliographic paragraphs stay fast on CPU
+# and remain compatible with both ModernBERT (citeparse-32m) and legacy RoBERTa models.
 _MAX_SEQ_LEN = 512
 
 # Single-worker executor used by ner_extractor to serialize every inference
@@ -167,16 +167,17 @@ class NerPipeline:
                 "end": end,
             })
 
-        return _aggregate_simple(tokens)
+        return _aggregate_simple(tokens, text=text)
 
 
-def _aggregate_simple(tokens: list[dict]) -> list[dict]:
+def _aggregate_simple(tokens: list[dict], text: str | None = None) -> list[dict]:
     """Merge consecutive BIO-labeled tokens into entity spans.
 
-    Mirrors HuggingFace's ``aggregation_strategy="simple"``: consecutive
-    tokens sharing the same entity type are merged; a new B- marker (or a
-    type change) starts a fresh span. Entity score is the mean of member
-    token probabilities.
+    Mirrors HuggingFace's ``aggregation_strategy="simple"`` plus citeparse's
+    adjacent-whitespace span merger: consecutive tokens sharing the same entity
+    type are merged on ``I-`` tags, or (when ``text`` is provided) when a
+    repeated ``B-`` tag is separated by at most 2 whitespace characters.
+    Entity score is the mean of member token probabilities.
     """
     groups: list[dict] = []
     current: dict | None = None
@@ -196,11 +197,17 @@ def _aggregate_simple(tokens: list[dict]) -> list[dict]:
             prefix = ""
             entity_type = label
 
-        if (
-            current is not None
-            and entity_type == current["_type"]
-            and prefix != "B"
-        ):
+        same_type = current is not None and entity_type == current["_type"]
+        can_merge = False
+        if same_type and current is not None:
+            if prefix != "B":
+                can_merge = True
+            elif text is not None:
+                gap_len = tok["start"] - current["end"]
+                if 0 <= gap_len <= 2 and not text[current["end"] : tok["start"]].strip():
+                    can_merge = True
+
+        if can_merge and current is not None:
             current["_scores"].append(tok["score"])
             current["end"] = tok["end"]
         else:
