@@ -16,7 +16,7 @@ This is the **Python + native WebView2** edition of the app, ported from the [El
 
 1. **Ingest.** Pick a folder or drop PDFs. pdf.js parses them and finds the reference section; each source becomes an editable box.
 2. **Review.** Draw, edit, merge and reorder source boxes, then approve.
-3. **Extract fields (NER).** A fine-tuned ONNX citation parser (RoBERTa, INT8) pulls out title, authors, year, venue, DOI, etc.
+3. **Extract fields (NER).** A quantized ONNX citation parser (`citeparse-32m-int8`, ModernBERT-32M QUInt8 based on `hedwigai/citeparse-32m`) pulls out title, authors, year, venue, volume, issue, pages, publisher, DOI, etc.
 4. **Verify.** Approved sources are searched in Crossref, OpenAlex, OpenAIRE, Europe PMC, arXiv, PubMed, TR Dizin, Open Library, Semantic Scholar, BASE and (optionally) Web of Science, with results streaming in live. A built-in **Google Scholar** panel re-checks sources the APIs couldn't confirm, with CAPTCHA hand-off.
 5. **Annotate and report.** Add highlights and callouts (or generate them from the results), then export an annotated PDF or a verification report.
 
@@ -39,7 +39,7 @@ KaynakcaKontrolSistemi.exe   (one Python process, PyInstaller one-folder build)
 - **No Electron, no bundled Chromium, no Node at runtime.** Node is only used to build the React UI. WebView2 is part of Windows 10/11; the installer adds it if it's missing.
 - **The Google Scholar panel is real Microsoft Edge**, not Electron posing as Chrome. That avoids the fingerprint mismatches that trip Cloudflare Turnstile and similar checks.
 - **Security:** the API binds to loopback only and requires a per-launch token. A Host-header allow-list and a WebSocket Origin check block other local web pages and DNS rebinding.
-- **NER model:** the 125 MB model is **downloaded once** into `%LOCALAPPDATA%\atfi-memnu-app\models`, by the installer or by the app on first launch, and reused by every update. Releases stay small.
+- **NER model:** the ~34 MB `citeparse-32m-int8` model is **downloaded once** into `%LOCALAPPDATA%\atfi-memnu-app\models`, by the installer or by the app on first launch, and reused by every update. Releases stay small.
 - **Data:** settings, API keys and caches live in `%APPDATA%\atfi-memnu-app\output`, the same folder as the Electron edition, so upgrading keeps everything.
 
 ## Install
@@ -112,7 +112,7 @@ On Windows, `KaynakcaKontrolSistemi.exe --smoke-test shot.png` launches the real
 
 - **Releasing:** run **Build and Release** from the Actions tab on `main`. It tags `v<atfi_app/version.py>` and publishes the installer, the portable zip and `SHA256SUMS`. Pushing a matching `v*` tag does the same. The in-app updater reads the latest GitHub release and verifies the installer against `SHA256SUMS`.
 - **The repository must be public** for end users to receive updates and the NER model. Installers and the app download anonymously, so assets in a private repository return 404. Until then, the model falls back to the mirror in `model_manifest.json` and update checks fail silently.
-- **Model release:** run the **Publish NER model** workflow once, and again only when the model changes. It uploads the model files to the `model-citation-ner-int8-v1` release, the primary source in `atfi_app/model_manifest.json`; until then the original repository is used as a mirror. To ship a new model, update the manifest (version, hashes, URLs) and run the workflow again.
+- **Model release:** run the **Publish NER model** workflow once, and again only when the model changes. It uploads the model files to the `model-citeparse-32m-int8-v1` release, the primary source in `atfi_app/model_manifest.json` (with `temasictfic/citeparse-32m-int8` on Hugging Face as a mirror). To ship a new model, update the manifest (version, hashes, URLs) and run the workflow again.
 
 ## Repository layout
 

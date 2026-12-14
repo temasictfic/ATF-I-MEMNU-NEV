@@ -1,4 +1,12 @@
-# Citation NER training pipeline
+# Citation NER training & quantization pipeline
+
+> **Current production model (`citeparse-32m-int8`):** Production NER now uses [`hedwigai/citeparse-32m`](https://huggingface.co/hedwigai/citeparse-32m) (ModernBERT-32M, Apache-2.0) quantized to `QUInt8` per-channel INT8 ONNX (`31.0 MB`, published at [`temasictfic/citeparse-32m-int8`](https://huggingface.co/temasictfic/citeparse-32m-int8) and GitHub release `model-citeparse-32m-int8-v1`). Reproduce the INT8 bundle with:
+>
+> ```bash
+> uv run --with onnx --with onnxruntime --with huggingface_hub python backend/training/scripts/quantize_citeparse.py
+> ```
+>
+> The SIRIS-Lab fine-tuning runbook below is preserved for historical reference and evaluation dataset maintenance (`data/kaynaklar/labeled.jsonl`).
 
 Double fine-tunes `SIRIS-Lab/citation-parser-ENTITY` on the public SIRIS corpus plus a focused set of non-APA sources labeled from the app's own parse cache, then exports the result to INT8 ONNX for fast CPU inference in the desktop backend.
 

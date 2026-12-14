@@ -1,15 +1,15 @@
 {
   "_comment": "NER model downloaded once per machine (see atfi_app/model_manager.py). Base model: hedwigai/citeparse-32m (Apache-2.0), QUInt8 per-channel dynamic INT8 ONNX. Mirrors are tried in order; every file is SHA-256 verified. Bump 'version' to roll out a new model.",
-  "name": "citation-ner-int8",
-  "version": "v2",
+  "name": "citeparse-32m-int8",
+  "version": "v1",
   "files": [
     {
       "name": "model_quantized.onnx",
       "size": 32507410,
       "sha256": "c13689fcfc1e365392b42c22d42bbbd719377f7113b0a1ab58eb143feca926a5",
       "urls": [
-        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-ner-int8-v2/model_quantized.onnx",
-        "https://huggingface.co/temasictfic/citation-ner-int8/resolve/main/model_quantized.onnx"
+        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citeparse-32m-int8-v1/model_quantized.onnx",
+        "https://huggingface.co/temasictfic/citeparse-32m-int8/resolve/main/model_quantized.onnx"
       ]
     },
     {
@@ -17,9 +17,9 @@
       "size": 3078,
       "sha256": "589461941647faa19d6cc86dfe2063efce3c6aca76d4d4289d4c90681c776d42",
       "urls": [
-        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-ner-int8-v2/config.json",
-        "https://huggingface.co/hedwigai/citeparse-32m/resolve/main/config.json",
-        "https://huggingface.co/temasictfic/citation-ner-int8/resolve/main/config.json"
+        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citeparse-32m-int8-v1/config.json",
+        "https://huggingface.co/temasictfic/citeparse-32m-int8/resolve/main/config.json",
+        "https://huggingface.co/hedwigai/citeparse-32m/resolve/main/config.json"
       ]
     },
     {
@@ -27,9 +27,9 @@
       "size": 3583326,
       "sha256": "e0a696f1fbf0f2c7d212e8b9e133250d19bd1c7e5bc34fc91c59d008894dc7b1",
       "urls": [
-        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-ner-int8-v2/tokenizer.json",
-        "https://huggingface.co/hedwigai/citeparse-32m/resolve/main/tokenizer.json",
-        "https://huggingface.co/temasictfic/citation-ner-int8/resolve/main/tokenizer.json"
+        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citeparse-32m-int8-v1/tokenizer.json",
+        "https://huggingface.co/temasictfic/citeparse-32m-int8/resolve/main/tokenizer.json",
+        "https://huggingface.co/hedwigai/citeparse-32m/resolve/main/tokenizer.json"
       ]
     }
   ]

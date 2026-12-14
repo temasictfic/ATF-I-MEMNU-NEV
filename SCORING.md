@@ -26,8 +26,8 @@ Bu doküman, atıf doğrulama sürecinin **uçtan uca** nasıl çalıştığın�
   ┌───────────────────────────────────────┐
   │  extract_source_fields                │
   │   1) NER extractor                    │
-  │      (fine-tuned + INT8-quantized      │
-  │       ONNX, SIRIS-Lab tabanlı)        │
+  │      (QUInt8 INT8-quantized ONNX,     │
+  │       hedwigai/citeparse-32m tabanlı) │
   │   2) confidence < 0.3 → regex fallback│
   └───────────────────────────────────────┘
          │
@@ -58,11 +58,11 @@ Bu doküman, atıf doğrulama sürecinin **uçtan uca** nasıl çalıştığın�
 
 ### NER modeli
 
-Üretimde kullanılan model **`citation-ner-int8`** — `SIRIS-Lab/citation-parser-ENTITY` (multilingual DistilBERT) tabanından **bizim Türkçe/non-APA korpusumuzda fine-tune edilip INT8 olarak quantize edilmiş ONNX** sürümü. ONNX Runtime ile yüklenir ([backend/services/ner_model_manager.py](backend/services/ner_model_manager.py)), model dosyaları [backend/models/citation-ner-int8/](backend/models/citation-ner-int8/) altında (`model_quantized.onnx` + tokenizer).
+Üretimde kullanılan model **`citeparse-32m-int8`** — [`hedwigai/citeparse-32m`](https://huggingface.co/hedwigai/citeparse-32m) (ModernBERT-32M, Apache-2.0) tabanından **QUInt8 per-channel dinamik INT8 olarak quantize edilmiş ONNX** sürümü (~31 MB model / ~34.4 MB toplam paket; önceki 124 MB SIRIS-Lab RoBERTa modelinin yerini almıştır). ONNX Runtime ile yüklenir ([backend/services/ner_model_manager.py](backend/services/ner_model_manager.py)), geliştirme ortamında [backend/models/citation-ner-int8/](backend/models/citation-ner-int8/) altında (`model_quantized.onnx` + tokenizer), kurulu sürümde `%LOCALAPPDATA%\atfi-memnu-app\models\citeparse-32m-int8\v1\` altında tutulur.
 
-**Neden fine-tune?** Upstream SIRIS modeli APA-dominant korpus üzerinde eğitildiği için APA'da F1 = 0.95, ama IEEE/Vancouver/Chicago/informal Türkçe atıflarda F1 = 0.555'e düşüyordu. Bizim varyant aynı non-APA test setinde **F1 = 0.864**'e çıkar (APA'da regresyon yok — F1 = 0.967, baseline ile aynı). Detaylar: [backend/training/TRAINING_GUIDE.md](backend/training/TRAINING_GUIDE.md).
+**Neden `citeparse-32m-int8`?** 611 doğrulanmış gerçek uygulama atfında (her iki model için de eğitim dışı) Core-3 (Başlık+Yazar+Yıl) doğruluğunu **%76.1 → %77.9**'a çıkarır, `volume`/`issue`/`pages`/`publisher` çıkarımında belirgin üstünlük sağlar, tek CPU çekirdeğinde **2.6× daha hızlı** (16.5 ms p50 vs 42.7 ms) çalışır ve diskte **3.6× daha az yer** kaplar (34.4 MB vs 124.2 MB). Tekrarlanabilir quantizasyon betiği: [backend/training/scripts/quantize_citeparse.py](backend/training/scripts/quantize_citeparse.py).
 
-Etiketler: `TITLE`, `AUTHORS`, `PUBLICATION_YEAR`, `JOURNAL`, `DOI`, `VOLUME`, `ISSUE`, `PAGES`, `LINK_ONLINE_AVAILABILITY` …
+Etiketler (16 BIO sınıfı): `AUTHOR`, `EDITOR`, `TITLE`, `CONTAINER`, `PUBLISHER`, `LOCATION`, `DATE`, `VOLUME`, `ISSUE`, `PAGES`, `DOI`, `URL`, `ISBN`, `EDITION`, `IDENTIFIER`, `NOTE` (geriye dönük uyumluluk için eski SIRIS etiketleri de desteklenir).
 
 ### parse_confidence skoru
 
