@@ -19,12 +19,12 @@ except ModuleNotFoundError:
 # excludable ("Muaf") categories individually toggleable in Settings.
 LABELS: tuple[str, ...] = (
     "journal_article",
-    "conference",
+    "proceedings_article",
     "book",
-    "book_chapter",
+    "dataset",
     "thesis",
-    "preprint",
     "patent",
+    "preprint",
     "report_other",
 )
 
@@ -35,27 +35,27 @@ EXCLUDABLE_LABELS: frozenset[str] = frozenset(LABELS[1:])
 
 LABEL_DISPLAY_TR: dict[str, str] = {
     "journal_article": "Dergi Makalesi",
-    "conference": "Bildiri",
-    "book": "Kitap",
-    "book_chapter": "Kitap Bölümü",
+    "proceedings_article": "Bildiri",
+    "book": "Kitap / Kitap Bölümü",
+    "dataset": "Veri Seti",
     "thesis": "Tez",
-    "preprint": "Ön Baskı",
     "patent": "Patent",
+    "preprint": "Ön Baskı",
     "report_other": "Kurum / Rapor / Diğer",
 }
 
 LABEL_DISPLAY_EN: dict[str, str] = {
     "journal_article": "Journal Article",
-    "conference": "Conference Proceeding",
-    "book": "Book",
-    "book_chapter": "Book Chapter",
+    "proceedings_article": "Conference Proceeding",
+    "book": "Book / Chapter",
+    "dataset": "Dataset",
     "thesis": "Thesis / Dissertation",
-    "preprint": "Preprint",
     "patent": "Patent",
+    "preprint": "Preprint",
     "report_other": "Report / Standard / Other",
 }
 
-BASE_MODEL_ID = "intfloat/multilingual-e5-small"
+BASE_MODEL_ID = "hotchpotch/bekko-embedding-v1-a25m"
 MAX_SEQ_LENGTH = 256
 DEFAULT_CONFIDENCE_THRESHOLD = 0.70
 

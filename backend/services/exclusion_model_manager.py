@@ -1,24 +1,31 @@
 """Singleton manager for the lightweight INT8 ONNX citation-exclusion classifier.
 
-Loads the vocab-pruned, fine-tuned `intfloat/multilingual-e5-small` (MIT)
-INT8 ONNX model using ONNX Runtime + `tokenizers` + `numpy` directly — no
-torch, no transformers, no optimum.
+Loads the vocab-pruned, distilled `hotchpotch/bekko-embedding-v1-a25m` (MIT)
+INT8 ONNX model (or compatible ModernBERT/BERT ONNX classifier) using ONNX
+Runtime + `tokenizers` + `numpy` directly — no torch, no transformers, no
+optimum.
 
 Classifies raw citation strings into 8 reference-type categories:
-  0: journal_article  (verifiable peer-reviewed journal article)
-  1: conference       (conference proceeding / symposium / workshop)
-  2: book             (monograph / textbook / edited volume)
-  3: book_chapter     (chapter in edited volume)
-  4: thesis           (Master's / PhD / specialty dissertation)
-  5: preprint         (arXiv / bioRxiv / medRxiv / SSRN / etc.)
-  6: patent           (US / EP / WO / TR patent)
-  7: report_other     (government/IGO report, standard, software, dataset, web)
+  0: journal_article      (verifiable peer-reviewed journal article)
+  1: proceedings_article  (conference proceeding / symposium / workshop)
+  2: book                 (monograph / textbook / edited volume / book chapter)
+  3: dataset              (research dataset / repository record)
+  4: thesis               (Master's / PhD / specialty dissertation)
+  5: patent               (US / EP / WO / TR patent)
+  6: preprint             (arXiv / bioRxiv / medRxiv / SSRN / etc.)
+  7: report_other         (government/IGO report, standard, software, web)
+
+When `config.json` sets `exclusion_uses_citeparse_prefix: true`, the manager
+prepends compact structural presence flags extracted by `citeparse-32m-int8`
+(`[vol=... iss=... pg=... cont=... ed=... pub=... isbn=... edn=... doi=... url=...]`)
+whenever the NER pipeline is loaded, gracefully falling back to unprefixed text
+if NER is unavailable.
 
 Optimizations for desktop responsiveness:
   - Length-sorted micro-batching (batch size 16) avoids padding short citations
     to the longest citation in a PDF.
-  - Bounded in-memory LRU cache (4,096 normalized texts) makes repeated lookups
-    instant when switching PDFs or toggling settings.
+  - Bounded in-memory LRU cache (4,096 entries) makes repeated lookups instant
+    when switching PDFs or toggling settings.
   - Graceful degradation: when the model isn't present or fails to load,
     `classify_texts` returns `None` and the frontend falls back seamlessly to
     the legacy exclusion sheet.
@@ -44,12 +51,12 @@ logger = logging.getLogger(__name__)
 
 EXCLUSION_CATEGORIES: tuple[str, ...] = (
     "journal_article",
-    "conference",
+    "proceedings_article",
     "book",
-    "book_chapter",
+    "dataset",
     "thesis",
-    "preprint",
     "patent",
+    "preprint",
     "report_other",
 )
 
@@ -67,7 +74,25 @@ _load_failed = False
 
 _inference_executor: concurrent.futures.ThreadPoolExecutor | None = None
 _cache_lock = threading.Lock()
-_prediction_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_prediction_cache: OrderedDict[tuple[bool, str], dict[str, Any]] = OrderedDict()
+
+
+def build_citeparse_prefix(spans: list[dict[str, Any]]) -> str:
+    """Format compact structural presence cues from `citeparse-32m-int8` NER spans."""
+    labs = {s.get("entity_group") for s in spans}
+    flags = [
+        f"vol={int('VOLUME' in labs)}",
+        f"iss={int('ISSUE' in labs)}",
+        f"pg={int('PAGES' in labs)}",
+        f"cont={int('CONTAINER' in labs)}",
+        f"ed={int('EDITOR' in labs)}",
+        f"pub={int('PUBLISHER' in labs)}",
+        f"isbn={int('ISBN' in labs)}",
+        f"edn={int('EDITION' in labs)}",
+        f"doi={int('DOI' in labs)}",
+        f"url={int('URL' in labs)}",
+    ]
+    return "[" + " ".join(flags) + "]"
 
 
 def normalize_for_exclusion(text: str) -> str:
@@ -150,12 +175,14 @@ class ExclusionClassifierPipeline:
         *,
         temperature: float = 1.0,
         default_threshold: float = 0.70,
+        uses_citeparse_prefix: bool = False,
     ) -> None:
         self.session = session
         self.tokenizer = tokenizer
         self.id2label = id2label
         self.temperature = max(0.05, float(temperature))
         self.default_threshold = float(default_threshold)
+        self.uses_citeparse_prefix = bool(uses_citeparse_prefix)
         self._input_names = {i.name for i in session.get_inputs()}
 
     def predict_batch(self, normalized_texts: list[str]) -> list[dict[str, Any]]:
@@ -229,16 +256,18 @@ def _load_pipeline_sync() -> ExclusionClassifierPipeline:
     if not id2label:
         raise RuntimeError(f"config.json has no id2label mapping in {path}")
 
-    pad_id = int(config.get("pad_token_id", 1))
+    pad_id = int(config.get("pad_token_id", 0))
     temperature = float(config.get("exclusion_temperature", 1.0))
     default_threshold = float(config.get("exclusion_default_threshold", 0.70))
+    uses_citeparse_prefix = bool(config.get("exclusion_uses_citeparse_prefix", False))
 
     tokenizer_path = path / "tokenizer.json"
     if not tokenizer_path.exists():
         raise RuntimeError(f"tokenizer.json missing in {path}")
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    pad_token = tokenizer.id_to_token(pad_id) or "<pad>"
     tokenizer.enable_truncation(max_length=_MAX_SEQ_LEN)
-    tokenizer.enable_padding(pad_id=pad_id, pad_token="<pad>")
+    tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
 
     provider = _detect_ort_provider()
     providers = [provider, "CPUExecutionProvider"] if provider != "CPUExecutionProvider" else [provider]
@@ -262,10 +291,11 @@ def _load_pipeline_sync() -> ExclusionClassifierPipeline:
         providers=providers,
     )
     logger.info(
-        "ONNX exclusion classifier loaded (provider=%s, T=%.3f, threshold=%.2f)",
+        "ONNX exclusion classifier loaded (provider=%s, T=%.3f, threshold=%.2f, prefix=%s)",
         provider,
         temperature,
         default_threshold,
+        uses_citeparse_prefix,
     )
     return ExclusionClassifierPipeline(
         session,
@@ -273,6 +303,7 @@ def _load_pipeline_sync() -> ExclusionClassifierPipeline:
         id2label,
         temperature=temperature,
         default_threshold=default_threshold,
+        uses_citeparse_prefix=uses_citeparse_prefix,
     )
 
 
@@ -342,6 +373,17 @@ async def reload_exclusion_pipeline(model_path: str | None = None) -> bool:
         return res is not None
 
 
+def _prepend_citeparse_prefixes(ner_pipeline: Any, texts: list[str]) -> list[str]:
+    out: list[str] = []
+    for text in texts:
+        try:
+            spans = ner_pipeline(text)
+            out.append(f"{build_citeparse_prefix(spans)} {text}")
+        except Exception:  # noqa: BLE001
+            out.append(text)
+    return out
+
+
 async def classify_citation_texts(
     keyed_texts: dict[str, str],
 ) -> tuple[bool, dict[str, dict[str, Any]]]:
@@ -357,6 +399,16 @@ async def classify_citation_texts(
     if not keyed_texts:
         return True, {}
 
+    ner_pipeline = None
+    if pipeline.uses_citeparse_prefix:
+        try:
+            from services import ner_model_manager
+
+            ner_pipeline = await ner_model_manager.get_pipeline()
+        except Exception:  # noqa: BLE001
+            ner_pipeline = None
+    use_prefix = ner_pipeline is not None
+
     # Normalize & check cache
     normalized_by_key: dict[str, str] = {}
     unique_missing: list[str] = []
@@ -370,9 +422,10 @@ async def classify_citation_texts(
             if not norm:
                 hits[k] = {"category": "journal_article", "confidence": 0.0}
                 continue
-            cached = _prediction_cache.get(norm)
+            cache_key = (use_prefix, norm)
+            cached = _prediction_cache.get(cache_key)
             if cached is not None:
-                _prediction_cache.move_to_end(norm)
+                _prediction_cache.move_to_end(cache_key)
                 hits[k] = cached
             elif norm not in seen_missing:
                 seen_missing.add(norm)
@@ -381,14 +434,25 @@ async def classify_citation_texts(
     computed: dict[str, dict[str, Any]] = {}
     if unique_missing:
         loop = asyncio.get_running_loop()
+        model_inputs = unique_missing
+        if use_prefix and ner_pipeline is not None:
+            from services import ner_model_manager
+
+            model_inputs = await loop.run_in_executor(
+                ner_model_manager.get_inference_executor(),
+                _prepend_citeparse_prefixes,
+                ner_pipeline,
+                unique_missing,
+            )
         preds = await loop.run_in_executor(
-            get_exclusion_executor(), pipeline.predict_batch, unique_missing
+            get_exclusion_executor(), pipeline.predict_batch, model_inputs
         )
         with _cache_lock:
             for norm, pred in zip(unique_missing, preds):
                 computed[norm] = pred
-                _prediction_cache[norm] = pred
-                _prediction_cache.move_to_end(norm)
+                cache_key = (use_prefix, norm)
+                _prediction_cache[cache_key] = pred
+                _prediction_cache.move_to_end(cache_key)
                 while len(_prediction_cache) > _CACHE_MAX_SIZE:
                     _prediction_cache.popitem(last=False)
 

@@ -24,12 +24,12 @@ const REASONS = {
   yearBefore: 'Published before cutoff',
   yearBeforeWithYear: (y) => `Published before ${y}`,
   categories: {
-    conference: 'Conference Proceeding',
-    book: 'Book',
-    book_chapter: 'Book Chapter',
+    proceedings_article: 'Conference Proceeding',
+    book: 'Book / Chapter',
+    dataset: 'Dataset',
     thesis: 'Thesis',
-    preprint: 'Preprint',
     patent: 'Patent',
+    preprint: 'Preprint',
     report_other: 'Report / Other',
   },
 }
@@ -133,7 +133,7 @@ test('computeExclusion hybrid ML mode honors per-category toggles, confidence fl
 
   const mlCfg = buildExclusionConfig({
     exclusion_mode: 'ml',
-    exclusion_categories: { conference: true, book: true, thesis: false },
+    exclusion_categories: { proceedings_article: true, book: true, dataset: true, thesis: false },
     exclusion_confidence_threshold: 0.70,
     exclusion_year_before_enabled: true,
     exclusion_year_before: 2010,
@@ -158,14 +158,31 @@ test('computeExclusion hybrid ML mode honors per-category toggles, confidence fl
     entries,
     REASONS,
     mlCfg,
-    { category: 'conference', confidence: 0.96 },
+    { category: 'proceedings_article', confidence: 0.96 },
   )
   assert.deepEqual(conf, {
     excluded: true,
     reason: 'Conference Proceeding',
     kind: 'ml',
-    category: 'conference',
+    category: 'proceedings_article',
     confidence: 0.96,
+  })
+
+  // Dataset category above threshold -> excluded with Dataset reason
+  const ds = computeExclusion(
+    'Smith, A. (2023). Global Climate Measurements [Dataset]. Zenodo. https://doi.org/10.5281/zenodo.1234567',
+    undefined,
+    entries,
+    REASONS,
+    mlCfg,
+    { category: 'dataset', confidence: 0.94 },
+  )
+  assert.deepEqual(ds, {
+    excluded: true,
+    reason: 'Dataset',
+    kind: 'ml',
+    category: 'dataset',
+    confidence: 0.94,
   })
 
   // Disabled ML category (thesis: false) -> NOT excluded
@@ -262,7 +279,7 @@ test('computeExclusion hybrid ML mode honors per-category toggles, confidence fl
       entries,
       REASONS,
       mlCfg,
-      { category: 'conference', confidence: 0.99 },
+      { category: 'proceedings_article', confidence: 0.99 },
     ).excluded,
     false,
   )

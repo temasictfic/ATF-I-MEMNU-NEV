@@ -12,18 +12,40 @@ DEFAULT_EXCLUSION_EDIT_URL = (
 )
 
 EXCLUSION_CATEGORY_KEYS: tuple[str, ...] = (
-    "conference",
+    "proceedings_article",
     "book",
-    "book_chapter",
+    "dataset",
     "thesis",
-    "preprint",
     "patent",
+    "preprint",
     "report_other",
 )
 
 DEFAULT_EXCLUSION_CATEGORIES: dict[str, bool] = {
     key: True for key in EXCLUSION_CATEGORY_KEYS
 }
+
+
+def normalize_exclusion_categories(raw: dict | None) -> dict[str, bool]:
+    """Normalize and migrate exclusion category toggles to the current schema.
+
+    Migrates legacy v1 keys:
+      - ``conference`` → ``proceedings_article``
+      - ``book_chapter`` → ``book`` (only when ``book`` is not explicitly set)
+    Drops unknown keys and fills any missing new categories (e.g. ``dataset``)
+    from ``DEFAULT_EXCLUSION_CATEGORIES``.
+    """
+    result = dict(DEFAULT_EXCLUSION_CATEGORIES)
+    if not isinstance(raw, dict):
+        return result
+    if "proceedings_article" not in raw and "conference" in raw:
+        result["proceedings_article"] = bool(raw["conference"])
+    if "book" not in raw and "book_chapter" in raw:
+        result["book"] = bool(raw["book_chapter"])
+    for key in EXCLUSION_CATEGORY_KEYS:
+        if key in raw:
+            result[key] = bool(raw[key])
+    return result
 
 
 class DatabaseConfig(BaseModel):

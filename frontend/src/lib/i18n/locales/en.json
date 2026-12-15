@@ -329,12 +329,12 @@
       "yearBefore": "Publication before 2000",
       "yearBeforeDynamic": "Published before {{year}}",
       "categories": {
-        "conference": "Conference Proceeding",
-        "book": "Book",
-        "book_chapter": "Book Chapter",
+        "proceedings_article": "Conference Proceeding",
+        "book": "Book / Chapter",
+        "dataset": "Dataset",
         "thesis": "Thesis / Dissertation",
-        "preprint": "Preprint",
         "patent": "Patent",
+        "preprint": "Preprint",
         "report_other": "Report / Standard / Other"
       }
     },

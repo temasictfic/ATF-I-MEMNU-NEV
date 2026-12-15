@@ -12,7 +12,7 @@ import asyncio
 import json
 
 from config import settings as app_config
-from models.settings import AppSettings
+from models.settings import AppSettings, normalize_exclusion_categories
 from utils.atomic_io import atomic_write_text
 
 
@@ -117,6 +117,11 @@ def _migrate_databases(s: AppSettings, *, persist: bool = True) -> AppSettings:
 
     if s.max_concurrent_sources_per_pdf != sanitized_source_concurrent:
         s.max_concurrent_sources_per_pdf = sanitized_source_concurrent
+        changed = True
+
+    normalized_cats = normalize_exclusion_categories(s.exclusion_categories)
+    if s.exclusion_categories != normalized_cats:
+        s.exclusion_categories = normalized_cats
         changed = True
 
     if changed and persist:

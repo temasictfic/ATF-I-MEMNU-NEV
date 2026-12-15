@@ -2,33 +2,33 @@ import { foldExclusionText, type ExclusionEntry } from '../utils/exclusion-list'
 
 export type ExclusionCategory =
   | 'journal_article'
-  | 'conference'
+  | 'proceedings_article'
   | 'book'
-  | 'book_chapter'
+  | 'dataset'
   | 'thesis'
-  | 'preprint'
   | 'patent'
+  | 'preprint'
   | 'report_other'
 
 export type ExcludableCategory = Exclude<ExclusionCategory, 'journal_article'>
 
 export const EXCLUDABLE_CATEGORIES: readonly ExcludableCategory[] = [
-  'conference',
+  'proceedings_article',
   'book',
-  'book_chapter',
+  'dataset',
   'thesis',
-  'preprint',
   'patent',
+  'preprint',
   'report_other',
 ]
 
 export const DEFAULT_EXCLUSION_CATEGORIES: Record<ExcludableCategory, boolean> = {
-  conference: true,
+  proceedings_article: true,
   book: true,
-  book_chapter: true,
+  dataset: true,
   thesis: true,
-  preprint: true,
   patent: true,
+  preprint: true,
   report_other: true,
 }
 
@@ -72,7 +72,7 @@ export function normalizeExclusionCacheKey(text: string): string {
 export function buildExclusionConfig(
   settings: {
     exclusion_mode?: 'ml' | 'sheet'
-    exclusion_categories?: Partial<Record<ExcludableCategory, boolean>>
+    exclusion_categories?: Partial<Record<ExcludableCategory, boolean>> & Record<string, boolean | undefined>
     exclusion_confidence_threshold?: number
     exclusion_year_before_enabled?: boolean
     exclusion_year_before?: number
@@ -80,13 +80,23 @@ export function buildExclusionConfig(
   } | undefined,
   mlReady: boolean,
 ): ExclusionConfig {
+  const rawCats = settings?.exclusion_categories ?? {}
+  const categories: Record<ExcludableCategory, boolean> = { ...DEFAULT_EXCLUSION_CATEGORIES }
+  if (rawCats.proceedings_article === undefined && typeof rawCats.conference === 'boolean') {
+    categories.proceedings_article = rawCats.conference
+  }
+  if (rawCats.book === undefined && typeof rawCats.book_chapter === 'boolean') {
+    categories.book = rawCats.book_chapter
+  }
+  for (const key of EXCLUDABLE_CATEGORIES) {
+    if (typeof rawCats[key] === 'boolean') {
+      categories[key] = rawCats[key]
+    }
+  }
   return {
     mode: settings?.exclusion_mode === 'sheet' ? 'sheet' : 'ml',
     mlReady,
-    categories: {
-      ...DEFAULT_EXCLUSION_CATEGORIES,
-      ...(settings?.exclusion_categories ?? {}),
-    },
+    categories,
     confidenceThreshold: settings?.exclusion_confidence_threshold ?? 0.70,
     yearBeforeEnabled: settings?.exclusion_year_before_enabled ?? true,
     yearBefore: settings?.exclusion_year_before ?? 2001,

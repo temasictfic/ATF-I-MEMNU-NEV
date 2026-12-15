@@ -3,9 +3,9 @@ from typing import Any
 
 from fastapi import APIRouter
 from models.settings import (
-    DEFAULT_EXCLUSION_CATEGORIES,
     EXCLUSION_CATEGORY_KEYS,
     AppSettings,
+    normalize_exclusion_categories,
 )
 from pydantic import BaseModel
 from scrapers.rate_limiter import rate_limiter
@@ -77,7 +77,9 @@ async def update_settings(patch: dict[str, Any]):
 
     if "exclusion_categories" in updates:
         incoming_cats = updates["exclusion_categories"] or {}
-        merged_cats = {**DEFAULT_EXCLUSION_CATEGORIES, **previous.exclusion_categories}
+        merged_cats = normalize_exclusion_categories(previous.exclusion_categories)
+        if "proceedings_article" not in incoming_cats and "conference" in incoming_cats:
+            merged_cats["proceedings_article"] = bool(incoming_cats["conference"])
         for k in EXCLUSION_CATEGORY_KEYS:
             if k in incoming_cats:
                 merged_cats[k] = bool(incoming_cats[k])

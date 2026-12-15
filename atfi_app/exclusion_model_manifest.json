@@ -1,33 +1,33 @@
 {
-  "_comment": "Citation exclusion classifier downloaded once per machine (see atfi_app/model_manager.py). Base model: intfloat/multilingual-e5-small (MIT), vocab-pruned & INT8 quantized. Bump 'version' to roll out a new model.",
-  "name": "citation-exclusion-int8",
+  "_comment": "Citation exclusion classifier downloaded once per machine (see atfi_app/model_manager.py). Base model: hotchpotch/bekko-embedding-v1-a25m (MIT), distilled from jhu-clsp/mmBERT-base, vocab-pruned (68.5k) & QUInt8 INT8 quantized. Bump 'version' to roll out a new model.",
+  "name": "bekko-a25m-exclusion-int8",
   "version": "v1",
   "files": [
     {
       "name": "model_quantized.onnx",
-      "size": 34724919,
-      "sha256": "0eedf4bd06d485a3ceeb450b99fdc445b36420f8d1e5bcaf30448b791bd4beea",
+      "size": 51832648,
+      "sha256": "e17f82c289d48c73c84563605815cb27fba97e187df3dabc1b9d4c44bc19a1e5",
       "urls": [
-        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-exclusion-int8-v1/model_quantized.onnx",
-        "https://huggingface.co/temasictfic/citation-exclusion-int8/resolve/main/model_quantized.onnx"
+        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-bekko-a25m-exclusion-int8-v1/model_quantized.onnx",
+        "https://huggingface.co/temasictfic/bekko-a25m-exclusion-int8/resolve/main/model_quantized.onnx"
       ]
     },
     {
       "name": "config.json",
-      "size": 1137,
-      "sha256": "9b09d3bb2f4ff9098afbd71881802aca8f2110e03258d73c4a50d919a81b53cf",
+      "size": 2233,
+      "sha256": "d3eb8ccbd1ffc85b7be6cdd82cce98942e4ebd330768ae0e05c2386319f51b63",
       "urls": [
-        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-exclusion-int8-v1/config.json",
-        "https://huggingface.co/temasictfic/citation-exclusion-int8/resolve/main/config.json"
+        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-bekko-a25m-exclusion-int8-v1/config.json",
+        "https://huggingface.co/temasictfic/bekko-a25m-exclusion-int8/resolve/main/config.json"
       ]
     },
     {
       "name": "tokenizer.json",
-      "size": 2336347,
-      "sha256": "2ecc50397e938f4af2d754fc60cde230ca895da82a928eb4e1b15c84624d1306",
+      "size": 7425397,
+      "sha256": "9fc7a971885a81575a256640ddb691a45ced4e7c3b13a69eed0c14569228130d",
       "urls": [
-        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-citation-exclusion-int8-v1/tokenizer.json",
-        "https://huggingface.co/temasictfic/citation-exclusion-int8/resolve/main/tokenizer.json"
+        "https://github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/model-bekko-a25m-exclusion-int8-v1/tokenizer.json",
+        "https://huggingface.co/temasictfic/bekko-a25m-exclusion-int8/resolve/main/tokenizer.json"
       ]
     }
   ]

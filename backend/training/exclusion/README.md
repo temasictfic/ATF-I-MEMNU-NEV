@@ -1,18 +1,18 @@
 # Citation Exclusion Classifier — Training Pipeline
 
-Fine-tunes a vocabulary-pruned [`intfloat/multilingual-e5-small`](https://huggingface.co/intfloat/multilingual-e5-small) (**MIT License**) for 8-class scholarly reference-type classification, then exports a compact **~35 MB dynamic INT8 ONNX** model for fast CPU inference (`onnxruntime` + `tokenizers` + `numpy`, zero PyTorch/Transformers at runtime).
+Distills [`jhu-clsp/mmBERT-base`](https://huggingface.co/jhu-clsp/mmBERT-base) (**MIT License**) into a vocabulary-pruned (68.5k BPE tokens) [`hotchpotch/bekko-embedding-v1-a25m`](https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m) (13-layer ModernBERT, 24.9M active params, **MIT License**) for 8-class scholarly reference-type classification with [`citeparse-32m-int8`](https://huggingface.co/temasictfic/citeparse-32m-int8) structural prefix cues, then exports a compact **~49.4 MB `QUInt8` per-channel INT8 ONNX** model (`temasictfic/bekko-a25m-exclusion-int8`) for fast CPU inference (`onnxruntime` + `tokenizers` + `numpy`, zero PyTorch/Transformers at runtime).
 
 ## 8-Class Taxonomy
 
 | ID | Label | Turkish | English | Default Muaf? |
 |---|---|---|---|---|
 | 0 | `journal_article` | Dergi Makalesi | Journal Article | No (Verify) |
-| 1 | `conference` | Bildiri | Conference Proceeding | Yes |
-| 2 | `book` | Kitap | Book | Yes |
-| 3 | `book_chapter` | Kitap Bölümü | Book Chapter | Yes |
+| 1 | `proceedings_article` | Bildiri | Conference Proceeding | Yes |
+| 2 | `book` | Kitap / Kitap Bölümü | Book / Chapter | Yes |
+| 3 | `dataset` | Veri Seti | Dataset | Yes |
 | 4 | `thesis` | Tez | Thesis / Dissertation | Yes |
-| 5 | `preprint` | Ön Baskı | Preprint | Yes |
-| 6 | `patent` | Patent | Patent | Yes |
+| 5 | `patent` | Patent | Patent | Yes |
+| 6 | `preprint` | Ön Baskı | Preprint | Yes |
 | 7 | `report_other` | Kurum / Rapor / Diğer | Report / Standard / Other | Yes |
 
 ## Recommended Workflow — Google Colab T4 (Zero Heavy Local Deps)

@@ -329,12 +329,12 @@
       "yearBefore": "2000 öncesi yayın",
       "yearBeforeDynamic": "{{year}} öncesi yayın",
       "categories": {
-        "conference": "Bildiri",
-        "book": "Kitap",
-        "book_chapter": "Kitap Bölümü",
+        "proceedings_article": "Bildiri",
+        "book": "Kitap / Kitap Bölümü",
+        "dataset": "Veri Seti",
         "thesis": "Tez",
-        "preprint": "Ön Baskı",
         "patent": "Patent",
+        "preprint": "Ön Baskı",
         "report_other": "Kurum / Rapor / Diğer"
       }
     },

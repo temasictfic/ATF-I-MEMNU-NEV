@@ -132,12 +132,12 @@ export type ExclusionMode = 'ml' | 'sheet'
 
 export type ExclusionCategory =
   | 'journal_article'
-  | 'conference'
+  | 'proceedings_article'
   | 'book'
-  | 'book_chapter'
+  | 'dataset'
   | 'thesis'
-  | 'preprint'
   | 'patent'
+  | 'preprint'
   | 'report_other'
 
 export type ExcludableCategory = Exclude<ExclusionCategory, 'journal_article'>

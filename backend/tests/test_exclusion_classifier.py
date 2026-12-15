@@ -37,9 +37,10 @@ def test_real_onnx_classifier_predictions_and_cache() -> None:
     samples = {
         "journal": "Smith, J., & Doe, A. (2023). Deep learning in radiology. Nature Medicine, 29(4), 812-824. https://doi.org/10.1038/s41591-023-02210-x",
         "hard_neg_journal": "Kaya, M., & Yılmaz, A. (2024). OECD ülkelerinde eğitim harcamaları ve ekonomik büyüme ilişkisi. İktisat Politikası Araştırmaları Dergisi, 11(2), 145-170.",
-        "conference": "Deng, J., Guo, J., Xue, N., & Zafeiriou, S. (2019). ArcFace: Additive Angular Margin Loss for Deep Face Recognition. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) (pp. 4690-4699).",
+        "proceedings_article": "Deng, J., Guo, J., Xue, N., & Zafeiriou, S. (2019). ArcFace: Additive Angular Margin Loss for Deep Face Recognition. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) (pp. 4690-4699).",
         "book": "Hatcher, A. (2002). Algebraic Topology. Cambridge University Press.",
         "book_chapter": "BeMiller, J. N. (2010). Carbohydrate analysis. In S. S. Nielsen (Ed.), Food Analysis (pp. 147-177). Springer.",
+        "dataset": "Krizhevsky, A. (2009). CIFAR-10 and CIFAR-100 datasets [Dataset]. Zenodo. https://doi.org/10.5281/zenodo.1234567",
         "thesis": "Demir, S. (2023). Derin öğrenme tabanlı tıbbi görüntü segmentasyonu [Doktora Tezi]. İstanbul Teknik Üniversitesi, Fen Bilimleri Enstitüsü.",
         "preprint": "Kellnhofer, P., Recasens, A., Stent, S., & Torralba, A. (2019). Gaze360: Physically Unconstrained Gaze Estimation in the Wild. arXiv preprint arXiv:1910.10088.",
         "patent": "Brown, M., & Lee, W. (2022). Adaptive beamforming antenna array (U.S. Patent 11,452,891). U.S. Patent and Trademark Office.",
@@ -53,9 +54,10 @@ def test_real_onnx_classifier_predictions_and_cache() -> None:
 
     assert preds["journal"]["category"] == "journal_article"
     assert preds["hard_neg_journal"]["category"] == "journal_article"
-    assert preds["conference"]["category"] == "conference"
-    assert preds["book"]["category"] in ("book", "book_chapter")
-    assert preds["book_chapter"]["category"] == "book_chapter"
+    assert preds["proceedings_article"]["category"] == "proceedings_article"
+    assert preds["book"]["category"] == "book"
+    assert preds["book_chapter"]["category"] == "book"
+    assert preds["dataset"]["category"] == "dataset"
     assert preds["thesis"]["category"] == "thesis"
     assert preds["preprint"]["category"] == "preprint"
     assert preds["patent"]["category"] == "patent"
@@ -86,7 +88,8 @@ def test_exclusion_api_and_settings_validation(tmp_path: Path, monkeypatch) -> N
         body = st.json()
         assert "ready" in body
         assert "categories" in body
-        assert "conference" in body["categories"]
+        assert "proceedings_article" in body["categories"]
+        assert "dataset" in body["categories"]
 
         # Settings defaults & clamping
         s0 = client.get("/api/settings", headers=headers).json()
@@ -94,9 +97,10 @@ def test_exclusion_api_and_settings_validation(tmp_path: Path, monkeypatch) -> N
         assert s0["exclusion_year_before"] == 2001
         assert s0["exclusion_year_before_enabled"] is True
         assert s0["exclusion_non_doi_url_enabled"] is True
-        assert s0["exclusion_categories"]["conference"] is True
+        assert s0["exclusion_categories"]["proceedings_article"] is True
+        assert s0["exclusion_categories"]["dataset"] is True
 
-        # Partial category patch + out-of-range clamping + unknown category ignored
+        # Partial category patch + legacy key migration + out-of-range clamping + unknown category ignored
         s1 = client.put(
             "/api/settings",
             headers=headers,
@@ -104,17 +108,31 @@ def test_exclusion_api_and_settings_validation(tmp_path: Path, monkeypatch) -> N
                 "exclusion_mode": "sheet",
                 "exclusion_year_before": 1700,
                 "exclusion_confidence_threshold": 0.99,
-                "exclusion_categories": {"conference": False, "unknown_cat": False},
+                "exclusion_categories": {
+                    "proceedings_article": False,
+                    "dataset": False,
+                    "unknown_cat": False,
+                },
                 "exclusion_non_doi_url_enabled": False,
             },
         ).json()
         assert s1["exclusion_mode"] == "sheet"
         assert s1["exclusion_year_before"] == 1900
         assert s1["exclusion_confidence_threshold"] == 0.95
-        assert s1["exclusion_categories"]["conference"] is False
+        assert s1["exclusion_categories"]["proceedings_article"] is False
+        assert s1["exclusion_categories"]["dataset"] is False
         assert s1["exclusion_categories"]["book"] is True
         assert "unknown_cat" not in s1["exclusion_categories"]
         assert s1["exclusion_non_doi_url_enabled"] is False
+
+        # Legacy `conference` key in a stale patch migrates cleanly to `proceedings_article`
+        s2 = client.put(
+            "/api/settings",
+            headers=headers,
+            json={"exclusion_categories": {"conference": True}},
+        ).json()
+        assert s2["exclusion_categories"]["proceedings_article"] is True
+        assert "conference" not in s2["exclusion_categories"]
 
         # Classify endpoint returns clean shape
         res = client.post(

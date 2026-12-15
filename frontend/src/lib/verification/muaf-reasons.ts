@@ -15,12 +15,12 @@ export function getMuafReasons(
     return String(translate(key))
   }
   const categories: Record<ExcludableCategory, string> = {
-    conference: tr('verification.excluded.categories.conference'),
+    proceedings_article: tr('verification.excluded.categories.proceedings_article'),
     book: tr('verification.excluded.categories.book'),
-    book_chapter: tr('verification.excluded.categories.book_chapter'),
+    dataset: tr('verification.excluded.categories.dataset'),
     thesis: tr('verification.excluded.categories.thesis'),
-    preprint: tr('verification.excluded.categories.preprint'),
     patent: tr('verification.excluded.categories.patent'),
+    preprint: tr('verification.excluded.categories.preprint'),
     report_other: tr('verification.excluded.categories.report_other'),
   }
   return {
