@@ -36,6 +36,8 @@ scripts/_batch_*.py
 # Committed: exclusion/data/kaynaklar_types.jsonl and exclusion/reports/eval_*.md
 exclusion/data/collected/
 exclusion/data/dataset/
+exclusion/data/dataset_v*/
 exclusion/data/dataset.zip
 exclusion/data/exclusion_colab_bundle.zip
+exclusion/data/exclusion_v*_bundle.zip
 exclusion/models/
