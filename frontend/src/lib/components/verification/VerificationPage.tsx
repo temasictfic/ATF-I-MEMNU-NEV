@@ -239,8 +239,10 @@ export default function VerificationPage() {
   // comment said "unconditionally"; see PORTING_REPORT.md).
   const forceGsPdfIdsRef = useRef<Set<string>>(new Set())
   // Single-source reverify runs awaiting completion to trigger a per-source GS scan.
-  // Maps sourceId -> pdfId.
-  const pendingSingleSourceGsRef = useRef<Map<string, string>>(new Map())
+  // Tracks whether the source has transitioned to `in_progress` so the effect
+  // never fires prematurely on a stale settled status while reverifySource is
+  // awaiting pre-flight work (e.g. classifyExclusionTexts).
+  const pendingSingleSourceGsRef = useRef<Map<string, { pdfId: string; seenInProgress: boolean }>>(new Map())
   // Deferred toasts are keyed by PDF because Verify All can queue several
   // Scholar scans before the first one finishes.
   const deferredToastNamesRef = useRef<Map<string, string>>(new Map())
@@ -1019,9 +1021,26 @@ export default function VerificationPage() {
       if (card?.exclusion.excluded) return
       useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
       const text = useVerificationStore.getState().verifyTexts[selectedSourceId]
-      pendingSingleSourceGsRef.current.set(selectedSourceId, effectivePdfId)
-      const started = await useVerificationStore.getState().reverifySource(effectivePdfId, selectedSourceId, text)
-      if (!started) pendingSingleSourceGsRef.current.delete(selectedSourceId)
+      const sourceId = selectedSourceId
+      const pdfId = effectivePdfId
+      pendingSingleSourceGsRef.current.set(sourceId, { pdfId, seenInProgress: false })
+      const started = await useVerificationStore.getState().reverifySource(pdfId, sourceId, text)
+      if (!started) {
+        pendingSingleSourceGsRef.current.delete(sourceId)
+      } else {
+        const entry = pendingSingleSourceGsRef.current.get(sourceId)
+        if (entry) {
+          entry.seenInProgress = true
+          const r = useVerificationStore.getState().resultsByPdf[entry.pdfId]?.[sourceId]
+          if (r && r.status !== 'in_progress') {
+            pendingSingleSourceGsRef.current.delete(sourceId)
+            const autoGs = useSettingsStore.getState().settings.auto_scholar_after_verify ?? true
+            if (autoGs) {
+              scheduleScholarStart(sourceId, () => useScholarScanStore.getState().startScanForSource(entry.pdfId, sourceId))
+            }
+          }
+        }
+      }
     }
   }
 
@@ -1030,20 +1049,25 @@ export default function VerificationPage() {
   // Re-runs when a pending source's status changes (not on every event).
   const pendingGsKey = useVerificationStore(s => {
     let key = ''
-    for (const [sourceId, pdfId] of pendingSingleSourceGsRef.current) {
-      key += `${sourceId}:${s.resultsByPdf[pdfId]?.[sourceId]?.status ?? ''};`
+    for (const [sourceId, entry] of pendingSingleSourceGsRef.current) {
+      key += `${sourceId}:${s.resultsByPdf[entry.pdfId]?.[sourceId]?.status ?? ''};`
     }
     return key
   })
   useEffect(() => {
     const { resultsByPdf } = useVerificationStore.getState()
-    for (const [sourceId, pdfId] of Array.from(pendingSingleSourceGsRef.current)) {
-      const r = resultsByPdf[pdfId]?.[sourceId]
-      if (!r || r.status === 'in_progress') continue
+    for (const [sourceId, entry] of Array.from(pendingSingleSourceGsRef.current)) {
+      const r = resultsByPdf[entry.pdfId]?.[sourceId]
+      if (!r) continue
+      if (r.status === 'in_progress') {
+        entry.seenInProgress = true
+        continue
+      }
+      if (!entry.seenInProgress) continue
       pendingSingleSourceGsRef.current.delete(sourceId)
       const autoGs = useSettingsStore.getState().settings.auto_scholar_after_verify ?? true
       if (autoGs) {
-        scheduleScholarStart(sourceId, () => useScholarScanStore.getState().startScanForSource(pdfId, sourceId))
+        scheduleScholarStart(sourceId, () => useScholarScanStore.getState().startScanForSource(entry.pdfId, sourceId))
       }
     }
   }, [pendingGsKey, scheduleScholarStart])
