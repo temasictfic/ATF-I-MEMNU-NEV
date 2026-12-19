@@ -480,7 +480,7 @@ export default function VerificationPage() {
   )
   // Count of sources that auto-rules alone would keep enabled — what you
   // get when every per-source override is cleared. Drives the third state
-  // of the bulk-toggle button: "Enable only non-Muaf".
+  // of the bulk-toggle button: "Enable only non-Excluded".
   const nonMuafCount = useMemo(() => {
     return orderedSources.filter(source => {
       const text = verifyTexts[source.id] ?? source.text ?? ''
@@ -898,7 +898,7 @@ export default function VerificationPage() {
     }
   }
 
-  // Tells whether `pdfId` has at least one verifiable (non-Muaf) source —
+  // Tells whether `pdfId` has at least one verifiable (non-Excluded) source —
   // optionally also requiring its effective decision to be non-Valid for the
   // "verify non-Valid" path. Used by the per-PDF and global handlers to
   // skip work that would otherwise leave a stale pendingVerifyPdfIdsRef
@@ -2648,7 +2648,7 @@ export default function VerificationPage() {
                   onClick={() => {
                     if (!effectivePdfId) return
                     // 3-state cycle driven by the current effective enabled
-                    // count. The "Only non-Muaf" branch clears every per-source
+                    // count. The "Only non-Excluded" branch clears every per-source
                     // override so computeExclusion's auto rules apply (sources
                     // matching the exclusion file or holding a non-DOI URL stay
                     // Muaf, the rest are enabled).

@@ -142,7 +142,7 @@ function computeOverview(
   }
 
   if (sources !== undefined) {
-    // Match buildVerificationReportForPdf: count only current, non-Muaf
+    // Match buildVerificationReportForPdf: count only current, non-Excluded
     // sources so the left-panel pills always agree with the exported report
     // and never include stale cache IDs or excluded cards.
     for (const source of sources) {
