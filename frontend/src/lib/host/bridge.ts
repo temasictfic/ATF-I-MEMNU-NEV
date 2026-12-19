@@ -152,7 +152,9 @@ export const hostAPI = {
   // ---- shell -------------------------------------------------------------
   openExternal: (url: string): Promise<void> => rpc('openExternal', url),
   openCacheFolder: (): Promise<{ ok: boolean; path: string; error: string | null }> => rpc('openCacheFolder'),
-  fetchExclusionList: (url: string): Promise<{ text: string | null; fromCache: boolean; error?: string }> =>
+  fetchExclusionList: (
+    url: string,
+  ): Promise<{ text: string | null; fromCache: boolean; notModified?: boolean; lastUpdated?: string; error?: string }> =>
     rpc('fetchExclusionList', url),
   openDevTools: (): void => notify('openDevTools'),
   focusMain: (): void => {

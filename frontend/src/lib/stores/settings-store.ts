@@ -281,7 +281,9 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
         if (s.language && i18n.language !== s.language) {
           i18n.changeLanguage(s.language)
         }
-        void get().reloadExclusionList()
+        if (s.exclusion_enabled !== false) {
+          void get().reloadExclusionList()
+        }
         void get().refreshExclusionModelStatus()
         if (!_exclusionEventBound) {
           _exclusionEventBound = true
@@ -313,6 +315,9 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     // Re-fetch the exclusion list whenever its URL changes so word/reason
     // matches stay in sync without needing an explicit Update click.
     if (key === 'exclusion_list_url') {
+      void get().reloadExclusionList()
+    }
+    if (key === 'exclusion_enabled' && value === true && get().exclusionEntries.length === 0) {
       void get().reloadExclusionList()
     }
     if (
@@ -401,9 +406,9 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
           exclusionEntries: parseExclusionList(result.text),
           exclusionLoadError: result.error || null,
           exclusionFromCache: result.fromCache,
-          exclusionLastUpdated: result.fromCache
-            ? get().exclusionLastUpdated
-            : new Date().toISOString(),
+          exclusionLastUpdated:
+            result.lastUpdated
+            ?? (result.fromCache ? get().exclusionLastUpdated : new Date().toISOString()),
         })
       } else {
         set({

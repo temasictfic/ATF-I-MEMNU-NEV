@@ -20,14 +20,17 @@ WinForms UI thread) never stalls the server's event loop.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import webbrowser
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -43,6 +46,10 @@ from .session_store import SessionStore
 from .updater import Updater
 
 logger = logging.getLogger("atfi.host")
+
+
+def _iso_utc(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
 _EXTERNAL_SCHEMES = {"http", "https", "mailto"}
 
@@ -179,20 +186,88 @@ class HostServices:
             net.validate_http_url(url, allowed_schemes=("https", "http"))
         except ValueError as exc:
             return {"text": None, "fromCache": False, "error": str(exc)}
-        cache_path = paths.output_dir() / "exclusion-cache.txt"
+
+        out_dir = paths.output_dir()
+        cache_path = out_dir / "exclusion-cache.txt"
+        meta_path = out_dir / "exclusion-cache.meta.json"
+
+        cached_text: str | None = None
         try:
-            text = net.fetch_text(url, headers={"Cache-Control": "no-cache"}, timeout=20)
+            if cache_path.is_file():
+                cached_text = cache_path.read_text(encoding="utf-8")
+        except OSError:
+            cached_text = None
+
+        meta: dict[str, Any] = {}
+        try:
+            if meta_path.is_file():
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta = loaded
+        except (OSError, ValueError):
+            meta = {}
+
+        same_url = cached_text is not None and meta.get("url") == url
+        fetched_at = meta.get("fetched_at")
+        has_valid_ts = isinstance(fetched_at, (int, float)) and fetched_at > 0
+
+        try:
+            text, new_etag, new_last_modified = net.fetch_text_conditional(
+                url,
+                etag=meta.get("etag") if same_url and isinstance(meta.get("etag"), str) else None,
+                last_modified=(
+                    meta.get("last_modified")
+                    if same_url and isinstance(meta.get("last_modified"), str)
+                    else None
+                ),
+                headers={"Cache-Control": "no-cache"},
+                timeout=20,
+            )
         except Exception as exc:  # noqa: BLE001
+            if cached_text is not None:
+                res: dict[str, Any] = {
+                    "text": cached_text,
+                    "fromCache": True,
+                    "error": f"Fetch failed, using cached version: {exc}",
+                }
+                if same_url and has_valid_ts:
+                    res["lastUpdated"] = _iso_utc(float(fetched_at))
+                return res
+            return {"text": None, "fromCache": False, "error": f"Fetch failed and no cache available: {exc}"}
+
+        now = time.time()
+        new_meta = {
+            "url": url,
+            "fetched_at": now,
+            "etag": new_etag,
+            "last_modified": new_last_modified,
+        }
+
+        if text is None and cached_text is not None:
+            # 304 Not Modified — keep existing cache file, refresh timestamp/metadata.
             try:
-                cached = cache_path.read_text(encoding="utf-8")
-                return {"text": cached, "fromCache": True, "error": f"Fetch failed, using cached version: {exc}"}
+                atomic_write_text(meta_path, json.dumps(new_meta))
             except OSError:
-                return {"text": None, "fromCache": False, "error": f"Fetch failed and no cache available: {exc}"}
+                logger.warning("Could not write exclusion cache metadata", exc_info=True)
+            return {
+                "text": cached_text,
+                "fromCache": False,
+                "notModified": True,
+                "lastUpdated": _iso_utc(now),
+            }
+
+        final_text = text if text is not None else ""
         try:
-            atomic_write_text(cache_path, text)
+            if final_text != cached_text or not cache_path.is_file():
+                atomic_write_text(cache_path, final_text)
+            atomic_write_text(meta_path, json.dumps(new_meta))
         except OSError:
             logger.warning("Could not write exclusion cache", exc_info=True)
-        return {"text": text, "fromCache": False}
+        return {
+            "text": final_text,
+            "fromCache": False,
+            "lastUpdated": _iso_utc(now),
+        }
 
     def clear_scholar_session(self) -> dict[str, bool]:
         self.platform.clear_scholar_session()

@@ -416,7 +416,9 @@ def test_exclusion_list_fetch_and_offline_cache(host_client, server, monkeypatch
     _, base = server
     _Handler.routes = {"/list.tsv": "a\tb\n".encode()}
     first = _rpc(client, "fetchExclusionList", f"{base}/list.tsv").json()["result"]
-    assert first == {"text": "a\tb\n", "fromCache": False}
+    assert first["text"] == "a\tb\n"
+    assert first["fromCache"] is False
+    assert first["lastUpdated"]
     offline = _rpc(client, "fetchExclusionList", f"{base}/gone.tsv").json()["result"]
     assert offline["fromCache"] is True and offline["text"] == "a\tb\n"
 
@@ -499,3 +501,59 @@ def test_is_portable_uses_uninstaller_presence(tmp_path: Path, monkeypatch: pyte
 
     (tmp_path / "unins000.exe").write_bytes(b"")
     assert paths.is_portable() is False
+
+
+def test_fetch_exclusion_list_uses_etag_304(host_client) -> None:
+    _, services = host_client
+
+    state = {"etag": '"v1"', "body": b"nature.com\nOECD\tOther\n", "hits": 0, "inm": []}
+
+    class EtagHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            state["hits"] += 1
+            inm = self.headers.get("If-None-Match")
+            state["inm"].append(inm)
+            if inm == state["etag"]:
+                self.send_response(304)
+                self.send_header("ETag", state["etag"])
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("ETag", state["etag"])
+            self.send_header("Content-Length", str(len(state["body"])))
+            self.end_headers()
+            self.wfile.write(state["body"])
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), EtagHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/sheet.tsv"
+
+    try:
+        # 1. Cold fetch downloads from server and saves cache + metadata
+        r1 = services.fetch_exclusion_list(url)
+        assert r1["text"] == "nature.com\nOECD\tOther\n"
+        assert r1["fromCache"] is False
+        assert r1["lastUpdated"]
+        assert state["hits"] == 1
+
+        # 2. Subsequent check sends If-None-Match and honors 304 Not Modified
+        r2 = services.fetch_exclusion_list(url)
+        assert r2["text"] == r1["text"]
+        assert r2["fromCache"] is False
+        assert r2["notModified"] is True
+        assert state["hits"] == 2
+        assert state["inm"][-1] == '"v1"'
+
+        # 3. When server content changes, next check immediately downloads the new text
+        state["etag"] = '"v2"'
+        state["body"] = b"nature.com\nscience.org\n"
+        r3 = services.fetch_exclusion_list(url)
+        assert r3["text"] == "nature.com\nscience.org\n"
+        assert r3["fromCache"] is False
+        assert state["hits"] == 3
+    finally:
+        httpd.shutdown()
