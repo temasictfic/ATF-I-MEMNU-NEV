@@ -386,6 +386,111 @@ def test_openalex_daily_budget_429_parks_immediately_while_short_burst_retries(m
     assert limiter.parked_remaining("api.openalex.org") > 850.0
 
 
+def test_openalex_daily_budget_json_and_x_ratelimit_reset_parks_immediately_without_retry(
+    monkeypatch,
+) -> None:
+    limiter = RateLimiter()
+    limiter._rates["api.openalex.org"] = 0.0
+    monkeypatch.setattr(_http, "rate_limiter", limiter)
+    monkeypatch.setattr(_http, "_DEFAULT_RETRY_429_BASE_DELAY_SECONDS", 0.02)
+
+    calls = 0
+
+    async def handler(url: str, params, headers) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        # No Retry-After header — only OpenAlex's JSON reason + X-RateLimit-Reset.
+        return _FakeResponse(
+            429,
+            payload={
+                "error": "Rate limit exceeded",
+                "reason": "daily_budget",
+                "message": "Today's daily credit budget has been exhausted.",
+            },
+            headers={
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": "39600",
+            },
+        )
+
+    monkeypatch.setattr(openalex, "get_session", lambda: _AsyncFakeSession(handler))
+    with pytest.raises(RateLimitedError) as exc_info:
+        asyncio.run(openalex.search(_source(), api_key="oa-key"))
+    assert calls == 1
+    assert exc_info.value.retry_after == 900.0
+    assert limiter.parked_remaining("api.openalex.org") > 850.0
+
+
+def test_openalex_free_single_record_doi_lookup_succeeds_even_when_search_budget_parked(
+    monkeypatch,
+) -> None:
+    limiter = RateLimiter()
+    limiter._rates["api.openalex.org"] = 0.0
+    # Simulate an exhausted daily search budget parking api.openalex.org.
+    limiter.park("api.openalex.org", 900.0)
+    monkeypatch.setattr(_http, "rate_limiter", limiter)
+
+    seen_urls: list[str] = []
+    seen_params: list[Any] = []
+
+    async def handler(url: str, params, headers) -> _FakeResponse:
+        seen_urls.append(url)
+        seen_params.append(params)
+        return _FakeResponse(
+            200,
+            {
+                "id": "https://openalex.org/W2741809807",
+                "display_name": "Deep Learning Paper",
+                "authorships": [{"author": {"display_name": "Smith, J."}}],
+                "publication_year": 2021,
+                "doi": "https://doi.org/10.1000/oa-doi",
+                "primary_location": {"source": {"display_name": "Nature"}},
+            },
+        )
+
+    monkeypatch.setattr(openalex, "get_session", lambda: _AsyncFakeSession(handler))
+
+    doi_source = ParsedSource(
+        raw_text="Smith, J. (2021). Deep Learning Paper. Nature. https://doi.org/10.1000/oa-doi",
+        title="Deep Learning Paper",
+        authors=["Smith, J."],
+        year=2021,
+        journal="Nature",
+        url="https://doi.org/10.1000/oa-doi",
+        parse_confidence=0.9,
+    )
+    res = asyncio.run(openalex.search(doi_source, api_key="oa-key"))
+    assert res is not None and res.score >= 0.9
+    assert seen_urls == ["https://api.openalex.org/works/https://doi.org/10.1000/oa-doi"]
+    assert seen_params == [{"api_key": "oa-key"}]
+
+    # A title-only source (no DOI) still fails fast with 0 HTTP calls while parked.
+    with pytest.raises(RateLimitedError):
+        asyncio.run(openalex.search(_source(), api_key="oa-key"))
+    assert len(seen_urls) == 1
+
+
+def test_openalex_title_search_makes_single_call_without_year_fallback_on_miss(
+    monkeypatch,
+) -> None:
+    limiter = RateLimiter()
+    limiter._rates["api.openalex.org"] = 0.0
+    monkeypatch.setattr(_http, "rate_limiter", limiter)
+
+    seen_params: list[dict[str, str]] = []
+
+    async def handler(url: str, params, headers) -> _FakeResponse:
+        seen_params.append(dict(params or {}))
+        return _FakeResponse(200, {"results": []})
+
+    monkeypatch.setattr(openalex, "get_session", lambda: _AsyncFakeSession(handler))
+    res = asyncio.run(openalex.search(_source(), api_key="oa-key"))
+    assert res is None
+    assert len(seen_params) == 1
+    assert seen_params[0]["per_page"] == "10"
+    assert "filter" not in seen_params[0]
+
+
 def test_openaire_post_acquire_park_skips_window_and_http(monkeypatch) -> None:
     limiter = RateLimiter()
     limiter._rates["api.openaire.eu"] = 0.08
@@ -546,25 +651,26 @@ def test_updating_api_keys_and_polite_email_unparks_hosts(monkeypatch, tmp_path:
 
     hosts = (
         "api.openalex.org",
+        "api.openalex.org:single",
         "eutils.ncbi.nlm.nih.gov",
         "api.base-search.net",
         "api.crossref.org",
     )
     try:
-        for h in ("api.openalex.org", "eutils.ncbi.nlm.nih.gov", "api.base-search.net"):
+        for h in ("api.openalex.org", "api.openalex.org:single", "eutils.ncbi.nlm.nih.gov", "api.base-search.net"):
             api_settings.rate_limiter.park(h, 60.0)
         asyncio.run(
             api_settings.update_settings(
                 {"api_keys": {"openalex": "oa-k", "pubmed": "pm-k", "base": "bs-k"}}
             )
         )
-        for h in ("api.openalex.org", "eutils.ncbi.nlm.nih.gov", "api.base-search.net"):
+        for h in ("api.openalex.org", "api.openalex.org:single", "eutils.ncbi.nlm.nih.gov", "api.base-search.net"):
             assert api_settings.rate_limiter.parked_remaining(h) == 0.0
 
-        for h in ("api.crossref.org", "api.openalex.org", "eutils.ncbi.nlm.nih.gov"):
+        for h in ("api.crossref.org", "api.openalex.org", "api.openalex.org:single", "eutils.ncbi.nlm.nih.gov"):
             api_settings.rate_limiter.park(h, 60.0)
         asyncio.run(api_settings.update_settings({"polite_pool_email": "user@uni.edu"}))
-        for h in ("api.crossref.org", "api.openalex.org", "eutils.ncbi.nlm.nih.gov"):
+        for h in ("api.crossref.org", "api.openalex.org", "api.openalex.org:single", "eutils.ncbi.nlm.nih.gov"):
             assert api_settings.rate_limiter.parked_remaining(h) == 0.0
     finally:
         for h in hosts:

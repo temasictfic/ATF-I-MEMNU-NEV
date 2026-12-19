@@ -139,6 +139,7 @@ def database_priority_key(
     park_bucket = 1 if is_parked else 0
 
     has_openaire_token = bool((api_keys.get("openaire") or "").strip())
+    has_openalex_key = bool((api_keys.get("openalex") or "").strip())
     has_wos_key = bool((api_keys.get("wos") or "").strip())
     wos_is_institutional = (
         has_wos_key
@@ -146,36 +147,41 @@ def database_priority_key(
     )
     has_s2_key = bool((api_keys.get("semantic_scholar") or "").strip())
     has_base_key = bool((api_keys.get("base") or "").strip())
-    has_polite_email = bool((polite_email or "").strip())
 
     # Tier 0: Direct arXiv ID lookup when the source carries an arXiv ID/URL
     if db_id == "arxiv" and has_arxiv_id:
         return (park_bucket, 0, 0)
 
-    # Tier 1: Fast, high-yield, high-quota core (eligible for Stage-1 probe)
+    # Tier 1: Fast, high-yield, high-quota core (eligible for Stage-1 probe).
+    # OpenAlex is intentionally kept out of Stage 1 because its search API is
+    # daily-budget metered ($0.10/day anon ≈ 100 searches; $1/day free key ≈
+    # 1,000 searches); letting Crossref / authenticated OpenAIRE / Institutional
+    # WoS resolve easy citations first stretches OpenAlex's daily budget 3–10×.
     if db_id == "crossref":
-        return (park_bucket, 1, 0 if (has_doi or has_polite_email) else 1)
-    if db_id == "openalex":
-        return (park_bucket, 1, 1 if (has_doi or has_polite_email) else 0)
+        return (park_bucket, 1, 0)
     if db_id == "openaire" and has_openaire_token:
-        return (park_bucket, 1, 2)
+        return (park_bucket, 1, 1)
     if db_id == "wos" and wos_is_institutional:
-        return (park_bucket, 1, 3)
+        return (park_bucket, 1, 2)
 
-    # Tier 2: High-yield keyed databases (1 req/s)
+    # Tier 2: High-yield keyed databases (first Stage-2 fallbacks on Stage-1 misses)
+    if db_id == "openalex" and has_openalex_key:
+        return (park_bucket, 2, 0)  # $1/day free key (~1,000 searches + free DOI)
     if db_id == "semantic_scholar" and has_s2_key:
-        return (park_bucket, 2, 0 if has_openaire_token else 1)
+        return (park_bucket, 2, 1 if has_openaire_token else 2)
     if db_id == "base" and has_base_key:
-        return (park_bucket, 2, 1 if has_openaire_token else 0)
+        return (park_bucket, 2, 2 if has_openaire_token else 1)
 
     # Tier 3: High-value but scarce/fragile quota — kept out of Stage-1 core
     # bursts so Strong Match preserves their budget for Stage-1 misses.
     if db_id == "wos" and has_wos_key:
         return (park_bucket, 3, 0)  # starter_free (50 req/day)
+    if db_id == "openalex":
+        return (park_bucket, 3, 1)  # anonymous ($0.10/day ≈ 100 searches + free DOI)
     if db_id == "openaire":
-        return (park_bucket, 3, 1)  # anonymous (60 req/hr)
+        return (park_bucket, 3, 2)  # anonymous (60 req/hr)
     if db_id == "semantic_scholar":
-        return (park_bucket, 3, 2)  # anonymous shared pool (5-min park on 429)
+        return (park_bucket, 3, 3)  # anonymous shared pool (5-min park on 429)
 
     # Tier 4: Fast, uncapped free DBs (unique coverage or biomed backup)
     if db_id == "europe_pmc":
@@ -288,12 +294,13 @@ def build_execution_plan(
       No full-list rotation (which would push low-yield DBs ahead of the core).
       Splits into sequential stages:
         * Stage 0 (optional): ``arxiv`` alone when the citation has an arXiv ID.
-        * Stage 1 (Fast Core Probe): high-throughput Tier-1 DBs (OpenAlex,
-          Crossref, authenticated OpenAIRE, Institutional WoS) capped at
-          ``max_concurrent_apis`` — or the user's first ``min(3, max_apis)``
-          DBs when ``auto_order`` is off.
+        * Stage 1 (Fast Core Probe): high-throughput, uncapped/high-quota
+          Tier-1 DBs (Crossref, authenticated OpenAIRE, Institutional WoS)
+          capped at ``max_concurrent_apis`` — or the user's first
+          ``min(3, max_apis)`` DBs when ``auto_order`` is off.
         * Stage 2 (Fallback): all remaining DBs at full ``max_concurrent_apis``
-          width, including quota-protected DBs (WoS Free, anonymous OpenAIRE,
+          width, starting with keyed OpenAlex ($1/day), keyed S2/BASE, and
+          scarce-quota DBs (WoS Free, anonymous OpenAlex, anonymous OpenAIRE,
           anonymous S2) that are only spent on Stage-1 misses.
     - **Strong Match OFF (or retry pass):**
       Single parallel stage. When ``concurrency > 1`` and Strong Match is off,

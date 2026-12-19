@@ -107,8 +107,9 @@ class RateLimiter:
             # Verifiers that know the user is in the polite pool pass a
             # faster `rate=` override to `acquire()`.
             "api.crossref.org": 1.0,
-            # OpenAlex polite pool: 10 req/s advertised. 0.15 s ≈ 6.6/s
-            # gives headroom for Cloudflare's burst shaping.
+            # OpenAlex: 10 req/s anonymous ($0.10/day budget) or 30 req/s with
+            # free API key ($1/day budget). 0.15 s ≈ 6.6/s stays comfortably
+            # under both per-second caps with headroom for burst shaping.
             "api.openalex.org": 0.15,
             # OpenAIRE Graph API: no published per-IP cap. The anonymous
             # ceiling is 60 req/hour (sliding), which simple inter-request

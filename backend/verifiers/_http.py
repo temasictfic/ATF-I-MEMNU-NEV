@@ -601,6 +601,7 @@ async def get_with_429_retry(
     url: str,
     *,
     host: str,
+    park_key: str | None = None,
     params: dict[str, str] | None = None,
     headers: dict[str, str] | None = None,
     rate: float | None = None,
@@ -613,13 +614,21 @@ async def get_with_429_retry(
     deadline: float | None = None,
     min_retry_budget: float = _DEFAULT_MIN_RETRY_HTTP_BUDGET_SECONDS,
     before_first_attempt: Callable[[], None] | None = None,
+    inspect_429: Callable[[aiohttp.ClientResponse], Awaitable[float | None]] | None = None,
     handle_response: Callable[[aiohttp.ClientResponse], Awaitable[T]],
 ) -> T:
     """Issue a paced HTTP GET with concurrency gating, post-acquire park checks,
     and inline backoff+retry for short transient HTTP 429 responses.
 
-    - Re-checks ``check_parked_url(url)`` both before and after ``acquire()``
-      so queued concurrent sources never fire into a freshly parked host.
+    - Re-checks park state both before and after ``acquire()`` so queued
+      concurrent sources never fire into a freshly parked host.
+    - ``park_key`` overrides the rate-limiter park/backoff key (defaults to
+      ``host``) while keeping pacing and concurrency on ``host`` — e.g. so
+      OpenAlex's free single-record DOI lookups stay unblocked while paid
+      search endpoints are parked on an exhausted daily budget.
+    - ``inspect_429`` can inspect a 429 response body/headers and return a
+      positive park duration (seconds) to park immediately with zero retries
+      (e.g. OpenAlex ``reason: "daily_budget"`` with ``X-RateLimit-Reset``).
     - Explicit long ``Retry-After`` (> ``max_inline_retry_after``) or
       ``max_429_retries == 0`` parks the host immediately without retrying
       (preserving e.g. OpenAlex's daily-budget park and anonymous S2's 300 s
@@ -628,12 +637,22 @@ async def get_with_429_retry(
       ``rate_limiter.backoff()`` so concurrent siblings also wait out the
       brief window rather than hammering the same bucket.
     """
+    effective_park_key = park_key or host
     effective_base_delay = (
         _DEFAULT_RETRY_429_BASE_DELAY_SECONDS
         if base_retry_delay is None
         else base_retry_delay
     )
-    check_parked_url(url)
+
+    def _check_parked() -> None:
+        if park_key is None:
+            check_parked_url(url)
+        else:
+            remaining = rate_limiter.parked_remaining(effective_park_key)
+            if remaining > 0:
+                raise RateLimitedError(host, retry_after=remaining, status=429)
+
+    _check_parked()
     call_started = time.monotonic()
     first_attempt_hook_ran = False
     conn_retries_left = _DEFAULT_MAX_CONN_RETRIES
@@ -641,15 +660,16 @@ async def get_with_429_retry(
 
     async with rate_limiter.concurrency_slot(host, max_concurrent=max_concurrent):
         while attempt <= max_429_retries:
-            check_parked_url(url)
+            _check_parked()
             await rate_limiter.acquire(host, rate=rate)
-            check_parked_url(url)
+            _check_parked()
             if not first_attempt_hook_ran and before_first_attempt is not None:
                 before_first_attempt()
                 first_attempt_hook_ran = True
 
             got_429 = False
             retry_after: float | None = None
+            immediate_park: float | None = None
             req_timeout = build_request_timeout(
                 host,
                 remaining_outer=remaining_outer_budget(call_started, deadline),
@@ -661,6 +681,8 @@ async def get_with_429_retry(
                     if resp.status == 429:
                         got_429 = True
                         retry_after = parse_retry_after(resp.headers.get("Retry-After"))
+                        if inspect_429 is not None:
+                            immediate_park = await inspect_429(resp)
                     else:
                         return await handle_response(resp)
             except Exception as exc:  # noqa: BLE001
@@ -682,6 +704,14 @@ async def get_with_429_retry(
             if not got_429:  # pragma: no cover - defensive
                 raise RateLimitedError(host, default_park_seconds, status=429)
 
+            if immediate_park is not None:
+                park_seconds = max(
+                    park_floor_seconds,
+                    min(immediate_park, 900.0),
+                )
+                rate_limiter.park(effective_park_key, park_seconds)
+                raise RateLimitedError(host, park_seconds, status=429)
+
             if (
                 max_429_retries <= 0
                 or (retry_after is not None and retry_after > max_inline_retry_after)
@@ -693,7 +723,7 @@ async def get_with_429_retry(
                         900.0,
                     ),
                 )
-                rate_limiter.park(host, park_seconds)
+                rate_limiter.park(effective_park_key, park_seconds)
                 raise RateLimitedError(host, park_seconds, status=429)
 
             delay = max(
@@ -718,7 +748,7 @@ async def get_with_429_retry(
                         900.0,
                     ),
                 )
-                rate_limiter.park(host, park_seconds)
+                rate_limiter.park(effective_park_key, park_seconds)
                 raise RateLimitedError(host, park_seconds, status=429)
 
             rate_limiter.backoff(host, delay)

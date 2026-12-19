@@ -31,11 +31,11 @@ const ALL_DBS = [
   { id: 'wos', name: 'Web of Science', enabled: false },
 ]
 
-test('sortDatabasesForAutoOrder puts OpenAlex first when keyless and sinks keyless BASE/WoS', () => {
+test('sortDatabasesForAutoOrder puts Crossref first when keyless, protects OpenAlex in Stage 2, and sinks keyless BASE/WoS', () => {
   const ordered = sortDatabasesForAutoOrder(ALL_DBS, {}, '').map(d => d.id)
   assert.deepEqual(ordered, [
-    'openalex',
     'crossref',
+    'openalex',
     'openaire',
     'semantic_scholar',
     'europe_pmc',
@@ -48,10 +48,11 @@ test('sortDatabasesForAutoOrder puts OpenAlex first when keyless and sinks keyle
   ])
 })
 
-test('sortDatabasesForAutoOrder prioritizes Crossref and keyed databases and demotes Europe PMC when OpenAIRE is authenticated', () => {
+test('sortDatabasesForAutoOrder prioritizes Tier-1 uncapped/high-quota core, puts keyed OpenAlex at head of Stage 2, and demotes Europe PMC when OpenAIRE is authenticated', () => {
   const ordered = sortDatabasesForAutoOrder(
     ALL_DBS,
     {
+      openalex: 'oa-k',
       openaire: 'refresh-tok',
       wos: 'wos-k',
       wos_tier: 'starter_institutional',
@@ -63,9 +64,9 @@ test('sortDatabasesForAutoOrder prioritizes Crossref and keyed databases and dem
 
   assert.deepEqual(ordered, [
     'crossref',
-    'openalex',
     'openaire',
     'wos',
+    'openalex',
     'semantic_scholar',
     'base',
     'trdizin',
@@ -76,7 +77,7 @@ test('sortDatabasesForAutoOrder prioritizes Crossref and keyed databases and dem
   ])
 })
 
-test('sortDatabasesForAutoOrder keeps WoS Free behind keyed S2 and ahead of anonymous OpenAIRE', () => {
+test('sortDatabasesForAutoOrder keeps WoS Free and keyless OpenAlex behind keyed S2 and ahead of anonymous OpenAIRE', () => {
   const ordered = sortDatabasesForAutoOrder(
     ALL_DBS,
     {
@@ -88,8 +89,30 @@ test('sortDatabasesForAutoOrder keeps WoS Free behind keyed S2 and ahead of anon
   ).map(d => d.id)
 
   assert.deepEqual(ordered.slice(0, 6), [
-    'openalex',
     'crossref',
+    'semantic_scholar',
+    'wos',
+    'openalex',
+    'openaire',
+    'europe_pmc',
+  ])
+})
+
+test('sortDatabasesForAutoOrder promotes keyed OpenAlex ahead of keyed S2 and WoS Free while keeping Crossref first', () => {
+  const ordered = sortDatabasesForAutoOrder(
+    ALL_DBS,
+    {
+      openalex: 'oa-k',
+      wos: 'free-k',
+      wos_tier: 'starter_free',
+      semantic_scholar: 's2-k',
+    },
+    '',
+  ).map(d => d.id)
+
+  assert.deepEqual(ordered.slice(0, 6), [
+    'crossref',
+    'openalex',
     'semantic_scholar',
     'wos',
     'openaire',

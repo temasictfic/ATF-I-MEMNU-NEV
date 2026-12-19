@@ -98,7 +98,7 @@ def test_partition_includes_arxiv_and_keyed_wos_base_when_eligible() -> None:
 # --- Dynamic key-aware ordering & 2-stage Strong Match plans ----------------
 
 
-def test_strong_match_keyless_protects_openaire_and_s2_in_stage2() -> None:
+def test_strong_match_keyless_protects_openalex_openaire_and_s2_in_stage2() -> None:
     parsed = ParsedSource(
         raw_text="Author, A. (2020). Some Paper. Journal.",
         title="Some Paper",
@@ -119,25 +119,26 @@ def test_strong_match_keyless_protects_openaire_and_s2_in_stage2() -> None:
         max_concurrent_apis=5,
     )
     assert _ids(stages) == [
-        ["openalex", "crossref"],
-        ["openaire", "semantic_scholar", "europe_pmc", "trdizin", "open_library", "pubmed"],
+        ["crossref"],
+        ["openalex", "openaire", "semantic_scholar", "europe_pmc", "trdizin", "open_library", "pubmed"],
     ]
 
 
-def test_strong_match_doi_promotes_crossref_ahead_of_openalex() -> None:
+def test_strong_match_keyed_openalex_leads_stage2_ahead_of_other_keyed_dbs() -> None:
     parsed = ParsedSource(
         raw_text="Author, A. (2020). Paper. https://doi.org/10.1000/xyz",
         title="Paper",
         url="https://doi.org/10.1000/xyz",
         year=2020,
     )
+    keys = {"openalex": "oa-key", "semantic_scholar": "s2-key", "base": "base-key"}
     active, _ = sched.partition_verifiers(
-        _all_enabled_configs(), _dummy_registry(), parsed, api_keys={}
+        _all_enabled_configs(), _dummy_registry(), parsed, api_keys=keys
     )
     stages = sched.build_execution_plan(
         active,
         parsed,
-        api_keys={},
+        api_keys=keys,
         polite_email=None,
         strong_match_enabled=True,
         auto_order=True,
@@ -145,7 +146,8 @@ def test_strong_match_doi_promotes_crossref_ahead_of_openalex() -> None:
         concurrency=3,
         max_concurrent_apis=5,
     )
-    assert _ids(stages)[0] == ["crossref", "openalex"]
+    assert _ids(stages)[0] == ["crossref"]
+    assert _ids(stages)[1][:3] == ["openalex", "base", "semantic_scholar"]
 
 
 def test_strong_match_all_keys_institutional_places_top_core_in_stage1_and_demotes_europe_pmc() -> None:
@@ -155,6 +157,7 @@ def test_strong_match_all_keys_institutional_places_top_core_in_stage1_and_demot
         year=2021,
     )
     keys = {
+        "openalex": "oa-key",
         "openaire": "oa-refresh",
         "wos": "wos-key",
         "wos_tier": "starter_institutional",
@@ -176,12 +179,12 @@ def test_strong_match_all_keys_institutional_places_top_core_in_stage1_and_demot
         max_concurrent_apis=5,
     )
     assert _ids(stages) == [
-        ["crossref", "openalex", "openaire", "wos"],
-        ["semantic_scholar", "base", "trdizin", "open_library", "europe_pmc", "pubmed"],
+        ["crossref", "openaire", "wos"],
+        ["openalex", "semantic_scholar", "base", "trdizin", "open_library", "europe_pmc", "pubmed"],
     ]
 
 
-def test_strong_match_wos_free_stays_out_of_stage1() -> None:
+def test_strong_match_wos_free_and_keyless_openalex_stay_out_of_stage1() -> None:
     parsed = ParsedSource(
         raw_text="Author, A. (2021). Paper. Journal.",
         title="Paper",
@@ -206,8 +209,8 @@ def test_strong_match_wos_free_stays_out_of_stage1() -> None:
         concurrency=3,
         max_concurrent_apis=5,
     )
-    assert _ids(stages)[0] == ["openalex", "crossref"]
-    assert _ids(stages)[1][:3] == ["semantic_scholar", "wos", "openaire"]
+    assert _ids(stages)[0] == ["crossref"]
+    assert _ids(stages)[1][:4] == ["semantic_scholar", "wos", "openalex", "openaire"]
 
 
 def test_strong_match_base_beats_s2_when_openaire_unauthenticated() -> None:
@@ -251,7 +254,7 @@ def test_strong_match_arxiv_id_gets_solo_stage0_fast_path() -> None:
         max_concurrent_apis=5,
     )
     assert _ids(stages)[0] == ["arxiv"]
-    assert _ids(stages)[1] == ["openalex", "crossref"]
+    assert _ids(stages)[1] == ["crossref"]
 
 
 def test_strong_match_respects_max_concurrent_apis_cap_on_stage1() -> None:
@@ -276,9 +279,9 @@ def test_strong_match_respects_max_concurrent_apis_cap_on_stage1() -> None:
         max_concurrent_apis=2,
     )
     assert len(stages[0]) == 2
-    assert _ids(stages)[0] == ["crossref", "openalex"]
-    assert "openaire" in _ids(stages)[1]
+    assert _ids(stages)[0] == ["crossref", "openaire"]
     assert "wos" in _ids(stages)[1]
+    assert "openalex" in _ids(stages)[1]
 
 
 def test_parked_tier1_db_is_demoted_out_of_stage1() -> None:
@@ -393,7 +396,7 @@ def test_orchestrator_strong_match_skips_stage2_without_calling_scarce_dbs(
         return search
 
     registry = {
-        db.id: (db.name, make_verifier(db.id, strong=(db.id == "openalex")))
+        db.id: (db.name, make_verifier(db.id, strong=(db.id == "crossref")))
         for db in AppSettings.default().databases
     }
     monkeypatch.setattr(orch, "_verifier_registry", lambda: registry)
@@ -419,9 +422,11 @@ def test_orchestrator_strong_match_skips_stage2_without_calling_scarce_dbs(
         )
     )
 
-    # Only Stage-1 core DBs were allowed to run; WoS Free, OpenAIRE Anon, S2,
-    # PubMed, BASE (keyless), and arXiv (no ID) were never invoked!
-    assert set(called) <= {"openalex", "crossref"}
+    # Only Stage-1 core DBs were allowed to run; OpenAlex (daily-budgeted),
+    # WoS Free, OpenAIRE Anon, S2, PubMed, BASE (keyless), and arXiv (no ID)
+    # were never invoked!
+    assert set(called) == {"crossref"}
+    assert "openalex" not in called
     assert "wos" not in called
     assert "openaire" not in called
     assert "semantic_scholar" not in called
@@ -430,6 +435,7 @@ def test_orchestrator_strong_match_skips_stage2_without_calling_scarce_dbs(
     assert len(res["matches"]) == 1
 
     statuses = {d["database"]: d["db_status"] for t, d in orch_events if t == "verify_db_checked"}
+    assert statuses["OpenAlex"] == "skipped"
     assert statuses["Web of Science"] == "skipped"
     assert statuses["OpenAIRE"] == "skipped"
     assert statuses["BASE"] == "skipped"

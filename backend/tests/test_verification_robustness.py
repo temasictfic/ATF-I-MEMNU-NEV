@@ -541,6 +541,15 @@ def test_run_tier1_apis_propagates_outer_cancellation(monkeypatch, events) -> No
         "openalex": DatabaseConfig(id="openalex", name="OpenAlex", enabled=True, tier=1),
     }
 
+    from services import settings_store
+
+    base = settings_store.get_current_settings()
+    monkeypatch.setattr(
+        settings_store,
+        "_current_settings",
+        base.model_copy(update={"strong_match_enabled": False}),
+    )
+
     async def scenario() -> None:
         task = asyncio.create_task(
             orch._run_tier1_apis(

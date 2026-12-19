@@ -63,8 +63,8 @@ Effective per-host pacing configured in [backend/scrapers/rate_limiter.py](backe
 
 | Database | Key / Credential | Effective Pace | Quota / Constraint | Calls / Source | Overlap Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **OpenAlex** | Optional key / polite email | `0.15 s` (~6.6 req/s) | Very generous | 1–2 | Broadest fast multidisciplinary index |
-| **Crossref** | Optional `polite_pool_email` | `0.35 s` polite / `1.0 s` anon | 3 req/s polite / 1 req/s anon | 1 (DOI) or 1–3 | Gold standard for DOIs & journals |
+| **Crossref** | Optional `polite_pool_email` | `0.35 s` polite / `1.0 s` anon | 3 req/s polite / 1 req/s anon (uncapped) | 1 (DOI) or 1–3 | Gold standard for DOIs & journals |
+| **OpenAlex** | Recommended free API key | `0.15 s` (~6.6 req/s) | **$1/day** (~1,000 searches) keyed vs **$0.10/day** (~100) anon; **DOI lookups free** | 1 (free DOI) or 1 | Broadest multidisciplinary index; daily search budget |
 | **OpenAIRE** | Optional refresh token | `0.50 s` authed / `1.0 s` anon | **7,200/hr** authed vs **60/hr** anon | 1–2 | Covers Europe PMC, PubMed, arXiv & many BASE repos |
 | **Web of Science** | **Mandatory** (`starter_free` or `starter_institutional`) | `0.21 s` inst / `1.0 s` free | **5,000/day** inst vs **50/day** free | 1–3 | Peer-reviewed Core Collection |
 | **Semantic Scholar** | Optional API key | `1.0 s` | Dedicated 1 req/s keyed vs **shared global pool** anon (5-min park on 429) | 1–2 | Strong CS/STEM/AI coverage |
@@ -97,9 +97,9 @@ When `auto_database_order` is enabled (**default: `True`**), databases are ranke
 | Tier | Role | Databases & Conditions |
 | :--- | :--- | :--- |
 | **Tier 0** | Direct arXiv ID fast-path | `arxiv` *(only when the citation has an arXiv ID/URL)* |
-| **Tier 1** | Fast, high-yield, high-quota core *(Stage-1 probe)* | `Crossref` (#1 if citation has a DOI or `polite_pool_email` is set) ↔ `OpenAlex` (#1 otherwise); `OpenAIRE` *(if refresh token configured)*; `WoS` *(if `starter_institutional`)* |
-| **Tier 2** | High-yield keyed (`1.0 s`) | `Semantic Scholar` *(if keyed)* and `BASE` *(if keyed)*. `S2` leads when OpenAIRE is authenticated (distinct CS/STEM coverage); `BASE` leads when OpenAIRE is unauthenticated (picks up repository coverage). |
-| **Tier 3** | High-value, scarce/fragile quota *(protected from Stage-1 bursts)* | `WoS (starter_free)` (50/day) → `OpenAIRE (anonymous)` (60/hr) → `Semantic Scholar (anonymous)` (shared pool) |
+| **Tier 1** | Fast, high-yield, uncapped / high-quota core *(Stage-1 probe)* | `Crossref`; `OpenAIRE` *(if refresh token configured)*; `WoS` *(if `starter_institutional`)* |
+| **Tier 2** | High-yield keyed fallbacks *(head of Stage 2)* | `OpenAlex` *(if API key configured — $1/day ≈ 1,000 searches + free DOI)*; `Semantic Scholar` *(if keyed)* and `BASE` *(if keyed)*. `S2` leads `BASE` when OpenAIRE is authenticated (distinct CS/STEM coverage); `BASE` leads `S2` when OpenAIRE is unauthenticated (picks up repository coverage). |
+| **Tier 3** | High-value, scarce/fragile quota *(protected from Stage-1 bursts)* | `WoS (starter_free)` (50/day) → `OpenAlex (anonymous)` ($0.10/day ≈ 100 searches + free DOI) → `OpenAIRE (anonymous)` (60/hr) → `Semantic Scholar (anonymous)` (shared pool) |
 | **Tier 4** | Fast, uncapped free DBs | When OpenAIRE is **anonymous** (or source has a DOI): `Europe PMC` → `TRDizin` → `Open Library`.<br>When OpenAIRE is **authenticated** (no DOI): `TRDizin` → `Open Library` → `Europe PMC` *(demoted since OpenAIRE already covers it)*. |
 | **Tier 5** | High-overlap, multi-request fallback | `PubMed` *(2–6 HTTP calls/source; covered by OpenAIRE + Europe PMC + Crossref + OpenAlex)* |
 | **Tier 6–7** | Conditional / Unusable *(Settings display only)* | `arXiv` (when no ID), key-less `BASE`, key-less `WoS` |
@@ -108,11 +108,11 @@ When `auto_database_order` is enabled (**default: `True`**), databases are ranke
 
 | Profile | Stage 1 (Core Probe) | Stage 2 (Fallback Order) |
 | :--- | :--- | :--- |
-| **All Keys** *(Polite + OpenAIRE + WoS Inst + S2 + BASE)* | `Crossref`, `OpenAlex`, `OpenAIRE`, `WoS (Inst)` | `Semantic Scholar`, `BASE`, `TRDizin`, `Open Library`, `Europe PMC`, `PubMed` |
-| **OpenAIRE + S2 + BASE** *(no WoS)* | `Crossref`/`OpenAlex`, `OpenAlex`/`Crossref`, `OpenAIRE` | `Semantic Scholar`, `BASE`, `TRDizin`, `Open Library`, `Europe PMC`, `PubMed` |
-| **WoS Free (50/day) + S2 Key** | `OpenAlex`, `Crossref` | `Semantic Scholar`, `WoS (Free)`, `OpenAIRE (Anon)`, `Europe PMC`, `TRDizin`, `Open Library`, `PubMed` |
-| **BASE Key Only** | `OpenAlex`, `Crossref` | `BASE`, `OpenAIRE (Anon)`, `S2 (Anon)`, `Europe PMC`, `TRDizin`, `Open Library`, `PubMed` |
-| **No Keys (Anonymous)** | `OpenAlex`, `Crossref` *(Crossref first if DOI)* | `OpenAIRE (Anon)`, `S2 (Anon)`, `Europe PMC`, `TRDizin`, `Open Library`, `PubMed` |
+| **All Keys** *(Polite + OpenAlex + OpenAIRE + WoS Inst + S2 + BASE)* | `Crossref`, `OpenAIRE`, `WoS (Inst)` | `OpenAlex`, `Semantic Scholar`, `BASE`, `TRDizin`, `Open Library`, `Europe PMC`, `PubMed` |
+| **OpenAIRE + S2 + BASE** *(no OpenAlex/WoS key)* | `Crossref`, `OpenAIRE` | `Semantic Scholar`, `BASE`, `OpenAlex (Anon)`, `TRDizin`, `Open Library`, `Europe PMC`, `PubMed` |
+| **WoS Free (50/day) + S2 Key** *(no OpenAlex key)* | `Crossref` | `Semantic Scholar`, `WoS (Free)`, `OpenAlex (Anon)`, `OpenAIRE (Anon)`, `Europe PMC`, `TRDizin`, `Open Library`, `PubMed` |
+| **BASE Key Only** | `Crossref` | `BASE`, `OpenAlex (Anon)`, `OpenAIRE (Anon)`, `S2 (Anon)`, `Europe PMC`, `TRDizin`, `Open Library`, `PubMed` |
+| **No Keys (Anonymous)** | `Crossref` | `OpenAlex (Anon)`, `OpenAIRE (Anon)`, `S2 (Anon)`, `Europe PMC`, `TRDizin`, `Open Library`, `PubMed` |
 
 When `auto_database_order` is toggled **OFF** in Settings, the user's saved drag-and-drop order is preserved verbatim (while pre-flight filtering of key-less WoS/BASE and ID-less arXiv still applies).
 
@@ -130,12 +130,12 @@ Instead, each source runs sequential stages with **no full-list rotation**:
 
 1. **Stage 0 (arXiv fast-path, optional):** If the source has an arXiv ID, query `[arXiv]` alone first. A Strong Match immediately skips every other DB.
 2. **Stage 1 (Fast Core Probe):**
-   - With `auto_database_order = True`: launches Tier-1 core DBs (`OpenAlex`, `Crossref`, plus authenticated `OpenAIRE` and/or `WoS Institutional`), capped at `A`. (If the user disabled all Tier-1 DBs, falls back to the first `min(2, A)` active DBs.)
+   - With `auto_database_order = True`: launches Tier-1 core DBs (`Crossref`, plus authenticated `OpenAIRE` and/or `WoS Institutional`), capped at `A`. Keeping daily-budgeted `OpenAlex` out of Stage 1 avoids burning its $0.10/day (anon) or $1/day (keyed) search budget on easy citations that Crossref/OpenAIRE resolve for free. (If the user disabled all Tier-1 DBs, falls back to the first `min(2, A)` active DBs.)
    - With `auto_database_order = False`: launches the first `min(3, A)` active DBs in the user's manual order.
    - If any verifier returns a Strong Match (`score >= 1.0` and `classify_decision == "valid"`, i.e., `title_similarity >= 0.85` plus matching authors and venue/journal), remaining in-flight tasks in Stage 1 are cancelled and **all Stage-2 databases are emitted as `skipped` with zero HTTP calls and zero quota spent**.
 3. **Stage 2 (Full-Width Fallback):**
    - Runs **only on Stage-1 misses** (~15–30% of citations) using the full `api_semaphore(A)`.
-   - Protects `WoS Free` (50/day), `OpenAIRE Anon` (60/hr), and `Semantic Scholar Anon` (shared 429 pool) from being burned on easy citations while still putting them at the front of Stage 2 to rescue hard misses.
+   - Protects `OpenAlex` ($1/day keyed or $0.10/day anon), `WoS Free` (50/day), `OpenAIRE Anon` (60/hr), and `Semantic Scholar Anon` (shared 429 pool) from being burned on easy citations while placing keyed `OpenAlex` first in Stage 2 to rescue hard misses.
 
 ### Mode B: Strong Match **OFF** — Interleaved Even-Spaced Rotation
 

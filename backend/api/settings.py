@@ -99,6 +99,7 @@ async def update_settings(patch: dict[str, Any]):
             if old_keys.get("openalex", "") != new_keys.get("openalex", ""):
                 if (new_keys.get("openalex", "") or "").strip():
                     rate_limiter.unpark("api.openalex.org")
+                    rate_limiter.unpark("api.openalex.org:single")
             if old_keys.get("pubmed", "") != new_keys.get("pubmed", ""):
                 if (new_keys.get("pubmed", "") or "").strip():
                     rate_limiter.unpark("eutils.ncbi.nlm.nih.gov")
@@ -115,6 +116,7 @@ async def update_settings(patch: dict[str, Any]):
             try:
                 rate_limiter.unpark("api.crossref.org")
                 rate_limiter.unpark("api.openalex.org")
+                rate_limiter.unpark("api.openalex.org:single")
                 rate_limiter.unpark("eutils.ncbi.nlm.nih.gov")
             except Exception:  # noqa: BLE001, S110
                 pass
