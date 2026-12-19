@@ -537,7 +537,8 @@ async def score_scholar(request: ScoreScholarRequest):
         })
         scholar_matches.append(match)
 
-    # Merge into existing results
+    # Merge into existing results (hydrate from disk cache if needed)
+    await _ensure_results_hydrated(request.pdf_id)
     existing = verify_results.get(request.pdf_id, {}).get(request.source_id)
     if existing is None:
         return {"updated": False, "result": None}

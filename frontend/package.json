@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
-    "i18next": "^27.2.11",
+    "i18next": "^27.2.15",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
@@ -24,13 +24,13 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "sharp": "^0.35.6",
     "tailwindcss": "^4.3.5",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.2"
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
   },
   "engines": {
     "node": ">=22.12"

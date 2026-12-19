@@ -67,6 +67,15 @@ export const api = {
       already_clean: alreadyClean,
     }),
 
+  // ML citation exclusion classifier
+  getExclusionStatus: () =>
+    request<import('./types').ExclusionStatusResponse>('GET', '/api/exclusion/status'),
+
+  classifyExclusion: (texts: Record<string, string>) =>
+    request<import('./types').ExclusionClassifyResponse>('POST', '/api/exclusion/classify', {
+      texts,
+    }),
+
   // Verification
   verifyBatch: (pdfIds: string[], texts: Record<string, string>, excludedIds: string[]) =>
     request<{ job_id: string }>('POST', '/api/verify/batch', { pdf_ids: pdfIds, texts, excluded_ids: excludedIds }),

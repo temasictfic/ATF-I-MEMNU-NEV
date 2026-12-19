@@ -1,4 +1,10 @@
-"""Extract structured citation fields using SIRIS-Lab/citation-parser-ENTITY NER model."""
+"""Extract structured citation fields using the ONNX citation NER model.
+
+Primary model: `hedwigai/citeparse-32m` (QUInt8 INT8 ONNX, 16 BIO labels:
+AUTHOR, EDITOR, TITLE, CONTAINER, PUBLISHER, LOCATION, DATE, VOLUME, ISSUE,
+PAGES, DOI, URL, ISBN, EDITION, IDENTIFIER, NOTE). Also remains backward-
+compatible with legacy SIRIS-Lab/citation-parser-ENTITY labels.
+"""
 
 import asyncio
 import logging
@@ -37,6 +43,14 @@ async def extract_fields_ner(raw_text: str) -> ParsedSource | None:
         return None
 
     try:
+        # Fast path: if NER spans are already cached (e.g. warmed during
+        # exclusion prefixing), map them inline without a thread-pool hop.
+        get_cached = getattr(pipeline, "get_cached", None)
+        if callable(get_cached):
+            cached_entities = get_cached(raw_text)
+            if cached_entities is not None:
+                return _extract_from_entities(cached_entities, raw_text)
+
         from services.ner_model_manager import get_inference_executor
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -57,8 +71,11 @@ def _extract(pipeline, raw_text: str) -> ParsedSource:
     Synchronous — always call via ``run_in_executor`` from async code so
     the CPU/GPU forward pass does not block the event loop.
     """
-    raw_entities = pipeline(raw_text)
+    return _extract_from_entities(pipeline(raw_text), raw_text)
 
+
+def _extract_from_entities(raw_entities: list[dict], raw_text: str) -> ParsedSource:
+    """Map aggregated NER entity spans into a ``ParsedSource``."""
     # Group entities by label, using original text offsets
     by_label: dict[str, list[dict]] = defaultdict(list)
     for ent in raw_entities:
@@ -73,26 +90,43 @@ def _extract(pipeline, raw_text: str) -> ParsedSource:
 
     # --- Title --- (merge adjacent/bridgeable spans around punctuation like ':' or '&')
     title = _best_merged_text(raw_text, by_label.get("TITLE", []))
+    if title:
+        title = title.strip(" ,;:").strip("\"“”'‘’").rstrip(".")
 
-    # --- Authors ---
-    authors = _parse_authors_from_raw(raw_text, by_label.get("AUTHORS", []))
+    # --- Authors --- (citeparse uses AUTHOR; legacy SIRIS uses AUTHORS)
+    authors = _parse_authors_from_raw(
+        raw_text,
+        by_label.get("AUTHOR", []) or by_label.get("AUTHORS", []),
+    )
 
-    # --- Year --- (SIRIS uses PUBLICATION_YEAR label)
-    year = _parse_year(by_label.get("PUBLICATION_YEAR", []) or by_label.get("YEAR", []), raw_text)
+    # --- Year --- (citeparse uses DATE; legacy SIRIS uses PUBLICATION_YEAR)
+    year = _parse_year(
+        by_label.get("DATE", []) or by_label.get("PUBLICATION_YEAR", []) or by_label.get("YEAR", []),
+        raw_text,
+    )
 
-    # --- Source (journal/conference/publisher name) ---
-    source = _best_merged_text(raw_text, by_label.get("JOURNAL", []))
+    # --- Source (journal/conference/book container name) ---
+    # citeparse uses CONTAINER; legacy SIRIS uses JOURNAL.
+    source = _best_merged_text(
+        raw_text,
+        by_label.get("CONTAINER", []) or by_label.get("JOURNAL", []),
+    )
+    if source:
+        source = source.strip(" ,;:.()[]")
 
     # --- Bibliographic extras (display-only, never feed into scoring).
-    # Confidence floors are slightly above the default 0.3 because volume/
-    # issue tokens are short numeric strings the model occasionally mis-tags
-    # as ISSUE when they're actually authors' initials or stray digits.
+    # Use _best_short_text for volume/issue so legitimate single-digit values
+    # (e.g. "5(2)") are preserved rather than dropped.
     publisher = _best_text(by_label.get("PUBLISHER", []))
-    volume = _best_text(by_label.get("VOLUME", []), min_score=0.5)
-    issue = _best_text(by_label.get("ISSUE", []), min_score=0.5)
-    pages = _parse_pages(by_label.get("PAGE_FIRST", []), by_label.get("PAGE_LAST", []))
+    volume = _best_short_text(by_label.get("VOLUME", []), min_score=0.4)
+    issue = _best_short_text(by_label.get("ISSUE", []), min_score=0.4)
+    pages = _parse_pages_combined(
+        by_label.get("PAGES", []),
+        by_label.get("PAGE_FIRST", []),
+        by_label.get("PAGE_LAST", []),
+    )
     issn = _collect_short_codes(by_label.get("ISSN", []), min_score=0.5, limit=2)
-    isbn = _collect_short_codes(by_label.get("ISBN", []), min_score=0.5, limit=2)
+    isbn = _collect_short_codes(by_label.get("ISBN", []), min_score=0.4, limit=2)
 
     # --- DOI --- filter noise (lone periods, short fragments)
     doi = _parse_doi(by_label.get("DOI", []), raw_text)
@@ -101,7 +135,12 @@ def _extract(pipeline, raw_text: str) -> ParsedSource:
     arxiv_id = extract_arxiv_id(raw_text)
 
     # --- URL --- priority: doi > arxiv > first extracted URL
-    url = _build_url(doi, arxiv_id, by_label.get("LINK_ONLINE_AVAILABILITY", []), raw_text)
+    url = _build_url(
+        doi,
+        arxiv_id,
+        by_label.get("URL", []) or by_label.get("LINK_ONLINE_AVAILABILITY", []),
+        raw_text,
+    )
 
     # --- Confidence ---
     confidence = _compute_confidence(title, authors, year, doi, arxiv_id, source)
@@ -198,6 +237,21 @@ def _best_short_text(entities: list[dict], min_score: float) -> str | None:
         return None
     best = max(valid, key=lambda e: e["score"])
     return best["text"].strip()
+
+
+def _parse_pages_combined(
+    pages_entities: list[dict],
+    first_entities: list[dict],
+    last_entities: list[dict],
+) -> str | None:
+    """Extract normalized page range from citeparse's ``PAGES`` span, falling
+    back to legacy ``PAGE_FIRST`` + ``PAGE_LAST`` entities."""
+    raw_pages = _best_short_text(pages_entities, min_score=0.4)
+    if raw_pages:
+        cleaned = re.sub(r"\s+", "", raw_pages.replace("–", "-").replace("—", "-")).strip(".,;:")
+        if cleaned:
+            return cleaned
+    return _parse_pages(first_entities, last_entities)
 
 
 def _parse_pages(first_entities: list[dict], last_entities: list[dict]) -> str | None:

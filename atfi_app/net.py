@@ -107,6 +107,47 @@ def fetch_text(
         return raw.decode(charset, errors="replace")
 
 
+def fetch_text_conditional(
+    url: str,
+    *,
+    etag: str | None = None,
+    last_modified: str | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30.0,
+    allowed_schemes: tuple[str, ...] = _DEFAULT_ALLOWED_SCHEMES,
+    max_bytes: int = 10 * 1024 * 1024,
+) -> tuple[str | None, str | None, str | None]:
+    """Fetch text with HTTP conditional headers (``If-None-Match`` / ``If-Modified-Since``).
+
+    Returns ``(text, etag, last_modified)``. ``text`` is ``None`` when the
+    server responds with ``304 Not Modified``.
+    """
+    req_headers = dict(headers or {})
+    if etag:
+        req_headers["If-None-Match"] = etag
+    if last_modified:
+        req_headers["If-Modified-Since"] = last_modified
+    try:
+        with open_url(url, headers=req_headers, timeout=timeout, allowed_schemes=allowed_schemes) as resp:
+            charset = resp.headers.get_content_charset() or "utf-8"
+            raw = resp.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise ValueError(f"Response from {url} exceeded {max_bytes} bytes")
+            return (
+                raw.decode(charset, errors="replace"),
+                resp.headers.get("ETag"),
+                resp.headers.get("Last-Modified"),
+            )
+    except HTTPError as exc:
+        if exc.code == 304:
+            return (
+                None,
+                (exc.headers.get("ETag") if exc.headers else None) or etag,
+                (exc.headers.get("Last-Modified") if exc.headers else None) or last_modified,
+            )
+        raise
+
+
 class DownloadCancelled(Exception):
     pass
 

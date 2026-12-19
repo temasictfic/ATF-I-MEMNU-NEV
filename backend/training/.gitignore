@@ -31,3 +31,13 @@ models/finetuned-onnx-int8/
 
 # Ad-hoc labeling batch scripts (labels are preserved in labeled.jsonl)
 scripts/_batch_*.py
+
+# Exclusion classifier regenerable artifacts
+# Committed: exclusion/data/kaynaklar_types.jsonl and exclusion/reports/eval_*.md
+exclusion/data/collected/
+exclusion/data/dataset/
+exclusion/data/dataset_v*/
+exclusion/data/dataset.zip
+exclusion/data/exclusion_colab_bundle.zip
+exclusion/data/exclusion_v*_bundle.zip
+exclusion/models/

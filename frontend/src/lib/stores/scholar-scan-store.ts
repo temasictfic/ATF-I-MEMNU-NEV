@@ -5,7 +5,11 @@ import { useVerificationStore } from './verification-store'
 import { useSourcesStore } from './sources-store'
 import { useSettingsStore } from './settings-store'
 import { sanitizeSourceText, sanitizeSourceTextForSearch } from '../utils/source-text'
-import { computeExclusion } from '../verification/exclusion'
+import {
+  buildExclusionConfig,
+  computeExclusion,
+  normalizeExclusionCacheKey,
+} from '../verification/exclusion'
 import { getMuafReasons } from '../verification/muaf-reasons'
 import { shouldAutoScholarScan } from '../verification/tagState'
 import { api } from '../api/rest-client'
@@ -115,7 +119,10 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
     const results = verStore.resultsByPdf[pdfId] ?? {}
     const sources = srcStore.sourcesByPdf[pdfId] ?? []
     const enabledSources = verStore.enabledSources
-    const exclusionEntries = useSettingsStore.getState().exclusionEntries
+    const settingsState = useSettingsStore.getState()
+    const exclusionEntries = settingsState.exclusionEntries
+    const exclusionConfig = buildExclusionConfig(settingsState.settings, settingsState.mlExclusionReady)
+    const mlPredictions = settingsState.mlPredictions
     const muafReasons = getMuafReasons()
 
     const selected = sources.filter((s) => {
@@ -125,7 +132,15 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
       // which let a Muaf card slip through when a stale pendingRef
       // queued it from an earlier individual-verify click.
       const text = verStore.verifyTexts[s.id] ?? sanitizeSourceText(s.text)
-      const info = computeExclusion(text, enabledSources[s.id], exclusionEntries, muafReasons)
+      const pred = mlPredictions[normalizeExclusionCacheKey(text)]
+      const info = computeExclusion(
+        text,
+        enabledSources[s.id],
+        exclusionEntries,
+        muafReasons,
+        exclusionConfig,
+        pred,
+      )
       if (info.excluded) return false
       if (sourceIds) return sourceIds.includes(s.id)
       return shouldAutoScholarScan(results[s.id])

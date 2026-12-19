@@ -1,5 +1,7 @@
 # Training Guide — Citation NER Fine-Tune
 
+> **Note (Superseded in production):** The production NER model has since been upgraded from the fine-tuned SIRIS-Lab RoBERTa (`124 MB`) to **`citeparse-32m-int8`** — a `QUInt8` per-channel INT8 ONNX quantization (`31.0 MB`) of [`hedwigai/citeparse-32m`](https://huggingface.co/hedwigai/citeparse-32m) (ModernBERT-32M, Apache-2.0), hosted at [`temasictfic/citeparse-32m-int8`](https://huggingface.co/temasictfic/citeparse-32m-int8) and GitHub release `model-citeparse-32m-int8-v1` (reproducible via [quantize_citeparse.py](./scripts/quantize_citeparse.py)). This guide documents the earlier SIRIS-Lab fine-tuning pipeline and evaluation dataset construction.
+
 > This document is the narrative companion to [README.md](./README.md), which
 > is a short runbook. Read this file when you need to *understand* why the
 > pipeline is structured the way it is, reproduce the training run from

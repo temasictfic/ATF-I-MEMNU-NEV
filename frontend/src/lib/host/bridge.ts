@@ -152,7 +152,9 @@ export const hostAPI = {
   // ---- shell -------------------------------------------------------------
   openExternal: (url: string): Promise<void> => rpc('openExternal', url),
   openCacheFolder: (): Promise<{ ok: boolean; path: string; error: string | null }> => rpc('openCacheFolder'),
-  fetchExclusionList: (url: string): Promise<{ text: string | null; fromCache: boolean; error?: string }> =>
+  fetchExclusionList: (
+    url: string,
+  ): Promise<{ text: string | null; fromCache: boolean; notModified?: boolean; lastUpdated?: string; error?: string }> =>
     rpc('fetchExclusionList', url),
   openDevTools: (): void => notify('openDevTools'),
   focusMain: (): void => {
@@ -179,10 +181,12 @@ export const hostAPI = {
   getUpdateState: (): Promise<{ stage: string; version?: string; percent?: number; error?: string } | null> =>
     rpc('getUpdateState'),
 
-  // ---- NER model (downloaded once per machine, not shipped per release) --
+  // ---- NER & Exclusion models (downloaded once per machine) ---------------
   getModelStatus: (): Promise<ModelStatus> => rpc('getModelStatus'),
   onModelStatus: (cb: (status: ModelStatus) => void) => onHostEvent('model:status', cb),
   retryModelDownload: (): void => notify('retryModelDownload'),
+  onExclusionModelStatus: (cb: (status: ModelStatus) => void) =>
+    onHostEvent('exclusionModel:status', cb),
 }
 
 export type HostAPI = typeof hostAPI

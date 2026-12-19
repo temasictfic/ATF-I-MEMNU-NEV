@@ -1,6 +1,10 @@
 from config import settings as app_config
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
+from services.exclusion_model_manager import (
+    is_exclusion_loading,
+    is_exclusion_model_ready,
+)
 from services.ner_model_manager import (
     get_load_error,
     is_loading,
@@ -8,6 +12,7 @@ from services.ner_model_manager import (
     is_preload_complete,
 )
 
+from api.exclusion import router as exclusion_router
 from api.parsing import router as parsing_router
 from api.settings import router as settings_router
 from api.verification import router as verification_router
@@ -38,22 +43,33 @@ async def ready():
     done, 503 while it is still loading. The caller can surface the
     state to the user.
     """
+    excl_state = (
+        "disabled"
+        if not app_config.exclusion_model_enabled
+        else ("loaded" if is_exclusion_model_ready() else ("loading" if is_exclusion_loading() else "unavailable"))
+    )
     if not app_config.ner_enabled:
-        return {"status": "ready", "ner": "disabled"}
+        return {"status": "ready", "ner": "disabled", "exclusion_model": excl_state}
     if is_preload_complete():
         if is_model_ready():
-            return {"status": "ready", "ner": "loaded"}
+            return {"status": "ready", "ner": "loaded", "exclusion_model": excl_state}
         return {
             "status": "ready",
             "ner": "failed",
             "error": get_load_error() or "unknown",
+            "exclusion_model": excl_state,
         }
     return JSONResponse(
         status_code=503,
-        content={"status": "initializing", "ner": "loading" if is_loading() else "pending"},
+        content={
+            "status": "initializing",
+            "ner": "loading" if is_loading() else "pending",
+            "exclusion_model": excl_state,
+        },
     )
 
 
+api_router.include_router(exclusion_router)
 api_router.include_router(parsing_router)
 api_router.include_router(verification_router)
 api_router.include_router(settings_router)

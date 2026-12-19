@@ -10,7 +10,12 @@
 
 import type { SourceRectangle, VerificationResult } from '../../api/types'
 import type { ExclusionEntry } from '../../utils/exclusion-list'
-import { computeExclusion } from '../../verification/exclusion'
+import {
+  computeExclusion,
+  normalizeExclusionCacheKey,
+  type ExclusionConfig,
+  type MlExclusionPrediction,
+} from '../../verification/exclusion'
 import { effectiveDecisionTag } from '../../verification/tagState'
 
 export interface PdfOverview {
@@ -45,6 +50,7 @@ const EMPTY_REASONS = {
 const EMPTY_EXCLUSIONS: ExclusionEntry[] = []
 const EMPTY_TEXTS: Record<string, string> = {}
 const EMPTY_ENABLED: Record<string, boolean> = {}
+const EMPTY_ML_PREDICTIONS: Record<string, MlExclusionPrediction> = {}
 
 interface CacheEntry {
   results: ResultMap
@@ -53,6 +59,8 @@ interface CacheEntry {
   verifyTexts: Record<string, string>
   enabledSources: Record<string, boolean>
   exclusionEntries: readonly ExclusionEntry[]
+  exclusionConfig: ExclusionConfig | undefined
+  mlPredictions: Record<string, MlExclusionPrediction>
   excludedIds: Set<string> | null
   overview: PdfOverview
 }
@@ -64,11 +72,23 @@ function computeExcludedIds(
   verifyTexts: Record<string, string>,
   enabledSources: Record<string, boolean>,
   exclusionEntries: ExclusionEntry[],
+  exclusionConfig: ExclusionConfig | undefined,
+  mlPredictions: Record<string, MlExclusionPrediction>,
 ): Set<string> {
   const excluded = new Set<string>()
   for (const source of sources) {
     const text = verifyTexts[source.id] ?? source.text ?? ''
-    if (computeExclusion(text, enabledSources[source.id], exclusionEntries, EMPTY_REASONS).excluded) {
+    const pred = mlPredictions[normalizeExclusionCacheKey(text)]
+    if (
+      computeExclusion(
+        text,
+        enabledSources[source.id],
+        exclusionEntries,
+        EMPTY_REASONS,
+        exclusionConfig,
+        pred,
+      ).excluded
+    ) {
       excluded.add(source.id)
     }
   }
@@ -82,6 +102,8 @@ function computeOverview(
   verifyTexts: Record<string, string>,
   enabledSources: Record<string, boolean>,
   exclusionEntries: ExclusionEntry[],
+  exclusionConfig: ExclusionConfig | undefined,
+  mlPredictions: Record<string, MlExclusionPrediction>,
   excludedIds: Set<string> | null,
 ): PdfOverview {
   let high = 0, medium = 0, low = 0
@@ -133,9 +155,20 @@ function computeOverview(
     for (const [sourceId, r] of Object.entries(pdfResults)) {
       const override = enabledSources[sourceId]
       const text = verifyTexts[sourceId]
+      const pred = text !== undefined ? mlPredictions[normalizeExclusionCacheKey(text)] : undefined
       if (
         override === false
-        || (text !== undefined && computeExclusion(text, override, exclusionEntries, EMPTY_REASONS).excluded)
+        || (
+          text !== undefined
+          && computeExclusion(
+            text,
+            override,
+            exclusionEntries,
+            EMPTY_REASONS,
+            exclusionConfig,
+            pred,
+          ).excluded
+        )
       ) {
         continue
       }
@@ -168,6 +201,8 @@ export function selectPdfOverview(
   },
   sourcesByPdf?: Record<string, readonly SourceLike[]>,
   exclusionEntries: ExclusionEntry[] = EMPTY_EXCLUSIONS,
+  exclusionConfig?: ExclusionConfig,
+  mlPredictions: Record<string, MlExclusionPrediction> = EMPTY_ML_PREDICTIONS,
 ): Record<string, PdfOverview> {
   const verifyTexts = state.verifyTexts ?? EMPTY_TEXTS
   const enabledSources = state.enabledSources ?? EMPTY_ENABLED
@@ -184,6 +219,8 @@ export function selectPdfOverview(
       && cached.verifyTexts === verifyTexts
       && cached.enabledSources === enabledSources
       && cached.exclusionEntries === exclusionEntries
+      && cached.exclusionConfig === exclusionConfig
+      && cached.mlPredictions === mlPredictions
     ) {
       out[pdfId] = cached.overview
       continue
@@ -199,9 +236,18 @@ export function selectPdfOverview(
           && cached.verifyTexts === verifyTexts
           && cached.enabledSources === enabledSources
           && cached.exclusionEntries === exclusionEntries
+          && cached.exclusionConfig === exclusionConfig
+          && cached.mlPredictions === mlPredictions
         )
           ? cached.excludedIds
-          : computeExcludedIds(sources, verifyTexts, enabledSources, exclusionEntries)
+          : computeExcludedIds(
+              sources,
+              verifyTexts,
+              enabledSources,
+              exclusionEntries,
+              exclusionConfig,
+              mlPredictions,
+            )
 
     const next = computeOverview(
       results ?? EMPTY,
@@ -210,6 +256,8 @@ export function selectPdfOverview(
       verifyTexts,
       enabledSources,
       exclusionEntries,
+      exclusionConfig,
+      mlPredictions,
       excludedIds,
     )
     const overview = cached && sameOverview(cached.overview, next) ? cached.overview : next
@@ -220,6 +268,8 @@ export function selectPdfOverview(
       verifyTexts,
       enabledSources,
       exclusionEntries,
+      exclusionConfig,
+      mlPredictions,
       excludedIds,
       overview,
     })

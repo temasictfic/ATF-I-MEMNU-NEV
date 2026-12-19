@@ -1,21 +1,20 @@
 """Singleton manager for the bundled citation-parser NER model.
 
-Loads the bundled fine-tuned INT8 ONNX model at startup using ONNX Runtime
-and the `tokenizers` library directly — no transformers, no optimum, no
-torch. The resulting pipeline object is callable with raw text and returns
+Loads the quantized INT8 ONNX citation-parser model (`hedwigai/citeparse-32m`,
+ModernBERT-32M QUInt8) at startup using ONNX Runtime (`CPUExecutionProvider`)
+and `tokenizers` (`CompiledTokenizer`) directly — no transformers, no optimum,
+no torch. The resulting pipeline object is callable with raw text and returns
 a list of entity dicts matching HuggingFace's "simple" aggregation output
-(keys: entity_group, score, start, end), so ner_extractor.py needs no
-changes.
-
-Execution provider is auto-detected:
-  - CUDA (NVIDIA GPUs)
-  - CPU otherwise
+(keys: entity_group, score, start, end).
 """
 
 import asyncio
 import concurrent.futures
 import json
 import logging
+import os
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -38,29 +37,30 @@ _preload_complete = False
 # desktop host calls after it finishes downloading the model.
 _load_failed = False
 
-# RoBERTa's positional embedding is 514 (512 content + 2 special). Keep the
-# tokenizer capped at 512 total so input_ids never exceed the model window.
+# Cap token length at 512 so long bibliographic paragraphs stay fast on CPU
+# and remain compatible with both ModernBERT (citeparse-32m) and legacy RoBERTa models.
 _MAX_SEQ_LEN = 512
+_CACHE_MAX_SIZE = 4096
 
-# Single-worker executor used by ner_extractor to serialize every inference
-# call through one thread. The default asyncio executor has many workers, so
-# concurrent verify batches would call `session.run()` in parallel — and
-# one-at-a-time inference is all a single GPU can actually do anyway. The
-# model is small (~30-80 ms/call on CPU) so serializing doesn't bottleneck
-# interactive use.
+# Dedicated executor for NER inference. ONNX Runtime's `session.run()` is
+# thread-safe and narrow ModernBERT layers (hidden_size=384) scale far better
+# with data-parallel `bs=1` CPU workers (`intra_op_num_threads=1`) than with
+# intra-op threading or padded batches.
 _inference_executor: concurrent.futures.ThreadPoolExecutor | None = None
 
 
-def get_inference_executor() -> concurrent.futures.ThreadPoolExecutor:
-    """Return the dedicated single-thread executor for NER inference.
+def get_inference_worker_count() -> int:
+    """Return the data-parallel CPU worker count for `intra_op=1, bs=1` runs."""
+    return min(16, max(2, (os.cpu_count() or 4) // 2))
 
-    Created lazily. Keeping it module-global means every call to the model
-    is serialized behind one worker thread.
-    """
+
+def get_inference_executor() -> concurrent.futures.ThreadPoolExecutor:
+    """Return the dedicated multi-worker executor for CPU NER inference."""
     global _inference_executor
     if _inference_executor is None:
         _inference_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="ner-inference"
+            max_workers=get_inference_worker_count(),
+            thread_name_prefix="ner-inference",
         )
     return _inference_executor
 
@@ -87,22 +87,6 @@ def is_preload_complete() -> bool:
     return _preload_complete
 
 
-def _detect_ort_provider() -> str:
-    """Detect the best available ONNX Runtime execution provider."""
-    try:
-        import onnxruntime as ort
-
-        available = ort.get_available_providers()
-        logger.info("ONNX Runtime available providers: %s", available)
-        if "CUDAExecutionProvider" in available:
-            logger.info("GPU detected: using CUDA execution provider")
-            return "CUDAExecutionProvider"
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Could not query ONNX Runtime providers: %s", exc)
-    logger.info("No GPU provider found; using CPU execution provider")
-    return "CPUExecutionProvider"
-
-
 def _softmax(x):
     import numpy as np
 
@@ -116,26 +100,64 @@ class NerPipeline:
 
     Callable with a single string. Returns a list of entity dicts with the
     same shape HF emits: ``{"entity_group", "score", "start", "end"}``.
+
+    Includes a thread-safe bounded LRU cache keyed on the exact input string so
+    citations scanned during exclusion prefixing are served instantly during
+    subsequent field extraction, verification, and Scholar scans.
     """
 
-    def __init__(self, session, tokenizer, id2label: dict[int, str]):
+    def __init__(self, session, tokenizer, id2label: dict[int, str], *, cache_size: int = _CACHE_MAX_SIZE):
+        import numpy as np
+
         self.session = session
         self.tokenizer = tokenizer
         self.id2label = id2label
         self._input_names = {i.name for i in session.get_inputs()}
+        self._np = np
+        self._special_ids = {
+            int(tid)
+            for tid, tok in tokenizer.added_tokens.items()
+            if getattr(tok, "special", False)
+        }
+        self._cache_max_size = max(0, int(cache_size))
+        self._cache_lock = threading.Lock()
+        self._cache: OrderedDict[str, tuple[dict[str, Any], ...]] = OrderedDict()
+
+    def clear_cache(self) -> None:
+        """Drop all cached NER span predictions."""
+        with self._cache_lock:
+            self._cache.clear()
+
+    def get_cached(self, text: str) -> list[dict] | None:
+        """Return cached entity spans for ``text`` if present, else ``None``."""
+        if not self._cache_max_size or not text:
+            return None
+        with self._cache_lock:
+            cached = self._cache.get(text)
+            if cached is None:
+                return None
+            self._cache.move_to_end(text)
+            return [dict(ent) for ent in cached]
 
     def __call__(self, text: str) -> list[dict]:
         if not text or not text.strip():
             return []
 
-        import numpy as np
+        if self._cache_max_size:
+            with self._cache_lock:
+                cached = self._cache.get(text)
+                if cached is not None:
+                    self._cache.move_to_end(text)
+                    return [dict(ent) for ent in cached]
+
+        np = self._np
 
         enc = self.tokenizer.encode(text)
         if not enc.ids:
             return []
 
-        input_ids = np.array([enc.ids], dtype=np.int64)
-        attention_mask = np.array([enc.attention_mask], dtype=np.int64)
+        input_ids = np.from_dlpack(enc.ids_dlpack)[None, :]
+        attention_mask = np.from_dlpack(enc.attention_mask_dlpack)[None, :]
 
         feeds: dict[str, Any] = {
             "input_ids": input_ids,
@@ -149,34 +171,71 @@ class NerPipeline:
         label_ids = np.argmax(probs, axis=-1)  # [seq]
         scores = probs[np.arange(len(label_ids)), label_ids]  # [seq]
 
+        tokens = self._decode_token_spans(enc, label_ids, scores, text)
+        result = _aggregate_simple(tokens, text=text)
+
+        if self._cache_max_size:
+            frozen = tuple(dict(ent) for ent in result)
+            with self._cache_lock:
+                self._cache[text] = frozen
+                self._cache.move_to_end(text)
+                while len(self._cache) > self._cache_max_size:
+                    self._cache.popitem(last=False)
+
+        return result
+
+    def _decode_token_spans(
+        self, enc: Any, label_ids: Any, scores: Any, text: str
+    ) -> list[dict]:
+        """Map per-token predictions back to character spans in ``text``."""
         tokens: list[dict] = []
-        for label_id, score, offset, special in zip(
-            label_ids, scores, enc.offsets, enc.special_tokens_mask
-        ):
-            if special:
+        stream = self.tokenizer.decode_stream(skip_special_tokens=True)
+        cursor = 0
+        text_len = len(text)
+        for tid, label_id, score in zip(enc.ids, label_ids, scores):
+            if int(tid) in self._special_ids:
                 continue
-            start, end = int(offset[0]), int(offset[1])
-            if start == end:
-                # Zero-width tokens (e.g. leading space on RoBERTa prefix-space
-                # encoders) carry no text span — skip.
+            piece = stream.step(int(tid))
+            if not piece:
                 continue
-            tokens.append({
-                "label": self.id2label[int(label_id)],
-                "score": float(score),
-                "start": start,
-                "end": end,
-            })
+            if text.startswith(piece, cursor):
+                start = cursor
+                end = cursor + len(piece)
+                cursor = end
+            else:
+                idx = text.find(piece, cursor)
+                if idx != -1 and idx - cursor <= 16:
+                    start = idx
+                    end = idx + len(piece)
+                    cursor = end
+                else:
+                    idx_ci = text.lower().find(piece.lower(), cursor)
+                    if idx_ci != -1 and idx_ci - cursor <= 16:
+                        start = idx_ci
+                        end = idx_ci + len(piece)
+                        cursor = end
+                    else:
+                        start = cursor
+                        end = min(text_len, cursor + len(piece))
+                        cursor = end
+            if start < end:
+                tokens.append({
+                    "label": self.id2label[int(label_id)],
+                    "score": float(score),
+                    "start": start,
+                    "end": end,
+                })
+        return tokens
 
-        return _aggregate_simple(tokens)
 
-
-def _aggregate_simple(tokens: list[dict]) -> list[dict]:
+def _aggregate_simple(tokens: list[dict], text: str | None = None) -> list[dict]:
     """Merge consecutive BIO-labeled tokens into entity spans.
 
-    Mirrors HuggingFace's ``aggregation_strategy="simple"``: consecutive
-    tokens sharing the same entity type are merged; a new B- marker (or a
-    type change) starts a fresh span. Entity score is the mean of member
-    token probabilities.
+    Mirrors HuggingFace's ``aggregation_strategy="simple"`` plus citeparse's
+    adjacent-whitespace span merger: consecutive tokens sharing the same entity
+    type are merged on ``I-`` tags, or (when ``text`` is provided) when a
+    repeated ``B-`` tag is separated by at most 2 whitespace characters.
+    Entity score is the mean of member token probabilities.
     """
     groups: list[dict] = []
     current: dict | None = None
@@ -196,11 +255,17 @@ def _aggregate_simple(tokens: list[dict]) -> list[dict]:
             prefix = ""
             entity_type = label
 
-        if (
-            current is not None
-            and entity_type == current["_type"]
-            and prefix != "B"
-        ):
+        same_type = current is not None and entity_type == current["_type"]
+        can_merge = False
+        if same_type and current is not None:
+            if prefix != "B":
+                can_merge = True
+            elif text is not None:
+                gap_len = tok["start"] - current["end"]
+                if 0 <= gap_len <= 2 and not text[current["end"] : tok["start"]].strip():
+                    can_merge = True
+
+        if can_merge and current is not None:
             current["_scores"].append(tok["score"])
             current["end"] = tok["end"]
         else:
@@ -230,7 +295,7 @@ def _aggregate_simple(tokens: list[dict]) -> list[dict]:
 def _load_pipeline_sync() -> Any:
     """Load the bundled ONNX NER pipeline (blocking, call from executor)."""
     import onnxruntime as ort
-    from tokenizers import Tokenizer
+    from tokenizers import Tokenizer, Truncation
 
     local_path = settings.ner_local_model_path
     if not local_path or not Path(local_path).exists():
@@ -257,32 +322,30 @@ def _load_pipeline_sync() -> Any:
     tokenizer_path = path / "tokenizer.json"
     if not tokenizer_path.exists():
         raise RuntimeError(f"tokenizer.json missing in {path}")
-    tokenizer = Tokenizer.from_file(str(tokenizer_path))
-    tokenizer.enable_truncation(max_length=_MAX_SEQ_LEN)
+    raw_tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    raw_tokenizer.padding = None
+    raw_tokenizer.truncation = Truncation(max_length=_MAX_SEQ_LEN)
+    tokenizer = raw_tokenizer.compile()
 
-    provider = _detect_ort_provider()
-    # Always include CPU as a fallback so a broken GPU driver or model-op
-    # incompatibility degrades instead of disabling NER for the session.
-    providers = [provider, "CPUExecutionProvider"] if provider != "CPUExecutionProvider" else [provider]
-
-    # Every NER call is routed through the single-worker _inference_executor,
-    # so there is never more than one `session.run()` in flight. Capping
-    # ORT's own thread pools to 1 matches that reality, avoids contending
-    # with ourselves, and reduces thread-count noise in PyInstaller builds.
+    # Cap ORT's per-call threads to 1 so data-parallel workers calling
+    # `session.run()` concurrently on CPU never contend on intra-op barriers.
     session_options = ort.SessionOptions()
     session_options.intra_op_num_threads = 1
     session_options.inter_op_num_threads = 1
 
     logger.info(
-        "Loading ONNX NER model: %s (file=%s, providers=%s)",
-        path, onnx_file.name, providers,
+        "Loading ONNX NER model: %s (file=%s)",
+        path, onnx_file.name,
     )
     session = ort.InferenceSession(
         str(onnx_file),
         sess_options=session_options,
-        providers=providers,
+        providers=["CPUExecutionProvider"],
     )
-    logger.info("ONNX NER pipeline loaded (provider=%s)", provider)
+    logger.info(
+        "ONNX NER pipeline loaded (provider=CPUExecutionProvider, workers=%d)",
+        get_inference_worker_count(),
+    )
     return NerPipeline(session, tokenizer, id2label)
 
 

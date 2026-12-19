@@ -17,12 +17,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from atfi_app import net  # noqa: E402
-from atfi_app.model_manager import load_manifest  # noqa: E402
+from atfi_app.model_manager import EXCLUSION_MANIFEST_PATH, MANIFEST_PATH, load_manifest  # noqa: E402
 
 
-def main() -> int:
-    target = ROOT / "backend" / "models" / "citation-ner-int8"
-    manifest = load_manifest()
+def _fetch_one(manifest_path: Path, target: Path) -> bool:
+    manifest = load_manifest(manifest_path)
     for f in manifest["files"]:
         dest = target / f["name"]
         if (
@@ -30,12 +29,12 @@ def main() -> int:
             and dest.stat().st_size == f["size"]
             and net.sha256_file(dest).lower() == f["sha256"].lower()
         ):
-            print(f"up to date  {f['name']}")
+            print(f"up to date  {manifest['name']}/{f['name']}")
             continue
         for url in f["urls"]:
             schemes = ("https",) if url.lower().startswith("https://") else ("https", "http")
             try:
-                print(f"downloading {f['name']} from {url}")
+                print(f"downloading {manifest['name']}/{f['name']} from {url}")
                 net.download_file(
                     url,
                     dest,
@@ -48,10 +47,16 @@ def main() -> int:
                 print(f"  failed: {exc}")
                 dest.with_name(dest.name + ".part").unlink(missing_ok=True)
         else:
-            print(f"could not download {f['name']}", file=sys.stderr)
-            return 1
+            print(f"could not download {manifest['name']}/{f['name']}", file=sys.stderr)
+            return False
     print(f"Model ready in {target}")
-    return 0
+    return True
+
+
+def main() -> int:
+    ok_ner = _fetch_one(MANIFEST_PATH, ROOT / "backend" / "models" / "citation-ner-int8")
+    ok_excl = _fetch_one(EXCLUSION_MANIFEST_PATH, ROOT / "backend" / "models" / "citation-exclusion-int8")
+    return 0 if (ok_ner and ok_excl) else 1
 
 
 if __name__ == "__main__":

@@ -40,6 +40,14 @@ def _default_ner_local_model_path() -> str:
     return ""
 
 
+def _default_exclusion_local_model_path() -> str:
+    """Path to the fine-tuned INT8 ONNX citation exclusion classifier, or ""."""
+    candidate = Path(__file__).resolve().parent / "models" / "citation-exclusion-int8"
+    if candidate.exists() and any(candidate.glob("*.onnx")):
+        return str(candidate)
+    return ""
+
+
 class Settings(BaseSettings):
     port: int = 0
     # Loopback only: this is a desktop companion backend, not a network
@@ -56,6 +64,10 @@ class Settings(BaseSettings):
     # NER
     ner_local_model_path: str = _default_ner_local_model_path()
     ner_enabled: bool = True
+
+    # Exclusion classifier (lightweight pruned multilingual-e5-small INT8 ONNX)
+    exclusion_local_model_path: str = _default_exclusion_local_model_path()
+    exclusion_model_enabled: bool = True
 
     model_config = SettingsConfigDict(env_prefix="ATFI_")
 

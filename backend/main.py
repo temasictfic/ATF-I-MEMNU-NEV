@@ -39,6 +39,7 @@ def _make_lifespan(on_loop_ready: LoopCallback | None):
     async def lifespan(app: FastAPI):
         from services.background_tasks import spawn
         from services.daily_quota import daily_quota
+        from services.exclusion_model_manager import preload_exclusion_pipeline
         from services.ner_model_manager import preload_pipeline
         from services.settings_store import get_current_settings
 
@@ -51,8 +52,9 @@ def _make_lifespan(on_loop_ready: LoopCallback | None):
         if on_loop_ready is not None:
             on_loop_ready(asyncio.get_running_loop())
 
-        # Preload NER in the background so the first extraction is instant.
+        # Preload NER and exclusion classifier in the background.
         spawn(preload_pipeline(), name="ner-preload")
+        spawn(preload_exclusion_pipeline(), name="exclusion-preload")
 
         yield
 
@@ -61,6 +63,7 @@ def _make_lifespan(on_loop_ready: LoopCallback | None):
         # down, then close the session, the NER executor and the quota file.
         logger.info("Atf-ı Memnu backend shutting down")
         from services.background_tasks import cancel_all
+        from services.exclusion_model_manager import shutdown_exclusion_executor
         from services.ner_model_manager import shutdown_inference_executor
         from services.url_checker import close_url_checker_session
         from services.verification_orchestrator import cancel_all_active
@@ -71,6 +74,7 @@ def _make_lifespan(on_loop_ready: LoopCallback | None):
         await close_session()
         await close_url_checker_session()
         shutdown_inference_executor()
+        shutdown_exclusion_executor()
         daily_quota.stop_background_flush()
 
     return lifespan

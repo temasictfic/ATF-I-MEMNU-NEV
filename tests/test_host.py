@@ -290,14 +290,60 @@ def test_model_bad_hash_is_an_error(tmp_path: Path, server) -> None:
 
 
 def test_bundled_manifest_is_consistent() -> None:
-    from atfi_app.model_manager import load_manifest
+    from atfi_app.model_manager import EXCLUSION_MANIFEST_PATH, load_manifest
 
-    m = load_manifest()
-    names = {f["name"] for f in m["files"]}
-    assert {"config.json", "tokenizer.json"} <= names
-    assert any(n.endswith(".onnx") for n in names)
-    for f in m["files"]:
-        assert len(f["sha256"]) == 64 and f["size"] > 0 and f["urls"]
+    for path in (None, EXCLUSION_MANIFEST_PATH):
+        m = load_manifest() if path is None else load_manifest(path)
+        names = {f["name"] for f in m["files"]}
+        assert {"config.json", "tokenizer.json"} <= names
+        assert any(n.endswith(".onnx") for n in names)
+        for f in m["files"]:
+            assert len(f["sha256"]) == 64 and f["size"] > 0 and f["urls"]
+
+
+def test_cleanup_obsolete_models(tmp_path: Path) -> None:
+    from atfi_app.model_manager import cleanup_obsolete_models
+
+    models_root = tmp_path / "models"
+    assert cleanup_obsolete_models(models_root, ("citeparse-32m-int8", "bekko-a25m-exclusion-int8")) == 0
+
+    models_root.mkdir()
+    old_ner = models_root / "citation-ner-int8" / "v1"
+    old_excl = models_root / "citation-exclusion-int8" / "v1"
+    new_ner = models_root / "citeparse-32m-int8" / "v1"
+    new_excl = models_root / "bekko-a25m-exclusion-int8" / "v1"
+    for d in (old_ner, old_excl, new_ner, new_excl):
+        d.mkdir(parents=True)
+        (d / "model_quantized.onnx").write_bytes(b"x")
+    stray_file = models_root / "README.txt"
+    stray_file.write_text("keep", encoding="utf-8")
+
+    removed = cleanup_obsolete_models(models_root, ("citeparse-32m-int8", "bekko-a25m-exclusion-int8"))
+    assert removed == 2
+    assert not (models_root / "citation-ner-int8").exists()
+    assert not (models_root / "citation-exclusion-int8").exists()
+    assert new_ner.is_dir()
+    assert new_excl.is_dir()
+    assert stray_file.is_file()
+
+
+def test_installer_include_covers_both_models_and_macros(tmp_path: Path) -> None:
+    import re
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import release_tools
+
+    out = tmp_path / "app.iss"
+    release_tools.cmd_installer_include(str(out))
+    generated = out.read_text(encoding="utf-8")
+    assert '#define ModelName "citeparse-32m-int8"' in generated
+    assert '#define ExclusionModelName "bekko-a25m-exclusion-int8"' in generated
+    assert '#define ModelsTotalMB "' in generated
+
+    installer_text = (ROOT / "packaging" / "installer.iss").read_text(encoding="utf-8")
+    defined = set(re.findall(r"^#define\s+(\w+)\b", generated + "\n" + installer_text, flags=re.MULTILINE))
+    used = set(re.findall(r"\{#(\w+)\}", installer_text))
+    assert used <= defined, f"Undefined Inno Setup macros: {sorted(used - defined)}"
 
 
 # --------------------------------------------------------------------------
@@ -416,7 +462,9 @@ def test_exclusion_list_fetch_and_offline_cache(host_client, server, monkeypatch
     _, base = server
     _Handler.routes = {"/list.tsv": "a\tb\n".encode()}
     first = _rpc(client, "fetchExclusionList", f"{base}/list.tsv").json()["result"]
-    assert first == {"text": "a\tb\n", "fromCache": False}
+    assert first["text"] == "a\tb\n"
+    assert first["fromCache"] is False
+    assert first["lastUpdated"]
     offline = _rpc(client, "fetchExclusionList", f"{base}/gone.tsv").json()["result"]
     assert offline["fromCache"] is True and offline["text"] == "a\tb\n"
 
@@ -499,3 +547,59 @@ def test_is_portable_uses_uninstaller_presence(tmp_path: Path, monkeypatch: pyte
 
     (tmp_path / "unins000.exe").write_bytes(b"")
     assert paths.is_portable() is False
+
+
+def test_fetch_exclusion_list_uses_etag_304(host_client) -> None:
+    _, services = host_client
+
+    state = {"etag": '"v1"', "body": b"nature.com\nOECD\tOther\n", "hits": 0, "inm": []}
+
+    class EtagHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            state["hits"] += 1
+            inm = self.headers.get("If-None-Match")
+            state["inm"].append(inm)
+            if inm == state["etag"]:
+                self.send_response(304)
+                self.send_header("ETag", state["etag"])
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("ETag", state["etag"])
+            self.send_header("Content-Length", str(len(state["body"])))
+            self.end_headers()
+            self.wfile.write(state["body"])
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), EtagHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/sheet.tsv"
+
+    try:
+        # 1. Cold fetch downloads from server and saves cache + metadata
+        r1 = services.fetch_exclusion_list(url)
+        assert r1["text"] == "nature.com\nOECD\tOther\n"
+        assert r1["fromCache"] is False
+        assert r1["lastUpdated"]
+        assert state["hits"] == 1
+
+        # 2. Subsequent check sends If-None-Match and honors 304 Not Modified
+        r2 = services.fetch_exclusion_list(url)
+        assert r2["text"] == r1["text"]
+        assert r2["fromCache"] is False
+        assert r2["notModified"] is True
+        assert state["hits"] == 2
+        assert state["inm"][-1] == '"v1"'
+
+        # 3. When server content changes, next check immediately downloads the new text
+        state["etag"] = '"v2"'
+        state["body"] = b"nature.com\nscience.org\n"
+        r3 = services.fetch_exclusion_list(url)
+        assert r3["text"] == "nature.com\nscience.org\n"
+        assert r3["fromCache"] is False
+        assert state["hits"] == 3
+    finally:
+        httpd.shutdown()
