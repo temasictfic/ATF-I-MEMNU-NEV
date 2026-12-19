@@ -129,7 +129,9 @@ export default function VerificationPage() {
   const exclusionEntries = useSettingsStore(s => s.exclusionEntries)
   const appSettings = useSettingsStore(s => s.settings)
   const mlExclusionReady = useSettingsStore(s => s.mlExclusionReady)
+  const mlExclusionLoading = useSettingsStore(s => s.mlExclusionLoading)
   const mlPredictions = useSettingsStore(s => s.mlPredictions)
+  const mlInFlightKeys = useSettingsStore(s => s.mlInFlightKeys)
   const classifyExclusionTexts = useSettingsStore(s => s.classifyExclusionTexts)
   const exclusionConfig = useMemo(
     () => buildExclusionConfig(appSettings, mlExclusionReady),
@@ -434,19 +436,54 @@ export default function VerificationPage() {
     return orderedSourceIds.map(id => sourceMap.get(id)).filter(Boolean) as typeof sources
   }, [sources, orderedSourceIds])
 
+  const [mlClassifyScheduled, setMlClassifyScheduled] = useState(false)
+
   // Classify visible PDF sources with the lightweight ONNX exclusion model
   // whenever sources change, card text is edited (debounced), or mode switches to ML.
   useEffect(() => {
-    if (!exclusionConfig.enabled || exclusionConfig.mode !== 'ml' || orderedSources.length === 0) return
-    const texts = orderedSources
-      .map(s => verifyTexts[s.id] ?? s.text ?? '')
-      .filter(Boolean)
-    if (texts.length === 0) return
+    if (!exclusionConfig.enabled || exclusionConfig.mode !== 'ml' || orderedSources.length === 0) {
+      setMlClassifyScheduled(false)
+      return
+    }
+    const existing = useSettingsStore.getState().mlPredictions
+    const texts: string[] = []
+    for (const s of orderedSources) {
+      const raw = verifyTexts[s.id] ?? s.text ?? ''
+      if (!raw) continue
+      const key = normalizeExclusionCacheKey(raw)
+      if (!key || key in existing) continue
+      texts.push(raw)
+    }
+    if (texts.length === 0) {
+      setMlClassifyScheduled(false)
+      return
+    }
+    setMlClassifyScheduled(true)
     const timer = setTimeout(() => {
+      setMlClassifyScheduled(false)
       void classifyExclusionTexts(texts)
     }, 200)
-    return () => clearTimeout(timer)
-  }, [orderedSources, verifyTexts, exclusionConfig.enabled, exclusionConfig.mode, classifyExclusionTexts])
+    return () => {
+      clearTimeout(timer)
+      setMlClassifyScheduled(false)
+    }
+  }, [orderedSources, verifyTexts, exclusionConfig.enabled, exclusionConfig.mode, mlExclusionReady, classifyExclusionTexts])
+
+  const hasInFlightMlForCurrentPdf = useMemo(() => {
+    if (!exclusionConfig.enabled || exclusionConfig.mode !== 'ml' || mlInFlightKeys.size === 0) return false
+    for (const source of orderedSources) {
+      const text = verifyTexts[source.id] ?? source.text ?? ''
+      const key = normalizeExclusionCacheKey(text)
+      if (key && mlInFlightKeys.has(key)) return true
+    }
+    return false
+  }, [exclusionConfig.enabled, exclusionConfig.mode, mlInFlightKeys, orderedSources, verifyTexts])
+
+  const isExclusionClassifying =
+    exclusionConfig.enabled &&
+    exclusionConfig.mode === 'ml' &&
+    orderedSources.length > 0 &&
+    (mlExclusionLoading || mlClassifyScheduled || hasInFlightMlForCurrentPdf)
 
   const sourceCards = useMemo(
     () => orderedSources.map(source => {
@@ -2643,40 +2680,46 @@ export default function VerificationPage() {
             {/* Toolbar */}
             <div className={styles['card-toolbar']} ref={cardToolbarRef}>
               <div className={styles['toolbar-left']}>
-                <button
-                  className={`${styles['toolbar-btn']} ${styles['toolbar-btn-enable-all']}`}
-                  onClick={() => {
-                    if (!effectivePdfId) return
-                    // 3-state cycle driven by the current effective enabled
-                    // count. The "Only non-Excluded" branch clears every per-source
-                    // override so computeExclusion's auto rules apply (sources
-                    // matching the exclusion file or holding a non-DOI URL stay
-                    // Muaf, the rest are enabled).
-                    if (enabledCount === orderedSources.length) {
-                      setAllEnabled(effectivePdfId, false)
-                    } else if (enabledCount === 0) {
-                      clearEnabledOverrides(effectivePdfId)
-                    } else {
-                      setAllEnabled(effectivePdfId, true)
-                    }
-                  }}
-                  title={
-                    enabledCount === orderedSources.length
-                      ? t('verification.disableAll')
-                      : enabledCount === 0
-                        ? t('verification.enableNonMuaf', { count: nonMuafCount })
-                        : t('verification.enableAll')
-                  }
-                  aria-label={
-                    enabledCount === orderedSources.length
-                      ? t('verification.disableAll')
-                      : enabledCount === 0
-                        ? t('verification.enableNonMuaf', { count: nonMuafCount })
-                        : t('verification.enableAll')
-                  }
-                >
-                  {enabledCount} / {orderedSources.length}
-                </button>
+                {(() => {
+                  const baseLabel = enabledCount === orderedSources.length
+                    ? t('verification.disableAll')
+                    : enabledCount === 0
+                      ? t('verification.enableNonMuaf', { count: nonMuafCount })
+                      : t('verification.enableAll')
+                  const btnLabel = isExclusionClassifying
+                    ? `${baseLabel} — ${t('verification.classifyingExclusions')}`
+                    : baseLabel
+                  return (
+                    <button
+                      className={`${styles['toolbar-btn']} ${styles['toolbar-btn-enable-all']} ${isExclusionClassifying ? styles['toolbar-btn-enable-all-busy'] : ''}`}
+                      onClick={() => {
+                        if (!effectivePdfId) return
+                        // 3-state cycle driven by the current effective enabled
+                        // count. The "Only non-Excluded" branch clears every per-source
+                        // override so computeExclusion's auto rules apply (sources
+                        // matching the exclusion file or holding a non-DOI URL stay
+                        // Muaf, the rest are enabled).
+                        if (enabledCount === orderedSources.length) {
+                          setAllEnabled(effectivePdfId, false)
+                        } else if (enabledCount === 0) {
+                          clearEnabledOverrides(effectivePdfId)
+                        } else {
+                          setAllEnabled(effectivePdfId, true)
+                        }
+                      }}
+                      title={btnLabel}
+                      aria-label={btnLabel}
+                      aria-busy={isExclusionClassifying || undefined}
+                    >
+                      {isExclusionClassifying && (
+                        <span className={styles['enable-all-spinner']} aria-hidden="true" />
+                      )}
+                      <span className={styles['enable-all-count']}>
+                        {enabledCount} / {orderedSources.length}
+                      </span>
+                    </button>
+                  )
+                })()}
                 <button
                   className={`${styles['toolbar-btn']} ${styles['toolbar-btn-accent']}`}
                   onClick={() => effectivePdfId && handleVerifyOrCancelNonValidPdf(effectivePdfId)}

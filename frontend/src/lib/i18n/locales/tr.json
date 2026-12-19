@@ -393,6 +393,7 @@
     "enableAll": "Tümünü etkinleştir",
     "disableAll": "Tümünü devre dışı bırak",
     "enableNonMuaf": "Yalnızca muaf olmayan {{count}} kaynağı etkinleştir",
+    "classifyingExclusions": "Muaf kaynaklar sınıflandırılıyor...",
     "searchPlaceholder": "Kaynaklarda ara...",
     "searchPlaceholderPdf": "{{name}} içinde ara",
     "verificationComplete": "Doğrulama tamamlandı: {{name}}",

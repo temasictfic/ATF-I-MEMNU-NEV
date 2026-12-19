@@ -393,6 +393,7 @@
     "enableAll": "Enable All",
     "disableAll": "Disable All",
     "enableNonMuaf": "Enable {{count}} non-Excluded sources",
+    "classifyingExclusions": "Classifying excluded sources...",
     "searchPlaceholder": "Search sources...",
     "searchPlaceholderPdf": "Search {{name}}",
     "verificationComplete": "Verification complete: {{name}}",

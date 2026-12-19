@@ -466,11 +466,43 @@
   border-color: #d97706;
   background: #fef3c7;
   color: #d97706;
+  font-variant-numeric: tabular-nums;
 }
 .toolbar-btn.toolbar-btn-enable-all:hover:not(:disabled) {
   border-color: #d97706;
   background: #d97706;
   color: #fef3c7;
+}
+.toolbar-btn.toolbar-btn-enable-all-busy {
+  background: linear-gradient(
+    90deg,
+    #fef3c7 0%,
+    #fde68a 50%,
+    #fef3c7 100%
+  );
+  background-size: 200% 100%;
+  animation: enable-all-shimmer 1.4s ease-in-out infinite;
+}
+.toolbar-btn.toolbar-btn-enable-all-busy:hover:not(:disabled) {
+  background: #d97706;
+  animation: none;
+}
+@keyframes enable-all-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.enable-all-spinner {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.75s linear infinite;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+.enable-all-count {
+  white-space: nowrap;
 }
 .toolbar-btn-accent {
   border-color: #d97706;

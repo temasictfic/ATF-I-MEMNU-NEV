@@ -61,6 +61,7 @@ interface SettingsState {
   mlExclusionLoading: boolean
   mlExclusionError: string | null
   mlPredictions: Record<string, MlExclusionPrediction>
+  mlInFlightKeys: ReadonlySet<string>
   loadSettings: () => Promise<void>
   updateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void
   toggleExclusionCategory: (category: ExcludableCategory) => void
@@ -243,6 +244,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   mlExclusionLoading: false,
   mlExclusionError: null,
   mlPredictions: {},
+  mlInFlightKeys: new Set<string>(),
   settings: {
     exported_pdf_dir: '',
     exclusion_list_url: DEFAULT_EXCLUSION_LIST_URL,
@@ -372,10 +374,12 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     if (claimed.length === 0) return
 
     for (const k of claimed) _mlInFlightKeys.add(k)
+    set({ mlInFlightKeys: new Set(_mlInFlightKeys) })
     try {
       const res = await api.classifyExclusion(missing)
+      for (const k of claimed) _mlInFlightKeys.delete(k)
       if (!res.ready) {
-        set({ mlExclusionReady: false })
+        set({ mlExclusionReady: false, mlInFlightKeys: new Set(_mlInFlightKeys) })
         return
       }
       set(prev => ({
@@ -383,11 +387,12 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
         mlExclusionLoading: false,
         mlExclusionError: null,
         mlPredictions: { ...prev.mlPredictions, ...res.predictions },
+        mlInFlightKeys: new Set(_mlInFlightKeys),
       }))
     } catch (err) {
-      console.warn('Exclusion classification request failed:', err)
-    } finally {
       for (const k of claimed) _mlInFlightKeys.delete(k)
+      set({ mlInFlightKeys: new Set(_mlInFlightKeys) })
+      console.warn('Exclusion classification request failed:', err)
     }
   },
 
