@@ -26,7 +26,7 @@ from typing import Any
 
 from . import logging_setup, paths
 from .events import HostEvents
-from .model_manager import EXCLUSION_MANIFEST_PATH, ModelManager, load_manifest
+from .model_manager import EXCLUSION_MANIFEST_PATH, ModelManager, cleanup_obsolete_models, load_manifest
 from .session_store import SessionStore
 from .single_instance import SingleInstance
 from .updater import Updater
@@ -98,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         legacy_dirs=[],
         event_name="exclusionModel:status",
     )
+    cleanup_obsolete_models(paths.models_dir(), (model.name, exclusion_model.name))
 
     updates_enabled = paths.IS_FROZEN and not paths.is_portable() and not dev_browser
     updater = Updater(events, paths.updates_dir(), enabled=updates_enabled)

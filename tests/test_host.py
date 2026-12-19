@@ -290,14 +290,60 @@ def test_model_bad_hash_is_an_error(tmp_path: Path, server) -> None:
 
 
 def test_bundled_manifest_is_consistent() -> None:
-    from atfi_app.model_manager import load_manifest
+    from atfi_app.model_manager import EXCLUSION_MANIFEST_PATH, load_manifest
 
-    m = load_manifest()
-    names = {f["name"] for f in m["files"]}
-    assert {"config.json", "tokenizer.json"} <= names
-    assert any(n.endswith(".onnx") for n in names)
-    for f in m["files"]:
-        assert len(f["sha256"]) == 64 and f["size"] > 0 and f["urls"]
+    for path in (None, EXCLUSION_MANIFEST_PATH):
+        m = load_manifest() if path is None else load_manifest(path)
+        names = {f["name"] for f in m["files"]}
+        assert {"config.json", "tokenizer.json"} <= names
+        assert any(n.endswith(".onnx") for n in names)
+        for f in m["files"]:
+            assert len(f["sha256"]) == 64 and f["size"] > 0 and f["urls"]
+
+
+def test_cleanup_obsolete_models(tmp_path: Path) -> None:
+    from atfi_app.model_manager import cleanup_obsolete_models
+
+    models_root = tmp_path / "models"
+    assert cleanup_obsolete_models(models_root, ("citeparse-32m-int8", "bekko-a25m-exclusion-int8")) == 0
+
+    models_root.mkdir()
+    old_ner = models_root / "citation-ner-int8" / "v1"
+    old_excl = models_root / "citation-exclusion-int8" / "v1"
+    new_ner = models_root / "citeparse-32m-int8" / "v1"
+    new_excl = models_root / "bekko-a25m-exclusion-int8" / "v1"
+    for d in (old_ner, old_excl, new_ner, new_excl):
+        d.mkdir(parents=True)
+        (d / "model_quantized.onnx").write_bytes(b"x")
+    stray_file = models_root / "README.txt"
+    stray_file.write_text("keep", encoding="utf-8")
+
+    removed = cleanup_obsolete_models(models_root, ("citeparse-32m-int8", "bekko-a25m-exclusion-int8"))
+    assert removed == 2
+    assert not (models_root / "citation-ner-int8").exists()
+    assert not (models_root / "citation-exclusion-int8").exists()
+    assert new_ner.is_dir()
+    assert new_excl.is_dir()
+    assert stray_file.is_file()
+
+
+def test_installer_include_covers_both_models_and_macros(tmp_path: Path) -> None:
+    import re
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import release_tools
+
+    out = tmp_path / "app.iss"
+    release_tools.cmd_installer_include(str(out))
+    generated = out.read_text(encoding="utf-8")
+    assert '#define ModelName "citeparse-32m-int8"' in generated
+    assert '#define ExclusionModelName "bekko-a25m-exclusion-int8"' in generated
+    assert '#define ModelsTotalMB "' in generated
+
+    installer_text = (ROOT / "packaging" / "installer.iss").read_text(encoding="utf-8")
+    defined = set(re.findall(r"^#define\s+(\w+)\b", generated + "\n" + installer_text, flags=re.MULTILINE))
+    used = set(re.findall(r"\{#(\w+)\}", installer_text))
+    assert used <= defined, f"Undefined Inno Setup macros: {sorted(used - defined)}"
 
 
 # --------------------------------------------------------------------------

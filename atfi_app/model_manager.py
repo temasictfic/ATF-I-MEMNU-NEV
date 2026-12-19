@@ -29,7 +29,7 @@ import logging
 import os
 import shutil
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +63,28 @@ def legacy_electron_model_dirs() -> list[Path]:
     return dirs
 
 
+def cleanup_obsolete_models(models_root: Path, active_names: Iterable[str]) -> int:
+    """Delete sibling model directories under ``models_root`` not in ``active_names``.
+
+    Called on app start-up after a model rename/replacement (e.g. ``citation-ner-int8``
+    -> ``citeparse-32m-int8``) so old unused models don't remain on disk after an update.
+    """
+    if not models_root.is_dir():
+        return 0
+    keep = set(active_names)
+    removed = 0
+    for child in models_root.iterdir():
+        if not child.is_dir() or child.name in keep:
+            continue
+        shutil.rmtree(child, ignore_errors=True)
+        if not child.exists():
+            logger.info("Removed obsolete model directory: %s", child)
+            removed += 1
+        else:
+            logger.warning("Could not fully remove obsolete model directory: %s", child)
+    return removed
+
+
 class ModelManager:
     def __init__(
         self,
@@ -76,7 +98,8 @@ class ModelManager:
     ) -> None:
         self._events = events
         self._manifest = manifest or load_manifest()
-        self._root = models_root / self._manifest["name"]
+        self.name: str = self._manifest["name"]
+        self._root = models_root / self.name
         self.model_dir = self._root / self._manifest["version"]
         self._dev_dir = dev_model_dir
         self._legacy_dirs = legacy_dirs if legacy_dirs is not None else legacy_electron_model_dirs()
