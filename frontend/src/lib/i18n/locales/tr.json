@@ -150,6 +150,8 @@
       "lastUpdated": "Güncelleme: {{date}} {{time}}"
     },
     "exclusion": {
+      "enabledLabel": "Otomatik Muafiyet",
+      "enabledDesc": "Dergi makalesi dışındaki veya kurallara uyan kaynakları doğrulamadan önce otomatik olarak Muaf işaretle.",
       "modeLabel": "Muafiyet Yöntemi",
       "modeDesc": "Yerel hafif model ile dergi makalesi dışındaki kaynakları (tez, kitap, bildiri, ön baskı, rapor, patent) otomatik muaf tutun veya Google Sheets kelime tablosuna geçin.",
       "modeMl": "Model",

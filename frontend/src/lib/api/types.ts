@@ -165,6 +165,7 @@ export interface AppSettings {
   exported_pdf_dir?: string
   exclusion_list_url?: string
   exclusion_edit_url?: string
+  exclusion_enabled?: boolean
   exclusion_mode?: ExclusionMode
   exclusion_categories?: Record<ExcludableCategory, boolean>
   exclusion_confidence_threshold?: number

@@ -150,6 +150,8 @@
       "lastUpdated": "Updated: {{date}} {{time}}"
     },
     "exclusion": {
+      "enabledLabel": "Automatic Exclusion",
+      "enabledDesc": "Automatically mark non-journal or matching sources as Excluded before verification.",
       "modeLabel": "Exclusion Method",
       "modeDesc": "Automatically mark non-journal references (theses, books, proceedings, preprints, reports, patents) as Excluded using the local lightweight model, or switch to the Google Sheets word table.",
       "modeMl": "Model",

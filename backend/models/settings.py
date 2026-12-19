@@ -65,6 +65,10 @@ class AppSettings(BaseModel):
     # fallback if the ML classifier model isn't ready yet.
     exclusion_list_url: str = DEFAULT_EXCLUSION_LIST_URL
     exclusion_edit_url: str = DEFAULT_EXCLUSION_EDIT_URL
+    # Master toggle for automatic source exclusion (both ML and Sheet modes).
+    # When False, automatic exclusion rules are bypassed; manual per-card
+    # user overrides on the Verification page still apply.
+    exclusion_enabled: bool = True
     # Transitional exclusion engine selector: "ml" uses the lightweight ONNX
     # citation-type classifier (auto-falling back to "sheet" when unavailable);
     # "sheet" forces the legacy Google Sheets keyword/directive list.

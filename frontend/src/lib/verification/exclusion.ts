@@ -38,6 +38,7 @@ export interface MlExclusionPrediction {
 }
 
 export interface ExclusionConfig {
+  enabled: boolean
   mode: 'ml' | 'sheet'
   mlReady: boolean
   categories: Record<ExcludableCategory, boolean>
@@ -71,6 +72,7 @@ export function normalizeExclusionCacheKey(text: string): string {
 
 export function buildExclusionConfig(
   settings: {
+    exclusion_enabled?: boolean
     exclusion_mode?: 'ml' | 'sheet'
     exclusion_categories?: Partial<Record<ExcludableCategory, boolean>> & Record<string, boolean | undefined>
     exclusion_confidence_threshold?: number
@@ -94,6 +96,7 @@ export function buildExclusionConfig(
     }
   }
   return {
+    enabled: settings?.exclusion_enabled ?? true,
     mode: settings?.exclusion_mode === 'sheet' ? 'sheet' : 'ml',
     mlReady,
     categories,
@@ -196,6 +199,13 @@ export function computeExclusion(
     : {}
 
   if (override === true) return { excluded: false, ...mlMeta }
+
+  if (config?.enabled === false) {
+    if (override === false) {
+      return { excluded: true, reason: reasons.userDisabled, kind: 'user', ...mlMeta }
+    }
+    return { excluded: false, ...mlMeta }
+  }
 
   const useMl = config?.mode === 'ml' && config.mlReady === true
 

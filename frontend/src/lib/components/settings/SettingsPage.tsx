@@ -928,6 +928,7 @@ export default function SettingsPage() {
           </div>
 
           {(() => {
+            const exclusionEnabled = settings.exclusion_enabled ?? true
             const isMlMode = (settings.exclusion_mode ?? 'ml') === 'ml'
             const catMap = { ...DEFAULT_EXCLUSION_CATEGORIES, ...(settings.exclusion_categories ?? {}) }
             const yearBeforeEnabled = settings.exclusion_year_before_enabled ?? true
@@ -936,6 +937,25 @@ export default function SettingsPage() {
             const allowedDomainCount = exclusionEntries.filter(e => e.kind === 'non-doi-domain').length
             return (
               <>
+                <div className={styles['setting-row']}>
+                  <div className={styles['setting-info']}>
+                    <span className={styles['setting-label']}>{t('settings.exclusion.enabledLabel')}</span>
+                    <span className={styles['setting-desc']}>{t('settings.exclusion.enabledDesc')}</span>
+                  </div>
+                  <label className={styles['db-toggle']}>
+                    <input
+                      type="checkbox"
+                      checked={exclusionEnabled}
+                      onChange={e => updateSetting('exclusion_enabled', e.target.checked)}
+                    />
+                    <span className={styles['toggle-track']}>
+                      <span className={styles['toggle-thumb']} />
+                    </span>
+                  </label>
+                </div>
+
+                {exclusionEnabled && (
+                  <>
                 <div className={styles['setting-row']}>
                   <div className={styles['setting-info']}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1164,6 +1184,8 @@ export default function SettingsPage() {
                     </button>
                   </div>
                 </div>
+                  </>
+                )}
               </>
             )
           })()}

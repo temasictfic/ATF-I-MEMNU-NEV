@@ -247,6 +247,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     exported_pdf_dir: '',
     exclusion_list_url: DEFAULT_EXCLUSION_LIST_URL,
     exclusion_edit_url: DEFAULT_EXCLUSION_EDIT_URL,
+    exclusion_enabled: true,
     exclusion_mode: 'ml',
     exclusion_categories: { ...DEFAULT_EXCLUSION_CATEGORIES },
     exclusion_confidence_threshold: 0.70,
@@ -314,7 +315,10 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     if (key === 'exclusion_list_url') {
       void get().reloadExclusionList()
     }
-    if (key === 'exclusion_mode' && value === 'ml') {
+    if (
+      (key === 'exclusion_mode' && value === 'ml')
+      || (key === 'exclusion_enabled' && value === true && get().settings.exclusion_mode !== 'sheet')
+    ) {
       void get().refreshExclusionModelStatus()
     }
   },
@@ -350,7 +354,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
 
   classifyExclusionTexts: async (texts) => {
     const state = get()
-    if (state.settings.exclusion_mode === 'sheet') return
+    if (state.settings.exclusion_enabled === false || state.settings.exclusion_mode === 'sheet') return
     const existing = state.mlPredictions
     const missing: Record<string, string> = {}
     const claimed: string[] = []

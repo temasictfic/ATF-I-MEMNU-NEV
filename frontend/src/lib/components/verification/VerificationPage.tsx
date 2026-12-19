@@ -435,7 +435,7 @@ export default function VerificationPage() {
   // Classify visible PDF sources with the lightweight ONNX exclusion model
   // whenever sources change, card text is edited (debounced), or mode switches to ML.
   useEffect(() => {
-    if (exclusionConfig.mode !== 'ml' || orderedSources.length === 0) return
+    if (!exclusionConfig.enabled || exclusionConfig.mode !== 'ml' || orderedSources.length === 0) return
     const texts = orderedSources
       .map(s => verifyTexts[s.id] ?? s.text ?? '')
       .filter(Boolean)
@@ -444,7 +444,7 @@ export default function VerificationPage() {
       void classifyExclusionTexts(texts)
     }, 200)
     return () => clearTimeout(timer)
-  }, [orderedSources, verifyTexts, exclusionConfig.mode, classifyExclusionTexts])
+  }, [orderedSources, verifyTexts, exclusionConfig.enabled, exclusionConfig.mode, classifyExclusionTexts])
 
   const sourceCards = useMemo(
     () => orderedSources.map(source => {

@@ -302,3 +302,45 @@ test('computeExclusion falls back to legacy Sheet when ML mode is enabled but mo
   const r = computeExclusion('OECD (2023). Economic Outlook.', undefined, entries, REASONS, fallbackCfg)
   assert.deepEqual(r, { excluded: true, reason: 'Diğer', kind: 'word' })
 })
+
+test('computeExclusion bypasses all automatic rules when exclusion_enabled is false, while preserving manual user overrides', () => {
+  const entries = parseExclusionList([
+    '@year-before 2001\tPre-2001',
+    '@non-doi-url\tNon-DOI link',
+    'OECD\tDiğer',
+  ].join('\n'))
+
+  const mlOffCfg = buildExclusionConfig({ exclusion_enabled: false, exclusion_mode: 'ml' }, true)
+  const sheetOffCfg = buildExclusionConfig({ exclusion_enabled: false, exclusion_mode: 'sheet' }, false)
+
+  // ML category, year-before, and non-DOI URL are all bypassed when disabled
+  assert.equal(
+    computeExclusion(
+      'Deng, J. (1995). ArcFace. https://example.org/blog',
+      undefined,
+      entries,
+      REASONS,
+      mlOffCfg,
+      { category: 'proceedings_article', confidence: 0.99 },
+    ).excluded,
+    false,
+  )
+
+  // Sheet word, year-before, and non-DOI URL are all bypassed when disabled
+  assert.equal(
+    computeExclusion(
+      'OECD (1995). Economic Outlook. https://example.org/report',
+      undefined,
+      entries,
+      REASONS,
+      sheetOffCfg,
+    ).excluded,
+    false,
+  )
+
+  // Manual user exclusion still works when automatic exclusion is off
+  assert.deepEqual(
+    computeExclusion('Smith, J. (2023). Normal Paper.', false, entries, REASONS, mlOffCfg),
+    { excluded: true, reason: REASONS.userDisabled, kind: 'user' },
+  )
+})
