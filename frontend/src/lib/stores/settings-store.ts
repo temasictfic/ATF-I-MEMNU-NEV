@@ -182,7 +182,7 @@ function _debouncedSave(
 
 let _exclusionReloadSeq = 0
 let _exclusionEventBound = false
-const _mlInFlightKeys = new Set<string>()
+const _mlInFlightPromises = new Map<string, Promise<void>>()
 
 // Runs a granular database operation: surfaces save status flashes and
 // syncs the renderer state to the backend's authoritative response. The
@@ -365,34 +365,48 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     const existing = state.mlPredictions
     const missing: Record<string, string> = {}
     const claimed: string[] = []
+    const inFlightToAwait = new Set<Promise<void>>()
     for (const raw of texts) {
       const key = normalizeExclusionCacheKey(raw)
-      if (!key || key in existing || _mlInFlightKeys.has(key) || key in missing) continue
+      if (!key || key in existing || key in missing) continue
+      const inFlight = _mlInFlightPromises.get(key)
+      if (inFlight) {
+        inFlightToAwait.add(inFlight)
+        continue
+      }
       missing[key] = raw
       claimed.push(key)
     }
-    if (claimed.length === 0) return
 
-    for (const k of claimed) _mlInFlightKeys.add(k)
-    set({ mlInFlightKeys: new Set(_mlInFlightKeys) })
-    try {
-      const res = await api.classifyExclusion(missing)
-      for (const k of claimed) _mlInFlightKeys.delete(k)
-      if (!res.ready) {
-        set({ mlExclusionReady: false, mlInFlightKeys: new Set(_mlInFlightKeys) })
-        return
-      }
-      set(prev => ({
-        mlExclusionReady: true,
-        mlExclusionLoading: false,
-        mlExclusionError: null,
-        mlPredictions: { ...prev.mlPredictions, ...res.predictions },
-        mlInFlightKeys: new Set(_mlInFlightKeys),
-      }))
-    } catch (err) {
-      for (const k of claimed) _mlInFlightKeys.delete(k)
-      set({ mlInFlightKeys: new Set(_mlInFlightKeys) })
-      console.warn('Exclusion classification request failed:', err)
+    if (claimed.length > 0) {
+      const batchPromise = (async () => {
+        try {
+          const res = await api.classifyExclusion(missing)
+          for (const k of claimed) _mlInFlightPromises.delete(k)
+          if (!res.ready) {
+            set({ mlExclusionReady: false, mlInFlightKeys: new Set(_mlInFlightPromises.keys()) })
+            return
+          }
+          set(prev => ({
+            mlExclusionReady: true,
+            mlExclusionLoading: false,
+            mlExclusionError: null,
+            mlPredictions: { ...prev.mlPredictions, ...res.predictions },
+            mlInFlightKeys: new Set(_mlInFlightPromises.keys()),
+          }))
+        } catch (err) {
+          for (const k of claimed) _mlInFlightPromises.delete(k)
+          set({ mlInFlightKeys: new Set(_mlInFlightPromises.keys()) })
+          console.warn('Exclusion classification request failed:', err)
+        }
+      })()
+      for (const k of claimed) _mlInFlightPromises.set(k, batchPromise)
+      set({ mlInFlightKeys: new Set(_mlInFlightPromises.keys()) })
+      inFlightToAwait.add(batchPromise)
+    }
+
+    if (inFlightToAwait.size > 0) {
+      await Promise.all(inFlightToAwait)
     }
   },
 

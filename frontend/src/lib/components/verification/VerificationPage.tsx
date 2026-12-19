@@ -256,6 +256,7 @@ export default function VerificationPage() {
   // the user stops a run or starts a replacement run.
   const verifyAllGenerationRef = useRef(0)
   const verifyAllModeRef = useRef<'all' | 'nonValid'>('all')
+  const startingVerifyPdfIdsRef = useRef<Set<string>>(new Set())
   const [verifyAllActive, setVerifyAllActive] = useState(false)
   const [exportingReport, setExportingReport] = useState(false)
   // Delayed Scholar-scan starts (keyed by pdfId or sourceId). Tracked so a
@@ -348,6 +349,17 @@ export default function VerificationPage() {
       if (!isCurrentRun()) return
       const src = useSourcesStore.getState().sourcesByPdf[next] ?? []
       if (src.length === 0) continue
+
+      // Ensure ML exclusion predictions are populated (or awaited if already
+      // in-flight) before snapshotting Muaf state for this PDF.
+      const preVerifyTexts = useVerificationStore.getState().verifyTexts
+      const textsToClassify = src
+        .map(s => preVerifyTexts[s.id] ?? s.text ?? '')
+        .filter(Boolean)
+      if (textsToClassify.length > 0) {
+        await useSettingsStore.getState().classifyExclusionTexts(textsToClassify)
+        if (!isCurrentRun()) return
+      }
 
       // Snapshot Muaf state for this PDF's sources. We need it for both
       // modes — without it, a PDF whose sources are all Muaf would stage
@@ -945,6 +957,13 @@ export default function VerificationPage() {
     async (pdfId: string, mode: 'all' | 'nonValid') => {
       const sources = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
       if (sources.length === 0) return false
+      const initialVerifyTexts = useVerificationStore.getState().verifyTexts
+      const textsToClassify = sources
+        .map(s => initialVerifyTexts[s.id] ?? s.text ?? '')
+        .filter(Boolean)
+      if (textsToClassify.length > 0) {
+        await useSettingsStore.getState().classifyExclusionTexts(textsToClassify)
+      }
       const exclusionEntries = useSettingsStore.getState().exclusionEntries
       const reasons = getMuafReasons(t)
       const verifyTextsSnap = useVerificationStore.getState().verifyTexts
@@ -993,17 +1012,23 @@ export default function VerificationPage() {
       pendingVerifyPdfIdsRef.current.delete(pdfId)
       await useVerificationStore.getState().cancelPdf(pdfId)
     } else {
-      await loadSourcesFn(pdfId)
-      const src = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
-      useVerificationStore.getState().initSourceVerifyState(pdfId, src)
-      if (!await hasVerifiableSource(pdfId, 'all')) return
-      useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
-      autoGsPdfIdsRef.current.add(pdfId)
-      pendingVerifyPdfIdsRef.current.add(pdfId)
-      const started = await useVerificationStore.getState().startVerification([pdfId])
-      if (!started) {
-        autoGsPdfIdsRef.current.delete(pdfId)
-        pendingVerifyPdfIdsRef.current.delete(pdfId)
+      if (startingVerifyPdfIdsRef.current.has(pdfId)) return
+      startingVerifyPdfIdsRef.current.add(pdfId)
+      try {
+        await loadSourcesFn(pdfId)
+        const src = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
+        useVerificationStore.getState().initSourceVerifyState(pdfId, src)
+        if (!await hasVerifiableSource(pdfId, 'all')) return
+        useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
+        autoGsPdfIdsRef.current.add(pdfId)
+        pendingVerifyPdfIdsRef.current.add(pdfId)
+        const started = await useVerificationStore.getState().startVerification([pdfId])
+        if (!started) {
+          autoGsPdfIdsRef.current.delete(pdfId)
+          pendingVerifyPdfIdsRef.current.delete(pdfId)
+        }
+      } finally {
+        startingVerifyPdfIdsRef.current.delete(pdfId)
       }
     }
   }
@@ -1025,18 +1050,24 @@ export default function VerificationPage() {
       await useVerificationStore.getState().cancelPdf(pdfId)
       return
     }
-    useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
-    await loadSourcesFn(pdfId)
-    await useVerificationStore.getState().loadResults(pdfId)
-    const src = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
-    useVerificationStore.getState().initSourceVerifyState(pdfId, src)
-    if (!await hasVerifiableSource(pdfId, 'nonValid')) return
-    pendingVerifyPdfIdsRef.current.add(pdfId)
-    forceGsPdfIdsRef.current.add(pdfId)
-    const started = await useVerificationStore.getState().startVerificationNonValidForPdf(pdfId)
-    if (!started) {
-      pendingVerifyPdfIdsRef.current.delete(pdfId)
-      forceGsPdfIdsRef.current.delete(pdfId)
+    if (startingVerifyPdfIdsRef.current.has(pdfId)) return
+    startingVerifyPdfIdsRef.current.add(pdfId)
+    try {
+      useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
+      await loadSourcesFn(pdfId)
+      await useVerificationStore.getState().loadResults(pdfId)
+      const src = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
+      useVerificationStore.getState().initSourceVerifyState(pdfId, src)
+      if (!await hasVerifiableSource(pdfId, 'nonValid')) return
+      pendingVerifyPdfIdsRef.current.add(pdfId)
+      forceGsPdfIdsRef.current.add(pdfId)
+      const started = await useVerificationStore.getState().startVerificationNonValidForPdf(pdfId)
+      if (!started) {
+        pendingVerifyPdfIdsRef.current.delete(pdfId)
+        forceGsPdfIdsRef.current.delete(pdfId)
+      }
+    } finally {
+      startingVerifyPdfIdsRef.current.delete(pdfId)
     }
   }
 

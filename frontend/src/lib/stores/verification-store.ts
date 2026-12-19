@@ -553,6 +553,18 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
     const trackedSources: string[] = []
     const trackedPdfs: string[] = pdfIds.slice()
     try {
+      const sourcesByPdf = useSourcesStore.getState().sourcesByPdf
+      const initialVerifyTexts = get().verifyTexts
+      const batchTextsToClassify: string[] = []
+      for (const pdfId of pdfIds) {
+        for (const source of sourcesByPdf[pdfId] ?? []) {
+          const text = initialVerifyTexts[source.id] ?? source.text ?? ''
+          if (text) batchTextsToClassify.push(text)
+        }
+      }
+      await useSettingsStore.getState().classifyExclusionTexts(batchTextsToClassify)
+
+      // Re-read after awaiting classification in case user edited text or toggled sources.
       const { verifyTexts, enabledSources } = get()
       const texts: Record<string, string> = {}
       // verifyTexts are already cleaned (sanitized once when initialised
@@ -562,20 +574,6 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       for (const [sourceId, text] of Object.entries(verifyTexts)) {
         texts[sourceId] = text.trim()
       }
-
-      // Build the excluded set via the same Muaf rules the renderer uses.
-      // Pass `enabledSources[id]` raw (boolean | undefined) — undefined
-      // means "no user choice", which lets auto-Muaf detection apply.
-      // Ensure ML exclusion predictions are populated before evaluating.
-      const sourcesByPdf = useSourcesStore.getState().sourcesByPdf
-      const batchTextsToClassify: string[] = []
-      for (const pdfId of pdfIds) {
-        for (const source of sourcesByPdf[pdfId] ?? []) {
-          const text = verifyTexts[source.id] ?? source.text ?? ''
-          if (text) batchTextsToClassify.push(text)
-        }
-      }
-      await useSettingsStore.getState().classifyExclusionTexts(batchTextsToClassify)
 
       const settingsState = useSettingsStore.getState()
       const exclusionEntries = settingsState.exclusionEntries
@@ -773,7 +771,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
     let pendingJobId = ''
     let trackedSources: string[] = []
     try {
-      const { verifyTexts, enabledSources, sourceOrder, resultsByPdf } = get()
+      const { verifyTexts, sourceOrder, resultsByPdf } = get()
       const texts: Record<string, string> = {}
       // verifyTexts are already cleaned (sanitized once when initialised
       // from the source, or edited by the user). Cleaning them again here ate
@@ -802,6 +800,10 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         .filter(Boolean)
       await useSettingsStore.getState().classifyExclusionTexts(toClassify)
 
+      const latestState = get()
+      const latestVerifyTexts = latestState.verifyTexts
+      const latestEnabledSources = latestState.enabledSources
+      const latestResultsByPdf = latestState.resultsByPdf
       const settingsState = useSettingsStore.getState()
       const exclusionEntries = settingsState.exclusionEntries
       const exclusionConfig = buildExclusionConfig(settingsState.settings, settingsState.mlExclusionReady)
@@ -809,12 +811,12 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       const muafReasons = getMuafReasons()
 
       const includeIds = sourceIds.filter(sourceId => {
-        const result = resultsByPdf[pdfId]?.[sourceId]
+        const result = latestResultsByPdf[pdfId]?.[sourceId]
         if (!shouldVerifyNonValid(result)) return false
-        const text = verifyTexts[sourceId] ?? sourceTextById.get(sourceId) ?? ''
+        const text = latestVerifyTexts[sourceId] ?? sourceTextById.get(sourceId) ?? ''
         const info = computeExclusion(
           text,
-          enabledSources[sourceId],
+          latestEnabledSources[sourceId],
           exclusionEntries,
           muafReasons,
           exclusionConfig,
