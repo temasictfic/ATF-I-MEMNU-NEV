@@ -342,9 +342,11 @@ def classify_decision(
 _ARXIV_VERSION_RE = re.compile(r"v\d+$")
 _PARENS_RE = re.compile(r"\s*\([^)]*\)\s*")
 _VENUE_LEADING_RE = re.compile(
-    r"^\s*(in\s*[:\-]?\s*|in\s+proceedings\s+of\s+(the\s+)?|"
-    r"proceedings\s+of\s+(the\s+)?|proc\.?\s+of\s+(the\s+)?|"
-    r"the\s+)"
+    r"^\s*(?:"
+    r"(?:in(?:\s*:\s*|\s+(?:-\s*)?))?(?:proceedings|proc\.?)\s+of\s+(?:the\s+)?|"
+    r"in(?:\s*:\s*|\s+(?:-\s*)?)(?:the\s+)?|"
+    r"the\s+"
+    r")"
 )
 _VENUE_VOL_RE = re.compile(r",?\s*\b(vol|volume|no|issue|pp|pages?|edition)\b\.?\s*[\w\-]*")
 _VENUE_EDITION_RE = re.compile(r",?\s*\b\d{1,2}(st|nd|rd|th)\s+ed\b\.?")

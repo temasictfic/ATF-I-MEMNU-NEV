@@ -87,7 +87,66 @@ def test_title_normalization_folds_turkish_diacritics_and_punctuation() -> None:
     assert classify_decision(src, m) == "valid"
 
 
+def test_venue_leading_prefix_does_not_strip_in_from_words() -> None:
+    from services.match_scorer import (
+        _canonicalise_venue,
+        _venue_similarity_score,
+        _venues_match,
+    )
+
+    src_journal = "International Journal for the Psychology of Religion"
+    cand_journal = "The International Journal for the Psychology of Religion"
+
+    assert _canonicalise_venue(src_journal) == "international journal for the psychology of religion"
+    assert _canonicalise_venue(cand_journal) == "international journal for the psychology of religion"
+    assert _venue_similarity_score(src_journal, cand_journal) == 1.0
+    assert _venues_match(src_journal, cand_journal)
+
+    # Other words starting with "In" or "In-" must remain intact
+    assert _canonicalise_venue("Information Sciences") == "information sciences"
+    assert _canonicalise_venue("In-Situ Materials") == "in-situ materials"
+
+    # Real leading framings are still stripped completely
+    assert _canonicalise_venue("In: Handbook of Psychology") == "handbook of psychology"
+    assert _canonicalise_venue("In Proceedings of the ACM Conference") == "acm conference"
+    assert _canonicalise_venue("In: Proceedings of the IEEE") == "ieee"
+    assert _canonicalise_venue("Proc. of the IEEE") == "ieee"
+    assert _canonicalise_venue("The Lancet") == "lancet"
+
+    # End-to-end chip check for the Abu-Raiya reference
+    src = ParsedSource(
+        raw_text=(
+            "Abu-Raiya, H.; Pargament, K. I.; Mahoney, A.; Stein, C.(2008)."
+            "A psychological measure of Islamic religiousness: Development and initial validation."
+            "International Journal for the Psychology of Religion."
+        ),
+        title="A psychological measure of Islamic religiousness: Development and initial validation",
+        authors=["Abu-Raiya, H.", "Pargament, K. I.", "Mahoney, A.", "Stein, C."],
+        year=2008,
+        journal=src_journal,
+    )
+    match = MatchResult(
+        database="Crossref",
+        title="A Psychological Measure of Islamic Religiousness: Development and Evidence for Reliability and Validity",
+        authors=[
+            "Abu Raiya, Hisham",
+            "Pargament, Kenneth I.",
+            "Mahoney, Annette",
+            "Stein, Catherine",
+        ],
+        year=2008,
+        journal=cand_journal,
+        score=0.96,
+        raw_score=0.96,
+        match_details=MatchDetails(title_similarity=0.813),
+    )
+    _, problem_tags = determine_verification_status(src, match)
+    assert "!journal" not in problem_tags
+
+
 if __name__ == "__main__":
     test_year_variations_do_not_change_a_valid_decision()
     test_year_only_mismatch_remains_visible_as_a_problem_chip()
+    test_title_normalization_folds_turkish_diacritics_and_punctuation()
+    test_venue_leading_prefix_does_not_strip_in_from_words()
     print("All decision classification tests passed.")
