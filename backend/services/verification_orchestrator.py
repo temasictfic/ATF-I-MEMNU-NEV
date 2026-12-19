@@ -34,7 +34,6 @@ from services.db_scheduler import build_execution_plan, partition_verifiers
 from services.scoring_constants import (
     LOW_PARSE_CONFIDENCE_THRESHOLD,
     STATUS_MEDIUM_THRESHOLD,
-    TITLE_MATCH_THRESHOLD,
 )
 from services.search_settings import (
     get_max_concurrent_apis,
@@ -286,31 +285,34 @@ def _record_db_success(db_id: str) -> None:
         rate_limiter.record_success(host)
 
 
-def _has_saturated_match(matches: list[MatchResult]) -> bool:
-    """Return True when any match already proves the citation (score >= 1.0 + matching title).
+def _has_saturated_match(
+    parsed: ParsedSource, matches: list[MatchResult]
+) -> bool:
+    """Return True when any match already proves the citation as Valid with a saturated score.
 
     Used to skip the extra retry pass once a source already has a saturated
-    match from another DB, regardless of whether Strong-Match early exit is
-    enabled for the main pass.
+    ``"valid"`` match from another DB, regardless of whether Strong-Match early
+    exit is enabled for the main pass.
     """
     return any(
-        m.score >= 1.0 and m.match_details.title_similarity >= TITLE_MATCH_THRESHOLD
+        m.score >= 1.0 and classify_decision(parsed, m) == "valid"
         for m in matches
     )
 
 
-def _is_strong_match(result: MatchResult | None) -> bool:
+def _is_strong_match(
+    parsed: ParsedSource, result: MatchResult | None
+) -> bool:
     """Return True when a single verifier's result is strong enough to
     cancel the remaining parallel verifiers for this source.
 
-    Composite is clamped to ``[0.0, 1.0]`` in ``score_match``, so a
-    score of 1.0 means the title+author base plus all applicable field
-    bonuses saturated. The ``title_similarity`` floor guards against
-    the clamp masking a fuzzy title: bonuses (year + venue + DOI) total
-    0.30 and can carry a title as weak as ~0.75 to a saturated score.
-    Requiring the title to clear the !title chip threshold ensures the
-    candidate is unambiguously about the same paper before we cancel
-    the remaining 8 DB queries.
+    Requires BOTH:
+    - ``result.score >= 1.0`` (saturated composite score, guarding against
+      early-exiting on low-score or missing-year/DOI records), AND
+    - ``classify_decision(parsed, result) == "valid"`` (which enforces
+      ``title_similarity >= TITLE_MATCH_THRESHOLD`` plus matching authors and
+      venue/journal, so a saturated ``"citation"`` match with a missing or
+      mismatched journal/author still lets remaining DBs run to rescue it).
 
     User-facing toggle: ``strong_match_enabled`` in settings disables
     this short-circuit entirely, forcing every enabled DB to be queried
@@ -318,11 +320,9 @@ def _is_strong_match(result: MatchResult | None) -> bool:
     """
     if not get_current_settings().strong_match_enabled:
         return False
-    if result is None:
+    if result is None or result.score < 1.0:
         return False
-    if result.match_details.title_similarity < TITLE_MATCH_THRESHOLD:
-        return False
-    return result.score >= 1.0
+    return classify_decision(parsed, result) == "valid"
 
 
 async def verify_pdf_sources(
@@ -581,7 +581,7 @@ async def _verify_source(
         }
         retry_set = retriable_timeouts | retriable_rate_limited
 
-        if retry_set and not _has_saturated_match(all_matches):
+        if retry_set and not _has_saturated_match(parsed, all_matches):
             await manager.send_log(
                 "info",
                 (
@@ -974,7 +974,7 @@ async def _run_tier1_apis(
                     # events). Don't let them break the as_completed walk.
                     pass
 
-                if any(_is_strong_match(m) for m in matches):
+                if any(_is_strong_match(parsed, m) for m in matches):
                     short_circuited = True
                     for t in tasks:
                         if not t.done():

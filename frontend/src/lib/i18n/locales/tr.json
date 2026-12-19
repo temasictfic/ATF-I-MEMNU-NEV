@@ -115,7 +115,7 @@
       "autoScholarLabel": "Doğrulama Sonrası Otomatik Google Scholar",
       "autoScholarDesc": "Doğrulama bittikten sonra Künye ve Uydurma kaynaklar için otomatik olarak Google Scholar taraması çalıştır",
       "strongMatchLabel": "Güçlü Eşleşme Erken Çıkış",
-      "strongMatchDesc": "%100 skor ve ≥%85 başlık benzerliğinde kalan veritabanlarını atla"
+      "strongMatchDesc": "%100 skorlu bir eşleşme Geçerli sayıldığında (başlık, yazarlar ve dergi eşleştiğinde) kalan veritabanlarını atla"
     },
     "notes": {
       "title": "PDF olarak dışa aktar",

@@ -761,6 +761,9 @@ def test_orchestrator_skips_retry_when_saturated_match_found_with_strong_match_o
         return MatchResult(
             database="OpenAlex",
             title=parsed.title,
+            authors=list(parsed.authors),
+            year=parsed.year,
+            journal=parsed.journal or "",
             score=1.0,
             raw_score=1.2,
             match_details=MatchDetails(title_similarity=1.0),

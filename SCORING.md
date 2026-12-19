@@ -392,7 +392,7 @@ i18n açıklamalar: [tr.json:333–339](src/renderer/src/lib/i18n/locales/tr.jso
 - Her verifier API'den dönen sonuçların **ilk 5 tanesini** alır (`results[:5]`)
 - Her aday doğrudan `score_match(source, candidate)`'e geçer — **DB-spesifik eşik veya algoritma override'ı yoktur**
 - Tüm verifier'lar paralel çalışır (asyncio gather)
-- **Strong-match early exit:** `score ≥ 1.0` **ve** `title_similarity ≥ 0.85` (TITLE_MATCH_THRESHOLD) → kalan DB'ler iptal. Title floor, bonus'ların (yıl + venue + DOI = 0.30) zayıf bir title'ı doyuma taşıyıp early exit'i tetiklemesini engeller.
+- **Strong-match early exit:** `score ≥ 1.0` **ve** `classify_decision == "valid"` (`title_similarity ≥ 0.85` + eşleşen yazarlar + eşleşen dergi/venue) → kalan DB'ler iptal. Hibrit koşul hem zayıf/eksik metadata'lı düşük skorlu kayıtların early exit'i tetiklemesini hem de eksik/uyuşmayan dergi veya yazar yüzünden `"citation"` (Künye) kalan bir sonucun diğer DB'lerden `"valid"` kurtarılmasını engellemesini önler.
 - **Best-match seçimi:** tüm DB'lerden gelen tüm sonuçların en yükseği — `max(all_results, key=lambda m: m.raw_score)`
 - **Retry pass:** Timeout / rate-limit alan DB'ler 5 sn sonra bir kez daha denenir
 

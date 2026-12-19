@@ -115,7 +115,7 @@
       "autoScholarLabel": "Auto Google Scholar After Verify",
       "autoScholarDesc": "Automatically run Google Scholar scan for Citation and Fabricated sources after verification finishes",
       "strongMatchLabel": "Strong-Match Early Exit",
-      "strongMatchDesc": "Skip remaining databases on a 100% score with ≥85% title similarity"
+      "strongMatchDesc": "Skip remaining databases when a 100% score match qualifies as Valid (matching title, authors, and journal)"
     },
     "notes": {
       "title": "Export as PDF",

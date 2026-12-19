@@ -566,3 +566,162 @@ def test_orchestrator_manual_order_when_auto_order_disabled(
     # Only the user's top 2 manual DBs ran before TRDizin strong-matched!
     assert set(called) <= {"trdizin", "open_library"}
     assert "openalex" not in called
+
+
+def test_is_strong_match_requires_both_valid_decision_and_saturated_score(
+    monkeypatch,
+) -> None:
+    base = settings_store.get_current_settings()
+    monkeypatch.setattr(
+        settings_store,
+        "_current_settings",
+        base.model_copy(update={"strong_match_enabled": True}),
+    )
+
+    parsed = ParsedSource(
+        raw_text="Smith, J. (2021). Exact Match Paper. Nature.",
+        title="Exact Match Paper",
+        authors=["Smith, J."],
+        year=2021,
+        journal="Nature",
+        parse_confidence=0.9,
+    )
+
+    # 1. Saturated score + matching title, but missing journal -> "citation", NOT strong match
+    missing_journal = MatchResult(
+        database="OpenAlex",
+        title="Exact Match Paper",
+        authors=["Smith, J."],
+        year=2021,
+        journal="",
+        score=1.0,
+        raw_score=1.2,
+        match_details=MatchDetails(title_similarity=1.0),
+    )
+    assert orch._is_strong_match(parsed, missing_journal) is False
+    assert orch._has_saturated_match(parsed, [missing_journal]) is False
+
+    # 2. Saturated score + matching title + journal, but mismatched author -> "citation", NOT strong match
+    wrong_author = MatchResult(
+        database="OpenAlex",
+        title="Exact Match Paper",
+        authors=["Doe, A."],
+        year=2021,
+        journal="Nature",
+        score=1.0,
+        raw_score=1.05,
+        match_details=MatchDetails(title_similarity=1.0),
+    )
+    assert orch._is_strong_match(parsed, wrong_author) is False
+
+    # 3. "valid" decision, but score < 1.0 -> NOT strong match (hybrid criterion)
+    valid_unsaturated = MatchResult(
+        database="OpenAlex",
+        title="Exact Match Paper",
+        authors=["Smith, J."],
+        year=None,
+        journal="Nature",
+        score=0.95,
+        raw_score=0.95,
+        match_details=MatchDetails(title_similarity=0.92),
+    )
+    assert orch._is_strong_match(parsed, valid_unsaturated) is False
+    assert orch._has_saturated_match(parsed, [valid_unsaturated]) is False
+
+    # 4. Both "valid" decision AND score >= 1.0 -> strong match!
+    valid_saturated = MatchResult(
+        database="Crossref",
+        title="Exact Match Paper",
+        authors=["Smith, J."],
+        year=2021,
+        journal="Nature",
+        score=1.0,
+        raw_score=1.2,
+        match_details=MatchDetails(title_similarity=1.0),
+    )
+    assert orch._is_strong_match(parsed, valid_saturated) is True
+    assert orch._has_saturated_match(parsed, [valid_saturated]) is True
+
+
+def test_orchestrator_stage1_saturated_citation_runs_stage2_for_valid_rescue(
+    monkeypatch, orch_events
+) -> None:
+    base = settings_store.get_current_settings()
+    monkeypatch.setattr(
+        settings_store,
+        "_current_settings",
+        base.model_copy(
+            update={
+                "strong_match_enabled": True,
+                "auto_database_order": True,
+                "api_keys": {"wos": "free-key", "wos_tier": "starter_free"},
+            }
+        ),
+    )
+
+    called: list[str] = []
+
+    def make_verifier(db_id: str):
+        async def search(source, **kwargs):
+            called.append(db_id)
+            if db_id == "openalex":
+                # Saturated score (1.0) + exact title, but missing journal -> "citation"
+                return MatchResult(
+                    database="openalex",
+                    title=source.title,
+                    authors=list(source.authors),
+                    year=source.year,
+                    journal="",
+                    score=1.0,
+                    raw_score=1.2,
+                    match_details=MatchDetails(title_similarity=1.0),
+                )
+            if db_id == "wos":
+                # Stage 2 rescues with matching journal -> "valid" + score 1.0
+                return MatchResult(
+                    database="wos",
+                    title=source.title,
+                    authors=list(source.authors),
+                    year=source.year,
+                    journal=source.journal or "",
+                    score=1.0,
+                    raw_score=1.3,
+                    match_details=MatchDetails(title_similarity=1.0),
+                )
+            return None
+
+        return search
+
+    registry = {
+        db.id: (db.name, make_verifier(db.id))
+        for db in AppSettings.default().databases
+    }
+    monkeypatch.setattr(orch, "_verifier_registry", lambda: registry)
+
+    parsed = ParsedSource(
+        raw_text="Smith, J. (2021). Preprint Without Venue. Nature.",
+        title="Preprint Without Venue",
+        authors=["Smith, J."],
+        year=2021,
+        journal="Nature",
+        parse_confidence=0.9,
+    )
+
+    res = asyncio.run(
+        orch._run_tier1_apis(
+            "a" * 16,
+            "s-valid-rescue",
+            parsed,
+            {"wos": "free-key", "wos_tier": "starter_free"},
+            _all_enabled_configs(),
+            asyncio.Semaphore(5),
+            search_timeout=10,
+            source_index=0,
+            job_id="j-valid-rescue",
+        )
+    )
+
+    # Stage 1's saturated "citation" match did NOT short-circuit; Stage 2 ran and WoS rescued!
+    assert "openalex" in called
+    assert "wos" in called
+    assert any(m.database == "wos" for m in res["matches"])

@@ -132,7 +132,7 @@ Instead, each source runs sequential stages with **no full-list rotation**:
 2. **Stage 1 (Fast Core Probe):**
    - With `auto_database_order = True`: launches Tier-1 core DBs (`OpenAlex`, `Crossref`, plus authenticated `OpenAIRE` and/or `WoS Institutional`), capped at `A`. (If the user disabled all Tier-1 DBs, falls back to the first `min(2, A)` active DBs.)
    - With `auto_database_order = False`: launches the first `min(3, A)` active DBs in the user's manual order.
-   - If any verifier returns a Strong Match (`score >= 1.0` and `title_similarity >= 0.85`), remaining in-flight tasks in Stage 1 are cancelled and **all Stage-2 databases are emitted as `skipped` with zero HTTP calls and zero quota spent**.
+   - If any verifier returns a Strong Match (`score >= 1.0` and `classify_decision == "valid"`, i.e., `title_similarity >= 0.85` plus matching authors and venue/journal), remaining in-flight tasks in Stage 1 are cancelled and **all Stage-2 databases are emitted as `skipped` with zero HTTP calls and zero quota spent**.
 3. **Stage 2 (Full-Width Fallback):**
    - Runs **only on Stage-1 misses** (~15–30% of citations) using the full `api_semaphore(A)`.
    - Protects `WoS Free` (50/day), `OpenAIRE Anon` (60/hr), and `Semantic Scholar Anon` (shared 429 pool) from being burned on easy citations while still putting them at the front of Stage 2 to rescue hard misses.

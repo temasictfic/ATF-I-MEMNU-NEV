@@ -45,8 +45,9 @@ class AppSettings(BaseModel):
     auto_scholar_after_verify: bool = True
     # When True, the verification orchestrator cancels still-pending Tier 1
     # verifiers as soon as one of them returns a saturated composite score
-    # (>= 1.0) with a plausible title. Off → every enabled DB is always
-    # queried, even when an early result already proves the citation.
+    # (>= 1.0) that classifies as "valid" (matching title, authors, and venue).
+    # Off → every enabled DB is always queried, even when an early result
+    # already proves the citation.
     strong_match_enabled: bool = True
     # When True, the verification orchestrator automatically orders enabled
     # databases based on configured API keys, polite-pool email, rate limits,
