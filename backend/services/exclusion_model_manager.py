@@ -22,8 +22,9 @@ whenever the NER pipeline is loaded, gracefully falling back to unprefixed text
 if NER is unavailable.
 
 Optimizations for desktop responsiveness:
-  - Length-sorted micro-batching (batch size 16) avoids padding short citations
-    to the longest citation in a PDF.
+  - Data-parallel CPU execution: `intra_op_num_threads=1` with `bs=1` across a
+    bounded worker pool eliminates both intra-op barrier contention on narrow
+    ModernBERT layers and batch padding / cross-sequence quantization drift.
   - Bounded in-memory LRU cache (4,096 entries) makes repeated lookups instant
     when switching PDFs or toggling settings.
   - Graceful degradation: when the model isn't present or fails to load,
@@ -61,7 +62,6 @@ EXCLUSION_CATEGORIES: tuple[str, ...] = (
 )
 
 _MAX_SEQ_LEN = 256
-_BATCH_SIZE = 16
 _CACHE_MAX_SIZE = 4096
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -102,11 +102,17 @@ def normalize_for_exclusion(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", cleaned).strip()
 
 
+def get_exclusion_worker_count() -> int:
+    """Return the data-parallel CPU worker count for `intra_op=1, bs=1` runs."""
+    return min(16, max(2, (os.cpu_count() or 4) // 2))
+
+
 def get_exclusion_executor() -> concurrent.futures.ThreadPoolExecutor:
     global _inference_executor
     if _inference_executor is None:
         _inference_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="exclusion-inference"
+            max_workers=get_exclusion_worker_count(),
+            thread_name_prefix="exclusion-inference",
         )
     return _inference_executor
 
@@ -153,17 +159,6 @@ def _softmax(x):
     return e / np.sum(e, axis=-1, keepdims=True)
 
 
-def _detect_ort_provider() -> str:
-    try:
-        import onnxruntime as ort
-
-        if "CUDAExecutionProvider" in ort.get_available_providers():
-            return "CUDAExecutionProvider"
-    except Exception:  # noqa: BLE001
-        pass
-    return "CPUExecutionProvider"
-
-
 class ExclusionClassifierPipeline:
     """Pure ONNX Runtime + tokenizers sequence classification pipeline."""
 
@@ -177,6 +172,8 @@ class ExclusionClassifierPipeline:
         default_threshold: float = 0.70,
         uses_citeparse_prefix: bool = False,
     ) -> None:
+        import numpy as np
+
         self.session = session
         self.tokenizer = tokenizer
         self.id2label = id2label
@@ -184,56 +181,45 @@ class ExclusionClassifierPipeline:
         self.default_threshold = float(default_threshold)
         self.uses_citeparse_prefix = bool(uses_citeparse_prefix)
         self._input_names = {i.name for i in session.get_inputs()}
+        self._np = np
+
+    def predict_one(self, normalized_text: str) -> dict[str, Any]:
+        """Classify a single normalized citation string at `bs=1` (zero padding)."""
+        if not normalized_text:
+            return {"category": "journal_article", "confidence": 0.0}
+
+        np = self._np
+        enc = self.tokenizer.encode(normalized_text)
+        if not enc.ids:
+            return {"category": "journal_article", "confidence": 0.0}
+
+        input_ids = np.from_dlpack(enc.ids_dlpack)[None, :]
+        attention_mask = np.from_dlpack(enc.attention_mask_dlpack)[None, :]
+
+        feeds: dict[str, Any] = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+        }
+        if "token_type_ids" in self._input_names:
+            feeds["token_type_ids"] = np.zeros_like(input_ids)
+
+        logits = self.session.run(None, feeds)[0][0]  # [num_labels]
+        probs = _softmax(logits / self.temperature)
+        pred_id = int(np.argmax(probs))
+        conf = float(probs[pred_id])
+        return {
+            "category": self.id2label.get(pred_id, "journal_article"),
+            "confidence": round(conf, 4),
+        }
 
     def predict_batch(self, normalized_texts: list[str]) -> list[dict[str, Any]]:
-        """Classify a list of normalized citation strings with length-sorted micro-batching."""
-        if not normalized_texts:
-            return []
-
-        import numpy as np
-
-        n = len(normalized_texts)
-        results: list[dict[str, Any]] = [
-            {"category": "journal_article", "confidence": 0.0}
-        ] * n
-
-        # Sort indices by length so micro-batches minimize wasted padding tokens
-        non_empty = [(i, t) for i, t in enumerate(normalized_texts) if t]
-        non_empty.sort(key=lambda pair: len(pair[1]))
-
-        for start in range(0, len(non_empty), _BATCH_SIZE):
-            chunk = non_empty[start : start + _BATCH_SIZE]
-            idxs = [c[0] for c in chunk]
-            batch_texts = [c[1] for c in chunk]
-
-            encs = self.tokenizer.encode_batch(batch_texts)
-            input_ids = np.array([e.ids for e in encs], dtype=np.int64)
-            attention_mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
-
-            feeds: dict[str, Any] = {
-                "input_ids": input_ids,
-                "attention_mask": attention_mask,
-            }
-            if "token_type_ids" in self._input_names:
-                feeds["token_type_ids"] = np.zeros_like(input_ids)
-
-            logits = self.session.run(None, feeds)[0]  # [B, num_labels]
-            probs = _softmax(logits / self.temperature)
-            pred_ids = np.argmax(probs, axis=-1)
-            confs = probs[np.arange(len(pred_ids)), pred_ids]
-
-            for orig_idx, lid, conf in zip(idxs, pred_ids, confs):
-                results[orig_idx] = {
-                    "category": self.id2label.get(int(lid), "journal_article"),
-                    "confidence": round(float(conf), 4),
-                }
-
-        return results
+        """Classify a list of normalized citation strings at `bs=1` (zero padding)."""
+        return [self.predict_one(t) for t in normalized_texts]
 
 
 def _load_pipeline_sync() -> ExclusionClassifierPipeline:
     import onnxruntime as ort
-    from tokenizers import Tokenizer
+    from tokenizers import Tokenizer, Truncation
 
     local_path = settings.exclusion_local_model_path
     if not local_path or not Path(local_path).exists():
@@ -256,7 +242,6 @@ def _load_pipeline_sync() -> ExclusionClassifierPipeline:
     if not id2label:
         raise RuntimeError(f"config.json has no id2label mapping in {path}")
 
-    pad_id = int(config.get("pad_token_id", 0))
     temperature = float(config.get("exclusion_temperature", 1.0))
     default_threshold = float(config.get("exclusion_default_threshold", 0.70))
     uses_citeparse_prefix = bool(config.get("exclusion_uses_citeparse_prefix", False))
@@ -264,35 +249,31 @@ def _load_pipeline_sync() -> ExclusionClassifierPipeline:
     tokenizer_path = path / "tokenizer.json"
     if not tokenizer_path.exists():
         raise RuntimeError(f"tokenizer.json missing in {path}")
-    tokenizer = Tokenizer.from_file(str(tokenizer_path))
-    pad_token = tokenizer.id_to_token(pad_id) or "<pad>"
-    tokenizer.enable_truncation(max_length=_MAX_SEQ_LEN)
-    tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
+    raw_tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    # Disable any padding baked into tokenizer.json so `encode()` is zero-pad.
+    raw_tokenizer.padding = None
+    raw_tokenizer.truncation = Truncation(max_length=_MAX_SEQ_LEN)
+    tokenizer = raw_tokenizer.compile()
 
-    provider = _detect_ort_provider()
-    providers = [provider, "CPUExecutionProvider"] if provider != "CPUExecutionProvider" else [provider]
-
+    # Narrow ModernBERT layers (hidden=384) scale much better with data-parallel
+    # `bs=1` CPU workers (`intra_op=1`) than with intra-op threading + padded batches.
     session_options = ort.SessionOptions()
-    # Use up to 4 intra-op threads on CPU so batched PDF classification stays snappy
-    cpu_threads = min(4, max(1, (os.cpu_count() or 2) // 2))
-    session_options.intra_op_num_threads = cpu_threads
+    session_options.intra_op_num_threads = 1
     session_options.inter_op_num_threads = 1
 
     logger.info(
-        "Loading ONNX exclusion classifier: %s (file=%s, providers=%s, threads=%d)",
+        "Loading ONNX exclusion classifier: %s (file=%s)",
         path,
         onnx_file.name,
-        providers,
-        cpu_threads,
     )
     session = ort.InferenceSession(
         str(onnx_file),
         sess_options=session_options,
-        providers=providers,
+        providers=["CPUExecutionProvider"],
     )
     logger.info(
-        "ONNX exclusion classifier loaded (provider=%s, T=%.3f, threshold=%.2f, prefix=%s)",
-        provider,
+        "ONNX exclusion classifier loaded (provider=CPUExecutionProvider, workers=%d, T=%.3f, threshold=%.2f, prefix=%s)",
+        get_exclusion_worker_count(),
         temperature,
         default_threshold,
         uses_citeparse_prefix,
@@ -373,15 +354,82 @@ async def reload_exclusion_pipeline(model_path: str | None = None) -> bool:
         return res is not None
 
 
+def _prepend_one_citeparse_prefix(ner_pipeline: Any, text: str) -> str:
+    try:
+        spans = ner_pipeline(text)
+        return f"{build_citeparse_prefix(spans)} {text}"
+    except Exception:  # noqa: BLE001
+        return text
+
+
 def _prepend_citeparse_prefixes(ner_pipeline: Any, texts: list[str]) -> list[str]:
-    out: list[str] = []
-    for text in texts:
-        try:
-            spans = ner_pipeline(text)
-            out.append(f"{build_citeparse_prefix(spans)} {text}")
-        except Exception:  # noqa: BLE001
-            out.append(text)
+    return [_prepend_one_citeparse_prefix(ner_pipeline, text) for text in texts]
+
+
+async def _prepend_citeparse_prefixes_async(
+    loop: asyncio.AbstractEventLoop,
+    ner_pipeline: Any,
+    texts: list[str],
+) -> list[str]:
+    """Build citeparse structural prefixes in parallel across CPU NER workers.
+
+    Uses LPT (longest-first) scheduling so long citations start immediately and
+    don't create tail stragglers, and serves already-cached NER spans inline.
+    """
+    from services import ner_model_manager
+
+    out = list(texts)
+    get_cached = getattr(ner_pipeline, "get_cached", None)
+    uncached: list[tuple[int, str]] = []
+
+    for idx, text in enumerate(texts):
+        if callable(get_cached):
+            cached_spans = get_cached(text)
+            if cached_spans is not None:
+                out[idx] = f"{build_citeparse_prefix(cached_spans)} {text}"
+                continue
+        uncached.append((idx, text))
+
+    if not uncached:
+        return out
+
+    # Longest-first (LPT) dispatch minimizes straggler tail latency across workers
+    uncached.sort(key=lambda pair: -len(pair[1]))
+    ner_executor = ner_model_manager.get_inference_executor()
+    prefixed = await asyncio.gather(
+        *(
+            loop.run_in_executor(ner_executor, _prepend_one_citeparse_prefix, ner_pipeline, txt)
+            for _, txt in uncached
+        )
+    )
+    for (idx, _), val in zip(uncached, prefixed):
+        out[idx] = val
     return out
+
+
+async def _predict_exclusion_async(
+    loop: asyncio.AbstractEventLoop,
+    pipeline: ExclusionClassifierPipeline,
+    model_inputs: list[str],
+) -> list[dict[str, Any]]:
+    """Run exclusion classification using data-parallel `bs=1` workers on CPU."""
+    executor = get_exclusion_executor()
+    if len(model_inputs) <= 1:
+        return await loop.run_in_executor(executor, pipeline.predict_batch, model_inputs)
+
+    indexed = sorted(enumerate(model_inputs), key=lambda pair: -len(pair[1]))
+    ordered_preds = await asyncio.gather(
+        *(
+            loop.run_in_executor(executor, pipeline.predict_one, txt)
+            for _, txt in indexed
+        )
+    )
+    preds: list[dict[str, Any]] = [
+        {"category": "journal_article", "confidence": 0.0}
+    ] * len(model_inputs)
+    for (idx, _), pred in zip(indexed, ordered_preds):
+        preds[idx] = pred
+    return preds
 
 
 async def classify_citation_texts(
@@ -436,17 +484,10 @@ async def classify_citation_texts(
         loop = asyncio.get_running_loop()
         model_inputs = unique_missing
         if use_prefix and ner_pipeline is not None:
-            from services import ner_model_manager
-
-            model_inputs = await loop.run_in_executor(
-                ner_model_manager.get_inference_executor(),
-                _prepend_citeparse_prefixes,
-                ner_pipeline,
-                unique_missing,
+            model_inputs = await _prepend_citeparse_prefixes_async(
+                loop, ner_pipeline, unique_missing
             )
-        preds = await loop.run_in_executor(
-            get_exclusion_executor(), pipeline.predict_batch, model_inputs
-        )
+        preds = await _predict_exclusion_async(loop, pipeline, model_inputs)
         with _cache_lock:
             for norm, pred in zip(unique_missing, preds):
                 computed[norm] = pred

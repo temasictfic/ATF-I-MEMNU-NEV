@@ -72,6 +72,58 @@ def test_real_onnx_classifier_predictions_and_cache() -> None:
     assert ready2 is True
     assert preds2 == preds
 
+    # Data-parallel classification must match sequential single-item predictions exactly
+    pipeline = emm._pipeline
+    assert pipeline is not None
+    for key, raw in samples.items():
+        norm = emm.normalize_for_exclusion(raw)
+        if pipeline.uses_citeparse_prefix:
+            from services import ner_model_manager as nmm
+
+            ner_pipe = asyncio.run(nmm.get_pipeline())
+            if ner_pipe is not None:
+                # Exclusion prefixing should have warmed the NER LRU cache for every citation
+                cached_spans = ner_pipe.get_cached(norm)
+                assert cached_spans is not None, f"NER cache not warmed for {key}"
+                norm = f"{emm.build_citeparse_prefix(cached_spans)} {norm}"
+        assert pipeline.predict_one(norm) == preds[key]
+
+
+@pytest.mark.skipif(not HAS_LOCAL_MODEL, reason="Local INT8 exclusion model not present")
+def test_exclusion_warms_ner_cache_for_extract_fields_ner(monkeypatch) -> None:
+    from services import ner_extractor, ner_model_manager as nmm
+
+    ner_dir = Path(__file__).resolve().parents[1] / "models" / "citation-ner-int8"
+    if not (ner_dir / "model_quantized.onnx").exists():
+        pytest.skip("Local INT8 NER model not present")
+
+    async def _run():
+        assert await nmm.reload_pipeline(str(ner_dir))
+        assert await emm.reload_exclusion_pipeline(str(MODEL_DIR))
+        ner_pipe = await nmm.get_pipeline()
+        assert ner_pipe is not None
+
+        raw = "Smith, J., & Doe, A. (2023). Deep learning in radiology. Nature Medicine, 29(4), 812-824."
+        ready, _ = await emm.classify_citation_texts({"s1": raw})
+        assert ready is True
+
+        # Spy on session.run: extract_fields_ner must hit the warmed NER cache with 0 model runs
+        orig_run = ner_pipe.session.run
+        run_calls = 0
+
+        def counting_run(*args, **kwargs):
+            nonlocal run_calls
+            run_calls += 1
+            return orig_run(*args, **kwargs)
+
+        monkeypatch.setattr(ner_pipe.session, "run", counting_run)
+        parsed = await ner_extractor.extract_fields_ner(raw)
+        assert parsed is not None
+        assert "deep learning in radiology" in parsed.title.lower()
+        assert run_calls == 0
+
+    asyncio.run(_run())
+
 
 def test_exclusion_api_and_settings_validation(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(app_config, "output_dir", str(tmp_path))

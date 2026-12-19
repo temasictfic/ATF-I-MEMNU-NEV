@@ -43,6 +43,14 @@ async def extract_fields_ner(raw_text: str) -> ParsedSource | None:
         return None
 
     try:
+        # Fast path: if NER spans are already cached (e.g. warmed during
+        # exclusion prefixing), map them inline without a thread-pool hop.
+        get_cached = getattr(pipeline, "get_cached", None)
+        if callable(get_cached):
+            cached_entities = get_cached(raw_text)
+            if cached_entities is not None:
+                return _extract_from_entities(cached_entities, raw_text)
+
         from services.ner_model_manager import get_inference_executor
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -63,8 +71,11 @@ def _extract(pipeline, raw_text: str) -> ParsedSource:
     Synchronous — always call via ``run_in_executor`` from async code so
     the CPU/GPU forward pass does not block the event loop.
     """
-    raw_entities = pipeline(raw_text)
+    return _extract_from_entities(pipeline(raw_text), raw_text)
 
+
+def _extract_from_entities(raw_entities: list[dict], raw_text: str) -> ParsedSource:
+    """Map aggregated NER entity spans into a ``ParsedSource``."""
     # Group entities by label, using original text offsets
     by_label: dict[str, list[dict]] = defaultdict(list)
     for ent in raw_entities:
