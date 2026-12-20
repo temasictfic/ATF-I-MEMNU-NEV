@@ -80,6 +80,8 @@ async def update_settings(patch: dict[str, Any]):
         merged_cats = normalize_exclusion_categories(previous.exclusion_categories)
         if "proceedings_article" not in incoming_cats and "conference" in incoming_cats:
             merged_cats["proceedings_article"] = bool(incoming_cats["conference"])
+        if "book" not in incoming_cats and "book_chapter" in incoming_cats:
+            merged_cats["book"] = bool(incoming_cats["book_chapter"])
         for k in EXCLUSION_CATEGORY_KEYS:
             if k in incoming_cats:
                 merged_cats[k] = bool(incoming_cats[k])

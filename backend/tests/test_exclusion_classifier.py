@@ -246,14 +246,16 @@ def test_exclusion_api_and_settings_validation(tmp_path: Path, monkeypatch) -> N
         assert "unknown_cat" not in s1["exclusion_categories"]
         assert s1["exclusion_non_doi_url_enabled"] is False
 
-        # Legacy `conference` key in a stale patch migrates cleanly to `proceedings_article`
+        # Legacy `conference` and `book_chapter` keys in a stale patch migrate cleanly
         s2 = client.put(
             "/api/settings",
             headers=headers,
-            json={"exclusion_categories": {"conference": True}},
+            json={"exclusion_categories": {"conference": True, "book_chapter": False}},
         ).json()
         assert s2["exclusion_categories"]["proceedings_article"] is True
+        assert s2["exclusion_categories"]["book"] is False
         assert "conference" not in s2["exclusion_categories"]
+        assert "book_chapter" not in s2["exclusion_categories"]
 
         # Classify endpoint returns clean shape
         res = client.post(
