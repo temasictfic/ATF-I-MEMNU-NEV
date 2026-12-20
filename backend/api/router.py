@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from services.exclusion_model_manager import (
     is_exclusion_loading,
     is_exclusion_model_ready,
+    is_exclusion_preload_complete,
 )
 from services.ner_model_manager import (
     get_load_error,
@@ -43,14 +44,20 @@ async def ready():
     done, 503 while it is still loading. The caller can surface the
     state to the user.
     """
+    excl_ready = (not app_config.exclusion_model_enabled) or is_exclusion_preload_complete()
     excl_state = (
         "disabled"
         if not app_config.exclusion_model_enabled
-        else ("loaded" if is_exclusion_model_ready() else ("loading" if is_exclusion_loading() else "unavailable"))
+        else (
+            "loaded"
+            if is_exclusion_model_ready()
+            else ("loading" if is_exclusion_loading() or not excl_ready else "unavailable")
+        )
     )
-    if not app_config.ner_enabled:
-        return {"status": "ready", "ner": "disabled", "exclusion_model": excl_state}
-    if is_preload_complete():
+    ner_ready = (not app_config.ner_enabled) or is_preload_complete()
+    if ner_ready and excl_ready:
+        if not app_config.ner_enabled:
+            return {"status": "ready", "ner": "disabled", "exclusion_model": excl_state}
         if is_model_ready():
             return {"status": "ready", "ner": "loaded", "exclusion_model": excl_state}
         return {
@@ -59,11 +66,16 @@ async def ready():
             "error": get_load_error() or "unknown",
             "exclusion_model": excl_state,
         }
+    ner_state = (
+        "disabled"
+        if not app_config.ner_enabled
+        else ("loaded" if is_model_ready() else ("loading" if is_loading() else "pending"))
+    )
     return JSONResponse(
         status_code=503,
         content={
             "status": "initializing",
-            "ner": "loading" if is_loading() else "pending",
+            "ner": ner_state,
             "exclusion_model": excl_state,
         },
     )

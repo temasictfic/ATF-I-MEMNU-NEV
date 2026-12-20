@@ -266,3 +266,23 @@ def test_exclusion_api_and_settings_validation(tmp_path: Path, monkeypatch) -> N
         assert res.status_code == 200
         cdata = res.json()
         assert "ready" in cdata and "predictions" in cdata
+
+
+def test_ready_endpoint_waits_for_exclusion_preload(monkeypatch) -> None:
+    from api import router as api_router_mod
+
+    monkeypatch.setattr(app_config, "ner_enabled", False)
+    monkeypatch.setattr(app_config, "exclusion_model_enabled", True)
+    monkeypatch.setattr(api_router_mod, "is_exclusion_preload_complete", lambda: False)
+    monkeypatch.setattr(api_router_mod, "is_exclusion_model_ready", lambda: False)
+    monkeypatch.setattr(api_router_mod, "is_exclusion_loading", lambda: True)
+
+    resp_loading = asyncio.run(api_router_mod.ready())
+    assert getattr(resp_loading, "status_code", 200) == 503
+
+    monkeypatch.setattr(api_router_mod, "is_exclusion_preload_complete", lambda: True)
+    monkeypatch.setattr(api_router_mod, "is_exclusion_model_ready", lambda: True)
+    monkeypatch.setattr(api_router_mod, "is_exclusion_loading", lambda: False)
+
+    resp_ready = asyncio.run(api_router_mod.ready())
+    assert resp_ready == {"status": "ready", "ner": "disabled", "exclusion_model": "loaded"}

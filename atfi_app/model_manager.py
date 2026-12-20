@@ -165,7 +165,9 @@ class ModelManager:
         with self._lock:
             if self._thread and self._thread.is_alive():
                 return
-            self._thread = threading.Thread(target=self._ensure, name="model-download", daemon=True)
+            self._thread = threading.Thread(
+                target=self._ensure, name=f"model-download-{self.name}", daemon=True
+            )
             self._thread.start()
 
     def _ensure(self) -> None:

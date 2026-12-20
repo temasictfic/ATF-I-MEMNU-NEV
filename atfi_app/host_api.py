@@ -91,11 +91,13 @@ class HostServices:
         session: SessionStore,
         updater: Updater,
         model: ModelManager,
+        exclusion_model: ModelManager | None = None,
     ) -> None:
         self.platform = platform
         self.session = session
         self.updater = updater
         self.model = model
+        self.exclusion_model = exclusion_model
         self._methods: dict[str, Callable[..., Any]] = {
             "selectDirectory": self.select_directory,
             "selectPdfs": self.select_pdfs,
@@ -114,7 +116,8 @@ class HostServices:
             "installUpdate": self.install_update,
             "getUpdateState": self.updater.state,
             "getModelStatus": self.model.status,
-            "retryModelDownload": self.model.retry,
+            "getExclusionModelStatus": self.get_exclusion_model_status,
+            "retryModelDownload": self.retry_model_download,
             "webview.create": self.platform.webview_create,
             "webview.destroy": self.platform.webview_destroy,
             "webview.setBounds": self.platform.webview_set_bounds,
@@ -274,6 +277,16 @@ class HostServices:
     def clear_scholar_session(self) -> dict[str, bool]:
         self.platform.clear_scholar_session()
         return {"ok": True}
+
+    def get_exclusion_model_status(self) -> dict[str, Any]:
+        if self.exclusion_model is None:
+            return {"state": "missing"}
+        return self.exclusion_model.status()
+
+    def retry_model_download(self) -> None:
+        self.model.retry()
+        if self.exclusion_model is not None:
+            self.exclusion_model.retry()
 
     def install_update(self) -> None:
         if self.updater.schedule_install_on_quit(relaunch=True):

@@ -640,3 +640,35 @@ def test_fetch_text_conditional_closes_304_http_error(monkeypatch: pytest.Monkey
     assert etag == '"v9"'
     assert lm is None
     assert closed is True
+
+
+def test_host_services_exclusion_model_status_and_retry(tmp_path: Path) -> None:
+    from atfi_app.host_api import HostServices
+    from atfi_app.platform_base import DevBrowserPlatform
+    from atfi_app.session_store import SessionStore
+    from atfi_app.updater import Updater
+
+    class _FakeModel:
+        def __init__(self, state: dict[str, Any]) -> None:
+            self._state = state
+            self.retried = 0
+
+        def status(self) -> dict[str, Any]:
+            return dict(self._state)
+
+        def retry(self) -> None:
+            self.retried += 1
+
+    ner = _FakeModel({"state": "ready"})
+    excl = _FakeModel({"state": "downloading", "percent": 42.0})
+    services = HostServices(
+        DevBrowserPlatform(),
+        session=SessionStore(tmp_path / "session.json"),
+        updater=Updater(RecordingEvents(), tmp_path / "updates", enabled=False),  # type: ignore[arg-type]
+        model=ner,  # type: ignore[arg-type]
+        exclusion_model=excl,  # type: ignore[arg-type]
+    )
+    assert services.dispatch("getExclusionModelStatus", []) == {"state": "downloading", "percent": 42.0}
+    services.dispatch("retryModelDownload", [])
+    assert ner.retried == 1
+    assert excl.retried == 1

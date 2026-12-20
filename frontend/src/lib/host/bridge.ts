@@ -183,6 +183,7 @@ export const hostAPI = {
 
   // ---- NER & Exclusion models (downloaded once per machine) ---------------
   getModelStatus: (): Promise<ModelStatus> => rpc('getModelStatus'),
+  getExclusionModelStatus: (): Promise<ModelStatus> => rpc('getExclusionModelStatus'),
   onModelStatus: (cb: (status: ModelStatus) => void) => onHostEvent('model:status', cb),
   retryModelDownload: (): void => notify('retryModelDownload'),
   onExclusionModelStatus: (cb: (status: ModelStatus) => void) =>

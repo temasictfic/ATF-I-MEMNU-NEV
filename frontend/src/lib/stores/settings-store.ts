@@ -182,6 +182,7 @@ function _debouncedSave(
 
 let _exclusionReloadSeq = 0
 let _exclusionEventBound = false
+let _exclusionStatusPollTimer: ReturnType<typeof setTimeout> | null = null
 const _mlInFlightPromises = new Map<string, Promise<void>>()
 
 // Runs a granular database operation: surfaces save status flashes and
@@ -348,12 +349,30 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
 
   refreshExclusionModelStatus: async () => {
     try {
-      const st = await api.getExclusionStatus()
+      const [st, hostSt] = await Promise.all([
+        api.getExclusionStatus(),
+        hostAPI.getExclusionModelStatus().catch(() => null),
+      ])
+      const hostDownloading = hostSt?.state === 'downloading' || hostSt?.state === 'verifying'
+      const hostError = hostSt?.state === 'error' ? (hostSt.message ?? 'download_failed') : null
+      const loading = !st.ready && (st.loading || hostDownloading)
       set({
         mlExclusionReady: st.ready,
-        mlExclusionLoading: st.loading,
-        mlExclusionError: st.error,
+        mlExclusionLoading: loading,
+        mlExclusionError: st.ready ? null : (hostError ?? st.error),
       })
+      if (_exclusionStatusPollTimer) {
+        clearTimeout(_exclusionStatusPollTimer)
+        _exclusionStatusPollTimer = null
+      }
+      // If the backend is actively loading the ONNX pipeline in memory (no host
+      // download event will fire), re-poll briefly until preload settles.
+      if (!st.ready && st.loading) {
+        _exclusionStatusPollTimer = setTimeout(() => {
+          _exclusionStatusPollTimer = null
+          void get().refreshExclusionModelStatus()
+        }, 500)
+      }
     } catch {
       // Backend might still be warming up; keep current state.
     }

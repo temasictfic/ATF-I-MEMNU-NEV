@@ -127,7 +127,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     from .host_api import HostServices, build_router
 
-    services = HostServices(platform, session=session, updater=updater, model=model)
+    services = HostServices(
+        platform,
+        session=session,
+        updater=updater,
+        model=model,
+        exclusion_model=exclusion_model,
+    )
 
     host_holder: dict[str, BackendHost] = {}
 
