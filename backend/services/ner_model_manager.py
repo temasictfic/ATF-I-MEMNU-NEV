@@ -87,12 +87,64 @@ def is_preload_complete() -> bool:
     return _preload_complete
 
 
-def _softmax(x):
-    import numpy as np
+def _softmax(x, np=None):
+    if np is None:
+        import numpy as np
 
     x_max = np.max(x, axis=-1, keepdims=True)
     e = np.exp(x - x_max)
     return e / np.sum(e, axis=-1, keepdims=True)
+
+
+def _merge_multibyte_labels(labels: list[str]) -> str:
+    """Resolve BIO labels across BPE sub-tokens of a single UTF-8 character.
+
+    Byte-level BPE splits multi-byte characters (such as Turkish ``İ``, ``Ş``,
+    ``Ç``, ``Ğ``) across 2+ tokens, and models typically predict ``B-*`` on the
+    leading byte token and ``I-*`` on trailing byte(s). Prefer the first ``B-*``
+    tag, then the first non-``O`` tag, else ``"O"``.
+    """
+    for lbl in labels:
+        if lbl.startswith("B-"):
+            return lbl
+    for lbl in labels:
+        if lbl != "O":
+            return lbl
+    return "O"
+
+
+def _find_case_insensitive_span(
+    text: str, piece: str, start_cursor: int, search_end: int
+) -> tuple[int, int] | None:
+    """Locate ``piece`` case-insensitively in ``text[start_cursor:search_end]``.
+
+    Operates only on the bounded window and preserves exact ``text`` offsets
+    even when casefolding changes string length (e.g. Turkish ``İ`` → ``i\\u0307``).
+    """
+    piece_cf = piece.casefold()
+    if not piece_cf:
+        return None
+    window = text[start_cursor:search_end]
+    window_cf = window.casefold()
+    if len(window_cf) == len(window):
+        rel = window_cf.find(piece_cf)
+        if rel == -1:
+            return None
+        return start_cursor + rel, start_cursor + rel + len(piece_cf)
+
+    cf_parts: list[str] = []
+    cf_to_orig: list[int] = []
+    for offset, ch in enumerate(window):
+        folded = ch.casefold()
+        cf_parts.append(folded)
+        orig_idx = start_cursor + offset
+        cf_to_orig.extend([orig_idx] * len(folded))
+    folded_window = "".join(cf_parts)
+    rel = folded_window.find(piece_cf)
+    if rel == -1:
+        return None
+    end_cf = rel + len(piece_cf)
+    return cf_to_orig[rel], cf_to_orig[end_cf - 1] + 1
 
 
 class NerPipeline:
@@ -167,7 +219,7 @@ class NerPipeline:
             feeds["token_type_ids"] = np.zeros_like(input_ids)
 
         logits = self.session.run(None, feeds)[0]  # [1, seq, num_labels]
-        probs = _softmax(logits[0])  # [seq, num_labels]
+        probs = _softmax(logits[0], np)  # [seq, num_labels]
         label_ids = np.argmax(probs, axis=-1)  # [seq]
         scores = probs[np.arange(len(label_ids)), label_ids]  # [seq]
 
@@ -192,27 +244,43 @@ class NerPipeline:
         stream = self.tokenizer.decode_stream(skip_special_tokens=True)
         cursor = 0
         text_len = len(text)
+        pending_labels: list[str] = []
+        pending_scores: list[float] = []
         for tid, label_id, score in zip(enc.ids, label_ids, scores):
-            if int(tid) in self._special_ids:
+            tid_int = int(tid)
+            if tid_int in self._special_ids:
                 continue
-            piece = stream.step(int(tid))
+            label = self.id2label[int(label_id)]
+            score_f = float(score)
+            piece = stream.step(tid_int)
             if not piece:
+                pending_labels.append(label)
+                pending_scores.append(score_f)
                 continue
+
+            if pending_labels:
+                pending_labels.append(label)
+                pending_scores.append(score_f)
+                label = _merge_multibyte_labels(pending_labels)
+                score_f = sum(pending_scores) / len(pending_scores)
+                pending_labels.clear()
+                pending_scores.clear()
+
             if text.startswith(piece, cursor):
                 start = cursor
                 end = cursor + len(piece)
                 cursor = end
             else:
-                idx = text.find(piece, cursor)
-                if idx != -1 and idx - cursor <= 16:
+                search_end = min(text_len, cursor + 16 + len(piece))
+                idx = text.find(piece, cursor, search_end)
+                if idx != -1:
                     start = idx
                     end = idx + len(piece)
                     cursor = end
                 else:
-                    idx_ci = text.lower().find(piece.lower(), cursor)
-                    if idx_ci != -1 and idx_ci - cursor <= 16:
-                        start = idx_ci
-                        end = idx_ci + len(piece)
+                    matched = _find_case_insensitive_span(text, piece, cursor, search_end)
+                    if matched is not None:
+                        start, end = matched
                         cursor = end
                     else:
                         start = cursor
@@ -220,8 +288,8 @@ class NerPipeline:
                         cursor = end
             if start < end:
                 tokens.append({
-                    "label": self.id2label[int(label_id)],
-                    "score": float(score),
+                    "label": label,
+                    "score": score_f,
                     "start": start,
                     "end": end,
                 })

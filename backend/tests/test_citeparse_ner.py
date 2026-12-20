@@ -202,3 +202,124 @@ def test_live_citeparse_concurrent_parity_and_cache() -> None:
     # All items should now be warm in cache
     for s, expected in zip(samples, seq):
         assert pipe.get_cached(s) == expected
+
+
+def test_decode_token_spans_preserves_multibyte_leading_b_tag() -> None:
+    import numpy as np
+    from services.ner_model_manager import NerPipeline, _aggregate_simple
+
+    class _FakeInput:
+        name = "input_ids"
+
+    class _FakeEnc:
+        # Tokens: 10="Ali", 11=", ", 12=first byte of 'Ş' (None), 13=second byte ('Ş'), 14="ahin"
+        ids = [10, 11, 12, 13, 14]
+
+    class _FakeDecodeStream:
+        _pieces = {10: "Ali", 11: ", ", 12: None, 13: "Ş", 14: "ahin"}
+
+        def step(self, tid: int) -> str | None:
+            return self._pieces[tid]
+
+    class _FakeTokenizer:
+        added_tokens: dict[int, object] = {}
+
+        def decode_stream(self, skip_special_tokens: bool = True):
+            return _FakeDecodeStream()
+
+    class _FakeSession:
+        def get_inputs(self):
+            return [_FakeInput()]
+
+    # Model predicts B-AUTHOR on leading byte (tid=12) and I-AUTHOR on trailing byte (tid=13).
+    # Without preserving the leading byte's B-AUTHOR, tid=13 would stay I-AUTHOR and merge
+    # across the comma separator if token 11 were absent or same-entity.
+    id2label = {0: "O", 1: "B-AUTHOR", 2: "I-AUTHOR"}
+    pipe = NerPipeline(_FakeSession(), _FakeTokenizer(), id2label)
+    text = "Ali, Şahin"
+    # Give token 11 a non-O? Better: test direct B-AUTHOR boundary right after "Ali" with ", " as O
+    # AND test back-to-back B-AUTHOR without O between them (e.g. "Ali" + "Şahin" separated by "; ").
+    label_ids = np.array([1, 0, 1, 2, 2], dtype=np.int64)
+    scores = np.array([0.9, 0.99, 0.8, 1.0, 0.95], dtype=np.float32)
+    tokens = pipe._decode_token_spans(_FakeEnc(), label_ids, scores, text)
+    sh_tok = [t for t in tokens if text[t["start"] : t["end"]] == "Ş"][0]
+    assert sh_tok["label"] == "B-AUTHOR"
+    assert sh_tok["score"] == pytest.approx(0.9)
+
+    # Back-to-back same-type entities separated by non-whitespace punctuation (e.g. "; ")
+    # where the comma token wasn't emitted: B-AUTHOR on 'Ş' must start a distinct span.
+    class _FakeEncAdjacent:
+        ids = [10, 12, 13, 14]
+
+    tokens_adj = pipe._decode_token_spans(
+        _FakeEncAdjacent(),
+        np.array([1, 1, 2, 2], dtype=np.int64),
+        np.array([0.9, 0.8, 1.0, 0.95], dtype=np.float32),
+        text,
+    )
+    merged = _aggregate_simple(tokens_adj, text=text)
+    assert len(merged) == 2
+    assert text[merged[0]["start"] : merged[0]["end"]] == "Ali"
+    assert text[merged[1]["start"] : merged[1]["end"]] == "Şahin"
+
+
+def test_decode_token_spans_case_insensitive_fallback_handles_turkish_dotted_i() -> None:
+    import numpy as np
+    from services.ner_model_manager import NerPipeline
+
+    class _FakeInput:
+        name = "input_ids"
+
+    class _FakeEnc:
+        # Simulate tokenizer emitting lowercased pieces after a Turkish 'İ'
+        ids = [1, 2, 3]
+
+    class _FakeDecodeStream:
+        _pieces = {1: "İstanbul", 2: " ", 3: "smith"}
+
+        def step(self, tid: int) -> str | None:
+            return self._pieces[tid]
+
+    class _FakeTokenizer:
+        added_tokens: dict[int, object] = {}
+
+        def decode_stream(self, skip_special_tokens: bool = True):
+            return _FakeDecodeStream()
+
+    class _FakeSession:
+        def get_inputs(self):
+            return [_FakeInput()]
+
+    pipe = NerPipeline(_FakeSession(), _FakeTokenizer(), {0: "O", 1: "B-AUTHOR"})
+    text = "İstanbul Smith"
+    tokens = pipe._decode_token_spans(
+        _FakeEnc(),
+        np.array([1, 0, 1], dtype=np.int64),
+        np.array([0.95, 0.99, 0.95], dtype=np.float32),
+        text,
+    )
+    assert text[tokens[-1]["start"] : tokens[-1]["end"]] == "Smith"
+
+    # Also test when 'İ' is *inside* the bounded case-insensitive window itself
+    class _FakeEncInside:
+        ids = [1]
+
+    class _FakeDecodeStreamInside:
+        def step(self, tid: int) -> str | None:
+            return "smith"
+
+    class _FakeTokenizerInside:
+        added_tokens: dict[int, object] = {}
+
+        def decode_stream(self, skip_special_tokens: bool = True):
+            return _FakeDecodeStreamInside()
+
+    pipe2 = NerPipeline(_FakeSession(), _FakeTokenizerInside(), {0: "O", 1: "B-AUTHOR"})
+    text2 = "İ. Smith"
+    tokens2 = pipe2._decode_token_spans(
+        _FakeEncInside(),
+        np.array([1], dtype=np.int64),
+        np.array([0.95], dtype=np.float32),
+        text2,
+    )
+    assert text2[tokens2[0]["start"] : tokens2[0]["end"]] == "Smith"
