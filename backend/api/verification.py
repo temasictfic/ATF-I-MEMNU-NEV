@@ -421,6 +421,7 @@ class ScholarCandidate(BaseModel):
     authors: list[str] = []
     year: int | None = None
     doi: str | None = None
+    journal: str = ""
     url: str = ""
     apa_citation: str = ""
     scraped_truncated: bool = False
@@ -450,6 +451,7 @@ async def score_scholar(request: ScoreScholarRequest):
         score_match,
     )
     from services.ner_extractor import extract_fields_ner
+    from services.settings_store import get_current_settings
     from services.source_extractor import extract_source_fields
 
     # request.source_text is the title-only search query used to hit Scholar.
@@ -471,8 +473,16 @@ async def score_scholar(request: ScoreScholarRequest):
 
     scholar_matches: list[MatchResult] = []
     search_url = build_search_url("Google Scholar", request.source_text[:200])
+    strong_match_enabled = bool(get_current_settings().strong_match_enabled)
 
-    for cand in request.candidates:
+    # Evaluate APA-enriched candidate(s) first so strong-match early exit can
+    # short-circuit immediately on the richest candidate without scoring the rest.
+    ordered_candidates = sorted(
+        request.candidates,
+        key=lambda c: 0 if c.apa_citation else 1,
+    )
+
+    for cand in ordered_candidates:
         # If we have an APA citation from Scholar's "Cite" dialog, run it
         # through the same NER extractor used on source sources. Scraped
         # Scholar fields truncate title/authors ("J Smith, A Jones…"); the
@@ -483,7 +493,7 @@ async def score_scholar(request: ScoreScholarRequest):
         authors = cand.authors
         year = cand.year
         doi = cand.doi
-        journal = ""
+        journal = cand.journal or ""
         # Bibliographic extras only land when the APA "Cite" string is
         # present and NER hits its confidence floor — otherwise leave them
         # empty (matches the `journal = ""` fallback above).
@@ -536,12 +546,21 @@ async def score_scholar(request: ScoreScholarRequest):
             "isbn": isbn,
         })
         scholar_matches.append(match)
+        if strong_match_enabled and match.score >= 1.0 and classify_decision(parsed, match) == "valid":
+            break
 
     # Merge into existing results (hydrate from disk cache if needed)
     await _ensure_results_hydrated(request.pdf_id)
     existing = verify_results.get(request.pdf_id, {}).get(request.source_id)
     if existing is None:
-        return {"updated": False, "result": None}
+        return {
+            "updated": False,
+            "best_match_changed": False,
+            "candidates_count": len(request.candidates),
+            "decision_tag": None,
+            "previous_decision_tag": None,
+            "result": None,
+        }
 
     # Always record that Google Scholar was searched, even if it returned
     # nothing — users need to see the GS link under DATABASE RESULTS.
@@ -549,6 +568,7 @@ async def score_scholar(request: ScoreScholarRequest):
         existing.databases_searched.append("Google Scholar")
 
     previous_best = existing.best_match
+    previous_decision = existing.decision_tag_override or existing.decision_tag
     if scholar_matches:
         # Keep only the best Scholar candidate, mirroring how every other
         # verifier returns a single MatchResult. Replace any prior Scholar
@@ -561,7 +581,8 @@ async def score_scholar(request: ScoreScholarRequest):
 
     # Re-determine status/tags/decision only when best_match actually changed
     # so an empty or non-winning Scholar run does not clobber a manual override.
-    if existing.best_match is not previous_best:
+    best_match_changed = existing.best_match is not previous_best
+    if best_match_changed:
         status, problem_tags = determine_verification_status(
             parsed, existing.best_match
         )
@@ -604,7 +625,12 @@ async def score_scholar(request: ScoreScholarRequest):
         "low": low,
     })
 
+    effective_decision = existing.decision_tag_override or existing.decision_tag
     return {
-        "updated": True,
+        "updated": best_match_changed,
+        "best_match_changed": best_match_changed,
+        "candidates_count": len(request.candidates),
+        "decision_tag": effective_decision,
+        "previous_decision_tag": previous_decision,
         "result": existing.model_dump(),
     }
