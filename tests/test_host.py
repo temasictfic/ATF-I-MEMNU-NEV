@@ -199,6 +199,20 @@ def test_cleanup_old_installers(tmp_path: Path, server) -> None:
     assert other.exists()
 
 
+def test_cleanup_old_installers_handles_iterdir_oserror(tmp_path: Path, server, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, base = server
+    events = RecordingEvents()
+    up = _updater(tmp_path, base, events, current="3.4.0")
+    updates = tmp_path / "updates"
+    updates.mkdir()
+
+    def _boom(self: Path):
+        raise PermissionError("locked by AV")
+
+    monkeypatch.setattr(Path, "iterdir", _boom)
+    assert up.cleanup_old_installers() == 0
+
+
 # --------------------------------------------------------------------------
 # Model manager
 # --------------------------------------------------------------------------

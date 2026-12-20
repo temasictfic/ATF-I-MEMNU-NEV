@@ -153,10 +153,15 @@ class Updater:
 
     def cleanup_old_installers(self) -> int:
         """Delete already-applied (<= current version) installer files from download_dir."""
-        if not self._dir.is_dir():
+        try:
+            if not self._dir.is_dir():
+                return 0
+            entries = list(self._dir.iterdir())
+        except OSError as exc:
+            logger.debug("Could not scan updates dir %s: %s", self._dir, exc)
             return 0
         removed = 0
-        for entry in self._dir.iterdir():
+        for entry in entries:
             if not entry.is_file():
                 continue
             m = _SETUP_FILE_RE.match(entry.name)
