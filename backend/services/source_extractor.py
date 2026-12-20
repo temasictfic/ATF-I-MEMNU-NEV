@@ -85,7 +85,7 @@ async def extract_source_fields(raw_text: str, *, already_clean: bool = False) -
     # text (the verification pipeline, the UI's displayed text) pass
     # already_clean=True.
     cleaned_text = raw_text if already_clean else strip_source_noise(raw_text)
-    cleaned_text = normalize_citation_spacing(cleaned_text)
+    cleaned_text = re.sub(r"\s+", " ", normalize_citation_spacing(cleaned_text)).strip()
 
     ner_result = await extract_fields_ner(cleaned_text)
     if ner_result is not None and ner_result.parse_confidence >= LOW_PARSE_CONFIDENCE_THRESHOLD:

@@ -95,9 +95,14 @@ def build_citeparse_prefix(spans: list[dict[str, Any]]) -> str:
     return "[" + " ".join(flags) + "]"
 
 
-def normalize_for_exclusion(text: str) -> str:
-    """Apply the exact same cleaning used during training."""
-    cleaned = strip_source_noise(text or "")
+def normalize_for_exclusion(text: str, *, already_clean: bool = False) -> str:
+    """Apply the exact same cleaning used during training.
+
+    When ``already_clean`` is True (caller already ran ``strip_source_noise``
+    once, e.g. UI ``verifyTexts``), skip ``strip_source_noise`` so non-idempotent
+    leading-number patterns (like ``"3-D printing"``) are never stripped twice.
+    """
+    cleaned = (text or "") if already_clean else strip_source_noise(text or "")
     cleaned = normalize_citation_spacing(cleaned)
     return _WHITESPACE_RE.sub(" ", cleaned).strip()
 
@@ -151,8 +156,9 @@ def get_exclusion_model_info() -> dict[str, Any]:
     }
 
 
-def _softmax(x):
-    import numpy as np
+def _softmax(x, np=None):
+    if np is None:
+        import numpy as np
 
     x_max = np.max(x, axis=-1, keepdims=True)
     e = np.exp(x - x_max)
@@ -204,7 +210,7 @@ class ExclusionClassifierPipeline:
             feeds["token_type_ids"] = np.zeros_like(input_ids)
 
         logits = self.session.run(None, feeds)[0][0]  # [num_labels]
-        probs = _softmax(logits / self.temperature)
+        probs = _softmax(logits / self.temperature, np)
         pred_id = int(np.argmax(probs))
         conf = float(probs[pred_id])
         return {
@@ -354,31 +360,29 @@ async def reload_exclusion_pipeline(model_path: str | None = None) -> bool:
         return res is not None
 
 
-def _prepend_one_citeparse_prefix(ner_pipeline: Any, text: str) -> str:
+def _prepend_one_citeparse_prefix(ner_pipeline: Any, text: str) -> tuple[bool, str]:
     try:
         spans = ner_pipeline(text)
-        return f"{build_citeparse_prefix(spans)} {text}"
+        return True, f"{build_citeparse_prefix(spans)} {text}"
     except Exception:  # noqa: BLE001
-        return text
-
-
-def _prepend_citeparse_prefixes(ner_pipeline: Any, texts: list[str]) -> list[str]:
-    return [_prepend_one_citeparse_prefix(ner_pipeline, text) for text in texts]
+        return False, text
 
 
 async def _prepend_citeparse_prefixes_async(
     loop: asyncio.AbstractEventLoop,
     ner_pipeline: Any,
     texts: list[str],
-) -> list[str]:
+) -> list[tuple[bool, str]]:
     """Build citeparse structural prefixes in parallel across CPU NER workers.
 
     Uses LPT (longest-first) scheduling so long citations start immediately and
     don't create tail stragglers, and serves already-cached NER spans inline.
+    Returns ``(did_prefix, model_input)`` per item so transient NER errors
+    never poison the prefixed prediction cache.
     """
     from services import ner_model_manager
 
-    out = list(texts)
+    out: list[tuple[bool, str]] = [(False, text) for text in texts]
     get_cached = getattr(ner_pipeline, "get_cached", None)
     uncached: list[tuple[int, str]] = []
 
@@ -386,7 +390,7 @@ async def _prepend_citeparse_prefixes_async(
         if callable(get_cached):
             cached_spans = get_cached(text)
             if cached_spans is not None:
-                out[idx] = f"{build_citeparse_prefix(cached_spans)} {text}"
+                out[idx] = (True, f"{build_citeparse_prefix(cached_spans)} {text}")
                 continue
         uncached.append((idx, text))
 
@@ -434,6 +438,8 @@ async def _predict_exclusion_async(
 
 async def classify_citation_texts(
     keyed_texts: dict[str, str],
+    *,
+    already_clean: bool = False,
 ) -> tuple[bool, dict[str, dict[str, Any]]]:
     """Classify a dict of `{key: raw_text}` using LRU cache + batched ONNX inference.
 
@@ -465,7 +471,7 @@ async def classify_citation_texts(
 
     with _cache_lock:
         for k, raw in keyed_texts.items():
-            norm = normalize_for_exclusion(raw)
+            norm = normalize_for_exclusion(raw, already_clean=already_clean)
             normalized_by_key[k] = norm
             if not norm:
                 hits[k] = {"category": "journal_article", "confidence": 0.0}
@@ -482,16 +488,20 @@ async def classify_citation_texts(
     computed: dict[str, dict[str, Any]] = {}
     if unique_missing:
         loop = asyncio.get_running_loop()
-        model_inputs = unique_missing
         if use_prefix and ner_pipeline is not None:
-            model_inputs = await _prepend_citeparse_prefixes_async(
+            prefix_results = await _prepend_citeparse_prefixes_async(
                 loop, ner_pipeline, unique_missing
             )
+            did_prefixes = [flag for flag, _ in prefix_results]
+            model_inputs = [txt for _, txt in prefix_results]
+        else:
+            did_prefixes = [False] * len(unique_missing)
+            model_inputs = unique_missing
         preds = await _predict_exclusion_async(loop, pipeline, model_inputs)
         with _cache_lock:
-            for norm, pred in zip(unique_missing, preds):
+            for norm, did_prefix, pred in zip(unique_missing, did_prefixes, preds):
                 computed[norm] = pred
-                cache_key = (use_prefix, norm)
+                cache_key = (did_prefix, norm)
                 _prediction_cache[cache_key] = pred
                 _prediction_cache.move_to_end(cache_key)
                 while len(_prediction_cache) > _CACHE_MAX_SIZE:

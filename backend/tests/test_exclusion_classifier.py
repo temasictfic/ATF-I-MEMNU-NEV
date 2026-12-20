@@ -21,6 +21,72 @@ def test_normalize_for_exclusion_strips_numbering_and_whitespace() -> None:
     assert norm == "Smith, J. (2022). Title. Journal, 10(2), 1-15."
 
 
+def test_normalize_for_exclusion_already_clean_preserves_leading_number_dash() -> None:
+    # Already sanitized text starting with "3-D" must not have "3-" stripped again
+    cleaned = "3-D   printing in medicine.\nJournal of Bio, 2023."
+    assert emm.normalize_for_exclusion(cleaned, already_clean=True) == (
+        "3-D printing in medicine. Journal of Bio, 2023."
+    )
+
+
+def test_ner_prefix_failure_does_not_poison_prefixed_cache(monkeypatch) -> None:
+    from services import ner_model_manager as nmm
+
+    class _FakeExclPipeline:
+        uses_citeparse_prefix = True
+
+        def __init__(self) -> None:
+            self.seen_inputs: list[str] = []
+
+        def predict_one(self, text: str):
+            self.seen_inputs.append(text)
+            if text.startswith("["):
+                return {"category": "journal_article", "confidence": 0.99}
+            return {"category": "report_other", "confidence": 0.55}
+
+        def predict_batch(self, texts: list[str]):
+            return [self.predict_one(t) for t in texts]
+
+    fail_ner = True
+
+    def fake_ner(text: str):
+        if fail_ner:
+            raise RuntimeError("transient NER error")
+        return [{"entity_group": "VOLUME", "score": 0.9, "start": 0, "end": 1}]
+
+    fake_excl = _FakeExclPipeline()
+
+    async def _get_excl():
+        return fake_excl
+
+    async def _get_ner():
+        return fake_ner
+
+    monkeypatch.setattr(emm, "get_exclusion_pipeline", _get_excl)
+    monkeypatch.setattr(nmm, "get_pipeline", _get_ner)
+    with emm._cache_lock:
+        emm._prediction_cache.clear()
+
+    sample = "Smith, J. (2023). Sample title. Journal, 12(1), 1-10."
+    ready1, preds1 = asyncio.run(emm.classify_citation_texts({"k1": sample}))
+    assert ready1 is True
+    assert preds1["k1"]["category"] == "report_other"
+    # Must NOT have cached under (True, norm)
+    norm = emm.normalize_for_exclusion(sample)
+    with emm._cache_lock:
+        assert (True, norm) not in emm._prediction_cache
+        assert (False, norm) in emm._prediction_cache
+
+    # Once NER recovers, the next call must recompute with the prefix and cache under (True, norm)
+    fail_ner = False
+    ready2, preds2 = asyncio.run(emm.classify_citation_texts({"k1": sample}))
+    assert ready2 is True
+    assert preds2["k1"]["category"] == "journal_article"
+    assert fake_excl.seen_inputs[-1].startswith("[vol=1 ")
+    with emm._cache_lock:
+        assert (True, norm) in emm._prediction_cache
+
+
 def test_classify_graceful_fallback_when_disabled(monkeypatch) -> None:
     monkeypatch.setattr(app_config, "exclusion_model_enabled", False)
     ready, preds = asyncio.run(emm.classify_citation_texts({"k1": "Smith (2022). Paper."}))
