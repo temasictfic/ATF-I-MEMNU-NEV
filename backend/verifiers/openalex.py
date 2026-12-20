@@ -14,6 +14,7 @@ from services.search_urls import build_search_url
 from verifiers._http import (
     RateLimitedError,
     UnauthorizedError,
+    UpstreamError,
     build_headers,
     check_unauthorized_cooldown,
     get_session,
@@ -35,6 +36,12 @@ _SINGLE_PARK_KEY = "api.openalex.org:single"
 # per_page, so requesting 10 candidates in a single unfiltered query lets
 # score_match disambiguate editions/years without a second paid fallback call.
 _OPENALEX_PER_PAGE = 10
+# Limit response fields to the subset `_item_to_match` actually reads, skipping
+# bulky abstract_inverted_index / referenced_works / topics / concepts blobs.
+_OPENALEX_SELECT = (
+    "id,display_name,title,authorships,publication_year,"
+    "doi,primary_location,biblio,type,language"
+)
 _DAILY_BUDGET_DEFAULT_PARK_SECONDS = 900.0
 _UNAUTHORIZED_COOLDOWN_SEC = 3600.0
 _UNAUTHORIZED_HINT = (
@@ -130,7 +137,10 @@ async def search_by_doi(
     if not clean_doi:
         return None
 
-    params = _auth_params(api_key)
+    params = {
+        "select": _OPENALEX_SELECT,
+        **_auth_params(api_key),
+    }
     key = params.get("api_key")
     has_key = bool(key)
     if has_key:
@@ -180,7 +190,12 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     """
     doi_result: MatchResult | None = None
     if source.doi:
-        doi_result = await search_by_doi(source, api_key=api_key)
+        try:
+            doi_result = await search_by_doi(source, api_key=api_key)
+        except UpstreamError:
+            if not (source.title or "").strip():
+                raise
+            doi_result = None
         if doi_result and doi_result.score >= DOI_MATCH_MIN_SCORE:
             return doi_result
 
@@ -191,6 +206,7 @@ async def search(source: ParsedSource, api_key: str | None = None) -> MatchResul
     params: dict[str, str] = {
         "search": query,
         "per_page": str(_OPENALEX_PER_PAGE),
+        "select": _OPENALEX_SELECT,
         **_auth_params(api_key),
     }
 

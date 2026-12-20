@@ -462,7 +462,7 @@ def test_openalex_free_single_record_doi_lookup_succeeds_even_when_search_budget
     res = asyncio.run(openalex.search(doi_source, api_key="oa-key"))
     assert res is not None and res.score >= 0.9
     assert seen_urls == ["https://api.openalex.org/works/https://doi.org/10.1000/oa-doi"]
-    assert seen_params == [{"api_key": "oa-key"}]
+    assert seen_params == [{"api_key": "oa-key", "select": openalex._OPENALEX_SELECT}]
 
     # A title-only source (no DOI) still fails fast with 0 HTTP calls while parked.
     with pytest.raises(RateLimitedError):
@@ -488,7 +488,52 @@ def test_openalex_title_search_makes_single_call_without_year_fallback_on_miss(
     assert res is None
     assert len(seen_params) == 1
     assert seen_params[0]["per_page"] == "10"
+    assert seen_params[0]["select"] == openalex._OPENALEX_SELECT
     assert "filter" not in seen_params[0]
+
+
+def test_openalex_malformed_doi_400_falls_back_to_title_search(monkeypatch) -> None:
+    limiter = RateLimiter()
+    limiter._rates["api.openalex.org"] = 0.0
+    monkeypatch.setattr(_http, "rate_limiter", limiter)
+
+    seen_urls: list[str] = []
+
+    async def handler(url: str, params, headers) -> _FakeResponse:
+        seen_urls.append(url)
+        if "/works/https://doi.org/" in url:
+            return _FakeResponse(400, {"error": "Invalid DOI"})
+        return _FakeResponse(
+            200,
+            {
+                "results": [
+                    {
+                        "display_name": "Deep Learning Paper",
+                        "authorships": [{"author": {"display_name": "Smith, J."}}],
+                        "publication_year": 2021,
+                        "doi": "https://doi.org/10.1000/oa-fallback",
+                        "primary_location": {"source": {"display_name": "Nature"}},
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(openalex, "get_session", lambda: _AsyncFakeSession(handler))
+
+    source = ParsedSource(
+        raw_text="Smith, J. (2021). Deep Learning Paper. Nature. https://doi.org/10.1000/bad%doi",
+        title="Deep Learning Paper",
+        authors=["Smith, J."],
+        year=2021,
+        journal="Nature",
+        url="https://doi.org/10.1000/bad%doi",
+        parse_confidence=0.9,
+    )
+    res = asyncio.run(openalex.search(source, api_key="oa-key"))
+    assert res is not None and res.score >= 0.9
+    assert len(seen_urls) == 2
+    assert "/works/https://doi.org/" in seen_urls[0]
+    assert seen_urls[1] == openalex.OPENALEX_API
 
 
 def test_openaire_post_acquire_park_skips_window_and_http(monkeypatch) -> None:
