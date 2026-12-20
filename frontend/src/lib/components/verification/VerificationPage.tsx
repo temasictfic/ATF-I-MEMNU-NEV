@@ -1449,6 +1449,7 @@ export default function VerificationPage() {
   // resizes that preserve the gap above the overlay (so the overlay's top edge
   // stays put as the window grows/shrinks).
   const prevPanelHeightRef = useRef<number | null>(null)
+  const pendingCaptchaExpandRef = useRef(false)
   const browserWebviewRef = useRef<any>(null)
   const [browserCanGoBack, setBrowserCanGoBack] = useState(false)
   const [browserCanGoForward, setBrowserCanGoForward] = useState(false)
@@ -1789,7 +1790,8 @@ export default function VerificationPage() {
   function getOverlayMaxHeight(): number {
     const minHeight = 220
     const topMargin = 80
-    const panelHeight = verifyCenterRef.current?.clientHeight ?? window.innerHeight
+    const rawHeight = verifyCenterRef.current?.clientHeight
+    const panelHeight = rawHeight && rawHeight > 0 ? rawHeight : window.innerHeight
     return Math.max(minHeight, panelHeight - topMargin)
   }
 
@@ -1805,7 +1807,7 @@ export default function VerificationPage() {
     // During a Scholar CAPTCHA the reCAPTCHA grid is taller than the card-aware
     // preferred size, and the user isn't focused on any specific card —
     // always open at the full max so the whole challenge is visible.
-    if (scholarStatus === 'captcha') return maxHeight
+    if (useScholarScanStore.getState().status === 'captcha') return maxHeight
     const centerEl = verifyCenterRef.current
     if (!centerEl || !selectedSourceId) return maxHeight
 
@@ -1894,18 +1896,29 @@ export default function VerificationPage() {
   }, [effectivePdfId, sortedSourceCards, scrollCardIntoView])
 
   function alignOverlayToSelectedCard() {
-    if (!selectedSourceId) {
+    if (!isVerificationTabVisible()) {
+      if (useScholarScanStore.getState().status === 'captcha') {
+        pendingCaptchaExpandRef.current = true
+      }
+      return
+    }
+    if (!selectedSourceId || useScholarScanStore.getState().status === 'captcha') {
       // Still size the overlay to its max even when no card is selected
       // (e.g. Scholar CAPTCHA opens the overlay mid-scan).
+      pendingCaptchaExpandRef.current = false
       window.requestAnimationFrame(() => {
-        setBrowserOverlayHeight(getOverlayMaxHeight())
+        if (isVerificationTabVisible()) {
+          setBrowserOverlayHeight(getOverlayMaxHeight())
+        }
       })
       return
     }
     scrollSelectedCardToTop('auto')
 
     window.requestAnimationFrame(() => {
-      setBrowserOverlayHeight(getOverlayPreferredHeight())
+      if (isVerificationTabVisible()) {
+        setBrowserOverlayHeight(getOverlayPreferredHeight())
+      }
     })
   }
 
@@ -1915,6 +1928,15 @@ export default function VerificationPage() {
     // matches the URL bar again after the user browsed away.
     if (browserOverlayOpen && url === browserOverlayUrl) {
       void browserWebviewRef.current?.loadURL?.(url)?.catch?.(() => {})
+    }
+    const isCaptcha = useScholarScanStore.getState().status === 'captcha'
+    if (isCaptcha || !selectedSourceId) {
+      if (isVerificationTabVisible()) {
+        pendingCaptchaExpandRef.current = false
+        setBrowserOverlayHeight(getOverlayMaxHeight())
+      } else if (isCaptcha) {
+        pendingCaptchaExpandRef.current = true
+      }
     }
     setBrowserOverlayUrl(url)
     setBrowserCurrentUrl(url)
@@ -2178,8 +2200,17 @@ export default function VerificationPage() {
       if (newPanelHeight === 0) return
       const oldPanelHeight = prevPanelHeightRef.current
       prevPanelHeightRef.current = newPanelHeight
+      if (pendingCaptchaExpandRef.current) {
+        pendingCaptchaExpandRef.current = false
+        setBrowserOverlayHeight(getOverlayMaxHeight())
+        return
+      }
+      if (!oldPanelHeight) {
+        setBrowserOverlayHeight(getOverlayPreferredHeight())
+        return
+      }
       setBrowserOverlayHeight((h) => {
-        if (oldPanelHeight && oldPanelHeight !== newPanelHeight) {
+        if (oldPanelHeight !== newPanelHeight) {
           const gap = oldPanelHeight - h
           return clampOverlayHeight(newPanelHeight - gap)
         }

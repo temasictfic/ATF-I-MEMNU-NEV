@@ -148,6 +148,7 @@ class GuestView:
         self.core: Any = None
         self._find_request_id = 0
         self._last_bounds: tuple[int, int, int, int] | None = None
+        self._last_bounds_seq = -1
         self.closed = False
         self._dispose_timer: Any = None
 
@@ -377,6 +378,11 @@ class GuestView:
     def set_bounds(self, bounds: dict[str, Any]) -> None:
         if self.background or self.closed:
             return
+        seq = bounds.get("seq")
+        if isinstance(seq, int):
+            if seq < self._last_bounds_seq:
+                return
+            self._last_bounds_seq = seq
         rect = bounds.get("rect") or None
         visible = bool(bounds.get("visible")) and rect is not None
         if not visible:

@@ -78,6 +78,8 @@ const BOUNDS_POLL_MS = 120
 export class AtfiWebviewElement extends HTMLElement {
   private viewId = ''
   private created: Promise<void> | null = null
+  private createdReady = false
+  private boundsSeq = 0
   private destroyed = false
   private pendingSrc: string | null = null
   private state: NavState = { url: '', canGoBack: false, canGoForward: false, zoomFactor: 1 }
@@ -102,6 +104,8 @@ export class AtfiWebviewElement extends HTMLElement {
     hookHostEvents()
     const id = (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`).toString()
     this.viewId = id
+    this.createdReady = false
+    this.boundsSeq = 0
     registry.set(id, this)
     const src = this.pendingSrc ?? this.getAttribute('src') ?? 'about:blank'
     this.pendingSrc = null
@@ -112,6 +116,12 @@ export class AtfiWebviewElement extends HTMLElement {
         partition: this.getAttribute('partition') ?? '',
         allowPopups: this.hasAttribute('allowpopups') && this.getAttribute('allowpopups') !== 'false',
         background: this.hasAttribute('background'),
+      })
+      .then(() => {
+        if (!this.destroyed && this.viewId === id) {
+          this.createdReady = true
+          if (!this.hasAttribute('background')) this.sendBounds()
+        }
       })
       .catch((err) => {
         console.error('[atfi-webview] create failed:', err)
@@ -127,6 +137,7 @@ export class AtfiWebviewElement extends HTMLElement {
     this.viewId = ''
     if (id) registry.delete(id)
     this.destroyed = true
+    this.createdReady = false
     const created = this.created
     this.created = null
     this.lastSent = ''
@@ -301,7 +312,7 @@ export class AtfiWebviewElement extends HTMLElement {
   }
 
   private sendBounds(): void {
-    if (this.destroyed || !this.isConnected) return
+    if (this.destroyed || !this.isConnected || !this.createdReady) return
     // display:none anywhere up the tree (inactive app tab) => no client rects.
     const visible = this.getClientRects().length > 0 && document.visibilityState === 'visible'
     const rect = visible ? round(this.getBoundingClientRect()) : null
@@ -323,13 +334,9 @@ export class AtfiWebviewElement extends HTMLElement {
     if (key === this.lastSent) return
     this.lastSent = key
     const id = this.viewId
-    void this.created
-      ?.then(() => {
-        if (!this.destroyed && this.viewId === id) {
-          return nativeViews.setBounds(id, payload)
-        }
-      })
-      .catch(() => {})
+    if (!this.destroyed && this.viewId === id) {
+      nativeViews.setBounds(id, { ...payload, seq: ++this.boundsSeq })
+    }
   }
 
   private mountIframeFallback(): void {
