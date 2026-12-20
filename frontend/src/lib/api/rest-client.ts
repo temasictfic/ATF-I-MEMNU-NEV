@@ -71,9 +71,10 @@ export const api = {
   getExclusionStatus: () =>
     request<import('./types').ExclusionStatusResponse>('GET', '/api/exclusion/status'),
 
-  classifyExclusion: (texts: Record<string, string>) =>
+  classifyExclusion: (texts: Record<string, string>, alreadyClean = false) =>
     request<import('./types').ExclusionClassifyResponse>('POST', '/api/exclusion/classify', {
       texts,
+      already_clean: alreadyClean,
     }),
 
   // Verification

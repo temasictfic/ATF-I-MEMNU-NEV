@@ -257,6 +257,7 @@ export default function VerificationPage() {
   const verifyAllGenerationRef = useRef(0)
   const verifyAllModeRef = useRef<'all' | 'nonValid'>('all')
   const startingVerifyPdfIdsRef = useRef<Set<string>>(new Set())
+  const startingReverifySourceIdsRef = useRef<Set<string>>(new Set())
   const [verifyAllActive, setVerifyAllActive] = useState(false)
   const [exportingReport, setExportingReport] = useState(false)
   // Delayed Scholar-scan starts (keyed by pdfId or sourceId). Tracked so a
@@ -350,6 +351,11 @@ export default function VerificationPage() {
       const src = useSourcesStore.getState().sourcesByPdf[next] ?? []
       if (src.length === 0) continue
 
+      // Populate sourceOrder + sanitized verifyTexts before classifying so
+      // mlPredictions keys match startVerification / startVerificationNonValidForPdf
+      // and avoid a duplicate /api/exclusion/classify round-trip per unvisited PDF.
+      useVerificationStore.getState().initSourceVerifyState(next, src)
+
       // Ensure ML exclusion predictions are populated (or awaited if already
       // in-flight) before snapshotting Muaf state for this PDF.
       const preVerifyTexts = useVerificationStore.getState().verifyTexts
@@ -420,12 +426,7 @@ export default function VerificationPage() {
       const hasVerifiable = src.some(s => !isMuaf(s.id, s.text))
       if (!hasVerifiable) continue
 
-      // Mirror the 'nonValid' branch: populate sourceOrder + verifyTexts so
-      // startVerification's optimistic in_progress setup runs (without
-      // this, sourceOrder is empty for fresh PDFs and progress dots never
-      // appear until WS events arrive).
       if (!isCurrentRun()) return
-      useVerificationStore.getState().initSourceVerifyState(next, src)
 
       verifyAllCurrentRef.current = next
       selectPdf(next)
@@ -1078,6 +1079,9 @@ export default function VerificationPage() {
       pendingSingleSourceGsRef.current.delete(selectedSourceId)
       await useVerificationStore.getState().cancelSource(selectedSourceId)
     } else {
+      const sourceId = selectedSourceId
+      const pdfId = effectivePdfId
+      if (startingReverifySourceIdsRef.current.has(sourceId)) return
       // Muaf cards never verify, so they must not stage a Scholar scan
       // either. Without this guard the pendingSingleSourceGsRef entry
       // stays around — `reverifySource` returns early without producing
@@ -1085,29 +1089,32 @@ export default function VerificationPage() {
       // for this source. The next batch verify (any other resultsByPdf
       // change) then fires the deferred Scholar scan against the Muaf
       // source — wrong card, wrong moment.
-      const card = sourceCards.find(c => c.source.id === selectedSourceId)
+      const card = sourceCards.find(c => c.source.id === sourceId)
       if (card?.exclusion.excluded) return
-      useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
-      const text = useVerificationStore.getState().verifyTexts[selectedSourceId]
-      const sourceId = selectedSourceId
-      const pdfId = effectivePdfId
-      pendingSingleSourceGsRef.current.set(sourceId, { pdfId, seenInProgress: false })
-      const started = await useVerificationStore.getState().reverifySource(pdfId, sourceId, text)
-      if (!started) {
-        pendingSingleSourceGsRef.current.delete(sourceId)
-      } else {
-        const entry = pendingSingleSourceGsRef.current.get(sourceId)
-        if (entry) {
-          entry.seenInProgress = true
-          const r = useVerificationStore.getState().resultsByPdf[entry.pdfId]?.[sourceId]
-          if (r && r.status !== 'in_progress') {
-            pendingSingleSourceGsRef.current.delete(sourceId)
-            const autoGs = useSettingsStore.getState().settings.auto_scholar_after_verify ?? true
-            if (autoGs) {
-              scheduleScholarStart(sourceId, () => useScholarScanStore.getState().startScanForSource(entry.pdfId, sourceId))
+      startingReverifySourceIdsRef.current.add(sourceId)
+      try {
+        useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
+        const text = useVerificationStore.getState().verifyTexts[sourceId]
+        pendingSingleSourceGsRef.current.set(sourceId, { pdfId, seenInProgress: false })
+        const started = await useVerificationStore.getState().reverifySource(pdfId, sourceId, text)
+        if (!started) {
+          pendingSingleSourceGsRef.current.delete(sourceId)
+        } else {
+          const entry = pendingSingleSourceGsRef.current.get(sourceId)
+          if (entry) {
+            entry.seenInProgress = true
+            const r = useVerificationStore.getState().resultsByPdf[entry.pdfId]?.[sourceId]
+            if (r && r.status !== 'in_progress') {
+              pendingSingleSourceGsRef.current.delete(sourceId)
+              const autoGs = useSettingsStore.getState().settings.auto_scholar_after_verify ?? true
+              if (autoGs) {
+                scheduleScholarStart(sourceId, () => useScholarScanStore.getState().startScanForSource(entry.pdfId, sourceId))
+              }
             }
           }
         }
+      } finally {
+        startingReverifySourceIdsRef.current.delete(sourceId)
       }
     }
   }

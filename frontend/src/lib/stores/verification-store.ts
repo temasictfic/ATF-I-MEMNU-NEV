@@ -537,18 +537,15 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
     // Snapshot the pieces of state we're about to mutate optimistically so
     // we can roll back ONLY the targeted pdfIds/sources if the backend call
     // fails — without clobbering concurrent updates to unrelated PDFs.
-    const rollback = (() => {
-      const s = get()
-      return {
-        summaries: s.summaries,
-        sourceProgress: s.sourceProgress,
-        resultsByPdf: s.resultsByPdf,
-        cancelledSourceIds: s.cancelledSourceIds,
-        priorResultsByPdf: s.priorResultsByPdf,
-        activeJobIdBySource: s.activeJobIdBySource,
-        activeJobIdByPdf: s.activeJobIdByPdf,
-      }
-    })()
+    let rollback: {
+      summaries: Record<string, PdfVerificationSummary>
+      sourceProgress: Record<string, SourceVerifyProgress>
+      resultsByPdf: Record<string, Record<string, VerificationResult>>
+      cancelledSourceIds: Set<string>
+      priorResultsByPdf: Record<string, Record<string, VerificationResult>>
+      activeJobIdBySource: Record<string, string>
+      activeJobIdByPdf: Record<string, string>
+    } | null = null
     let pendingJobId = ''
     const trackedSources: string[] = []
     const trackedPdfs: string[] = pdfIds.slice()
@@ -558,7 +555,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       const batchTextsToClassify: string[] = []
       for (const pdfId of pdfIds) {
         for (const source of sourcesByPdf[pdfId] ?? []) {
-          const text = initialVerifyTexts[source.id] ?? source.text ?? ''
+          const text = initialVerifyTexts[source.id] ?? sanitizeSourceText(source.text ?? '')
           if (text) batchTextsToClassify.push(text)
         }
       }
@@ -584,7 +581,7 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       for (const pdfId of pdfIds) {
         const sources = sourcesByPdf[pdfId] ?? []
         for (const source of sources) {
-          const text = verifyTexts[source.id] ?? source.text ?? ''
+          const text = verifyTexts[source.id] ?? sanitizeSourceText(source.text ?? '')
           const info = computeExclusion(
             text,
             enabledSources[source.id],
@@ -597,6 +594,20 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
         }
       }
       const excludedIds = Array.from(excludedSet)
+
+      // Capture rollback right before optimistic mutation (after pre-flight awaits).
+      {
+        const s = get()
+        rollback = {
+          summaries: s.summaries,
+          sourceProgress: s.sourceProgress,
+          resultsByPdf: s.resultsByPdf,
+          cancelledSourceIds: s.cancelledSourceIds,
+          priorResultsByPdf: s.priorResultsByPdf,
+          activeJobIdBySource: s.activeJobIdBySource,
+          activeJobIdByPdf: s.activeJobIdByPdf,
+        }
+      }
 
       // Sentinel job_id installed synchronously *before* the API call so any
       // late events from a superseded run can't sneak through the WS-handler
@@ -710,7 +721,8 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       return true
     } catch (e) {
       console.error('Failed to start verification:', e)
-      if (pendingJobId) {
+      if (pendingJobId && rollback) {
+        const rb = rollback
         set(state => {
           const summaries = { ...state.summaries }
           const resultsByPdf = { ...state.resultsByPdf }
@@ -722,22 +734,22 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
 
           for (const id of trackedPdfs) {
             if (state.activeJobIdByPdf[id] !== pendingJobId) continue
-            if (id in rollback.summaries) summaries[id] = rollback.summaries[id]
+            if (id in rb.summaries) summaries[id] = rb.summaries[id]
             else delete summaries[id]
-            if (id in rollback.resultsByPdf) resultsByPdf[id] = rollback.resultsByPdf[id]
+            if (id in rb.resultsByPdf) resultsByPdf[id] = rb.resultsByPdf[id]
             else delete resultsByPdf[id]
-            if (id in rollback.priorResultsByPdf) priorResultsByPdf[id] = rollback.priorResultsByPdf[id]
+            if (id in rb.priorResultsByPdf) priorResultsByPdf[id] = rb.priorResultsByPdf[id]
             else delete priorResultsByPdf[id]
-            if (id in rollback.activeJobIdByPdf) activeJobIdByPdf[id] = rollback.activeJobIdByPdf[id]
+            if (id in rb.activeJobIdByPdf) activeJobIdByPdf[id] = rb.activeJobIdByPdf[id]
             else delete activeJobIdByPdf[id]
           }
           for (const sid of trackedSources) {
             if (state.activeJobIdBySource[sid] !== pendingJobId) continue
-            if (sid in rollback.sourceProgress) sourceProgress[sid] = rollback.sourceProgress[sid]
+            if (sid in rb.sourceProgress) sourceProgress[sid] = rb.sourceProgress[sid]
             else delete sourceProgress[sid]
-            if (rollback.cancelledSourceIds.has(sid)) cancelledSourceIds.add(sid)
+            if (rb.cancelledSourceIds.has(sid)) cancelledSourceIds.add(sid)
             else cancelledSourceIds.delete(sid)
-            if (sid in rollback.activeJobIdBySource) activeJobIdBySource[sid] = rollback.activeJobIdBySource[sid]
+            if (sid in rb.activeJobIdBySource) activeJobIdBySource[sid] = rb.activeJobIdBySource[sid]
             else delete activeJobIdBySource[sid]
           }
           return {
@@ -756,31 +768,19 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
   },
 
   startVerificationNonValidForPdf: async (pdfId) => {
-    const rollback = (() => {
-      const s = get()
-      return {
-        summaries: s.summaries,
-        sourceProgress: s.sourceProgress,
-        resultsByPdf: s.resultsByPdf,
-        priorResultsByPdf: s.priorResultsByPdf,
-        cancelledSourceIds: s.cancelledSourceIds,
-        activeJobIdBySource: s.activeJobIdBySource,
-        activeJobIdByPdf: s.activeJobIdByPdf,
-      }
-    })()
+    let rollback: {
+      summaries: Record<string, PdfVerificationSummary>
+      sourceProgress: Record<string, SourceVerifyProgress>
+      resultsByPdf: Record<string, Record<string, VerificationResult>>
+      priorResultsByPdf: Record<string, Record<string, VerificationResult>>
+      cancelledSourceIds: Set<string>
+      activeJobIdBySource: Record<string, string>
+      activeJobIdByPdf: Record<string, string>
+    } | null = null
     let pendingJobId = ''
     let trackedSources: string[] = []
     try {
       const { verifyTexts, sourceOrder, resultsByPdf } = get()
-      const texts: Record<string, string> = {}
-      // verifyTexts are already cleaned (sanitized once when initialised
-      // from the source, or edited by the user). Cleaning them again here ate
-      // text: "[12] 3-D printing" is shown as "3-D printing" and was sent as
-      // "D printing". The backend uses these texts as-is.
-      for (const [sourceId, text] of Object.entries(verifyTexts)) {
-        texts[sourceId] = text.trim()
-      }
-
       const orderedIds = sourceOrder[pdfId] ?? []
       const knownResultIds = Object.keys(resultsByPdf[pdfId] ?? {})
       const sourceIds = orderedIds.length > 0
@@ -794,16 +794,25 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       // cards (word match / non-DOI URL) — the same gate the full-batch
       // and single-source paths apply.
       const sourcesByPdf = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
-      const sourceTextById = new Map(sourcesByPdf.map(s => [s.id, s.text]))
+      const sourceTextById = new Map(sourcesByPdf.map(s => [s.id, sanitizeSourceText(s.text ?? '')]))
       const toClassify = sourceIds
         .map(sid => verifyTexts[sid] ?? sourceTextById.get(sid) ?? '')
         .filter(Boolean)
       await useSettingsStore.getState().classifyExclusionTexts(toClassify)
 
+      // Re-read after awaiting classification so edited texts and toggles are fresh.
       const latestState = get()
       const latestVerifyTexts = latestState.verifyTexts
       const latestEnabledSources = latestState.enabledSources
       const latestResultsByPdf = latestState.resultsByPdf
+      const texts: Record<string, string> = {}
+      // verifyTexts are already cleaned (sanitized once when initialised
+      // from the source, or edited by the user). Cleaning them again here ate
+      // text: "[12] 3-D printing" is shown as "3-D printing" and was sent as
+      // "D printing". The backend uses these texts as-is.
+      for (const [sourceId, text] of Object.entries(latestVerifyTexts)) {
+        texts[sourceId] = text.trim()
+      }
       const settingsState = useSettingsStore.getState()
       const exclusionEntries = settingsState.exclusionEntries
       const exclusionConfig = buildExclusionConfig(settingsState.settings, settingsState.mlExclusionReady)
@@ -829,6 +838,20 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
 
       const includeSet = new Set(includeIds)
       const excludedIds = sourceIds.filter(sourceId => !includeSet.has(sourceId))
+
+      // Capture rollback right before optimistic mutation (after pre-flight awaits).
+      {
+        const s = get()
+        rollback = {
+          summaries: s.summaries,
+          sourceProgress: s.sourceProgress,
+          resultsByPdf: s.resultsByPdf,
+          priorResultsByPdf: s.priorResultsByPdf,
+          cancelledSourceIds: s.cancelledSourceIds,
+          activeJobIdBySource: s.activeJobIdBySource,
+          activeJobIdByPdf: s.activeJobIdByPdf,
+        }
+      }
 
       // Initialize verify log batch for this targeted run.
 
@@ -935,7 +958,8 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       return true
     } catch (e) {
       console.error('Failed to start non-Valid PDF verification:', e)
-      if (pendingJobId) {
+      if (pendingJobId && rollback) {
+        const rb = rollback
         set(state => {
           const summaries = { ...state.summaries }
           const resultsByPdf = { ...state.resultsByPdf }
@@ -946,22 +970,22 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
           const activeJobIdBySource = { ...state.activeJobIdBySource }
 
           if (state.activeJobIdByPdf[pdfId] === pendingJobId) {
-            if (pdfId in rollback.summaries) summaries[pdfId] = rollback.summaries[pdfId]
+            if (pdfId in rb.summaries) summaries[pdfId] = rb.summaries[pdfId]
             else delete summaries[pdfId]
-            if (pdfId in rollback.resultsByPdf) resultsByPdf[pdfId] = rollback.resultsByPdf[pdfId]
+            if (pdfId in rb.resultsByPdf) resultsByPdf[pdfId] = rb.resultsByPdf[pdfId]
             else delete resultsByPdf[pdfId]
-            if (pdfId in rollback.priorResultsByPdf) priorResultsByPdf[pdfId] = rollback.priorResultsByPdf[pdfId]
+            if (pdfId in rb.priorResultsByPdf) priorResultsByPdf[pdfId] = rb.priorResultsByPdf[pdfId]
             else delete priorResultsByPdf[pdfId]
-            if (pdfId in rollback.activeJobIdByPdf) activeJobIdByPdf[pdfId] = rollback.activeJobIdByPdf[pdfId]
+            if (pdfId in rb.activeJobIdByPdf) activeJobIdByPdf[pdfId] = rb.activeJobIdByPdf[pdfId]
             else delete activeJobIdByPdf[pdfId]
           }
           for (const sid of trackedSources) {
             if (state.activeJobIdBySource[sid] !== pendingJobId) continue
-            if (sid in rollback.sourceProgress) sourceProgress[sid] = rollback.sourceProgress[sid]
+            if (sid in rb.sourceProgress) sourceProgress[sid] = rb.sourceProgress[sid]
             else delete sourceProgress[sid]
-            if (rollback.cancelledSourceIds.has(sid)) cancelledSourceIds.add(sid)
+            if (rb.cancelledSourceIds.has(sid)) cancelledSourceIds.add(sid)
             else cancelledSourceIds.delete(sid)
-            if (sid in rollback.activeJobIdBySource) activeJobIdBySource[sid] = rollback.activeJobIdBySource[sid]
+            if (sid in rb.activeJobIdBySource) activeJobIdBySource[sid] = rb.activeJobIdBySource[sid]
             else delete activeJobIdBySource[sid]
           }
           return {
@@ -987,14 +1011,15 @@ export const useVerificationStore = create<VerificationState>()((rawSet, get) =>
       const state = get()
       const sources = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
       const source = sources.find(s => s.id === sourceId)
-      const sourceText = text ?? state.verifyTexts[sourceId] ?? source?.text ?? ''
+      const sourceText = text ?? state.verifyTexts[sourceId] ?? sanitizeSourceText(source?.text ?? '')
       if (sourceText) {
         await useSettingsStore.getState().classifyExclusionTexts([sourceText])
       }
+      const latestState = get()
       const ss = useSettingsStore.getState()
       const info = computeExclusion(
         sourceText,
-        state.enabledSources[sourceId],
+        latestState.enabledSources[sourceId],
         ss.exclusionEntries,
         getMuafReasons(),
         buildExclusionConfig(ss.settings, ss.mlExclusionReady),

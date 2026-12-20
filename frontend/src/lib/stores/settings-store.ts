@@ -381,7 +381,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     if (claimed.length > 0) {
       const batchPromise = (async () => {
         try {
-          const res = await api.classifyExclusion(missing)
+          const res = await api.classifyExclusion(missing, true)
           for (const k of claimed) _mlInFlightPromises.delete(k)
           if (!res.ready) {
             set({ mlExclusionReady: false, mlInFlightKeys: new Set(_mlInFlightPromises.keys()) })
