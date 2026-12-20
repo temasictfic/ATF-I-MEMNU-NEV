@@ -6,8 +6,13 @@
  * to the backend for scoring.
  */
 
-import type { ScholarCandidate } from '../api/types'
+import type { DecisionTag, ScholarCandidate } from '../api/types'
 import { api } from '../api/rest-client'
+import {
+  normalizeScholarQueryKey,
+  quickTitleScore,
+  shouldFetchApaForCandidate,
+} from './scholar-helpers'
 
 // --- Types ---
 
@@ -20,13 +25,39 @@ export interface ScholarQueueItem {
 
 export type ScholarScanStatus = 'idle' | 'scanning' | 'captcha' | 'done' | 'cancelled'
 
+export type ScholarScanPhase =
+  | 'idle'
+  | 'preparing'
+  | 'pacing'
+  | 'cooldown'
+  | 'loading'
+  | 'fetching_apa'
+  | 'scoring'
+  | 'captcha'
+
+export interface ScholarSourceDoneEvent {
+  pdfId: string
+  sourceId: string
+  updated: boolean
+  bestMatchChanged: boolean
+  candidatesCount: number
+  decisionTag: DecisionTag | null
+  previousDecisionTag: DecisionTag | null
+  fromCache: boolean
+  skipped: boolean
+}
+
 export interface ScholarScanCallbacks {
   onStatusChange: (status: ScholarScanStatus) => void
+  onPhaseChange?: (phase: ScholarScanPhase, sourceId: string | null) => void
   onProgress: (current: number, total: number, foundCount: number) => void
   onCaptcha: (url: string) => void
   onCaptchaResolved: () => void  // close overlay + cleanup after CAPTCHA
   onError: (sourceId: string, error: string) => void
-  onSourceDone: (sourceId: string, updated: boolean) => void
+  onSourceDone: (event: ScholarSourceDoneEvent) => void
+  /** Called right before hitting Scholar so sources that became Valid or Muaf
+   *  while waiting in queue can early-exit with zero Scholar requests. */
+  shouldSkipItem?: (item: ScholarQueueItem) => boolean
 }
 
 // --- Shared in-page detection fragments ---
@@ -131,6 +162,16 @@ const POLL_AND_EXTRACT_SCRIPT = `
       var authorsPart = (parts[0] || '').trim();
       var authors = authorsPart.split(',').map(function(a) { return a.trim(); })
         .filter(function(a) { return a.length > 0 && a !== '\\u2026'; });
+      var journal = '';
+      if (parts.length >= 2) {
+        var middlePart = (parts[1] || '').trim();
+        if (middlePart && middlePart.indexOf('\\u2026') === -1) {
+          var cleanedVenue = middlePart.replace(/,?\\s*\\b(?:19|20)\\d{2}\\b\\s*$/, '').trim();
+          if (cleanedVenue && !/^\\d+$/.test(cleanedVenue)) {
+            journal = cleanedVenue;
+          }
+        }
+      }
       var year = null;
       var yearMatch = metaText.match(/\\b(19|20)\\d{2}\\b/);
       if (yearMatch) year = parseInt(yearMatch[0]);
@@ -152,7 +193,7 @@ const POLL_AND_EXTRACT_SCRIPT = `
       var cidEl = el.closest ? (el.closest('[data-cid]') || el) : el;
       var cid = (cidEl && cidEl.getAttribute) ? (cidEl.getAttribute('data-cid') || '') : '';
       results.push({
-        title: title, authors: authors, year: year, doi: doi,
+        title: title, authors: authors, year: year, doi: doi, journal: journal,
         url: url, snippet: snippet, apa_citation: '',
         scraped_truncated: scrapedTruncated, cid: cid
       });
@@ -160,14 +201,36 @@ const POLL_AND_EXTRACT_SCRIPT = `
     return results;
   }
 
+  // Confirmed empty-results page: Scholar finished rendering #gs_res_ccl_mid
+  // with its "did not match any articles" message and zero result cards.
+  function isConfirmedEmptyResults() {
+    if (document.readyState !== 'complete') return false;
+    var mid = document.querySelector('#gs_res_ccl_mid');
+    if (!mid) return false;
+    if (findItems().length > 0) return false;
+    return ((mid.textContent || '').trim().length > 0);
+  }
+
   // Poll at 100ms intervals up to 2500ms. CAPTCHA check runs every tick so
   // we short-circuit immediately instead of waiting out the rest of the
-  // deadline on a page that will never render results.
+  // deadline on a page that will never render results. Genuine 0-result pages
+  // also fast-exit after one brief confirmation tick (~150ms) instead of
+  // burning the full 2.5s timeout on every fabricated citation.
   var DEADLINE = Date.now() + 2500;
+  var emptySeenAt = 0;
   while (Date.now() < DEADLINE) {
     if (detectCaptcha()) return { captcha: true, results: [] };
     var items = findItems();
     if (items.length > 0) return { captcha: false, results: extract(items) };
+    if (isConfirmedEmptyResults()) {
+      if (!emptySeenAt) {
+        emptySeenAt = Date.now();
+      } else if (Date.now() - emptySeenAt >= 150) {
+        return { captcha: false, results: [] };
+      }
+    } else {
+      emptySeenAt = 0;
+    }
     await new Promise(function(r) { setTimeout(r, 100); });
   }
   // Timed out. Re-check CAPTCHA once more (some Scholar variants render
@@ -225,6 +288,13 @@ class ScholarRateLimiter {
     this.markRequest()
   }
 
+  isInCaptchaCooldown(): boolean {
+    if (this.captchaCount > 0 && Date.now() - this.lastCaptchaAt > CAPTCHA_PENALTY_DECAY_MS) {
+      this.captchaCount = 0
+    }
+    return this.requestsSinceCaptcha < 5 || this.captchaCount >= 2
+  }
+
   // Record a Scholar request that did not go through waitForSlot(), so the
   // next search is spaced from it.
   markRequest(): void {
@@ -249,26 +319,6 @@ function sleep(ms: number): Promise<void> {
 export function buildSearchUrl(searchText: string): string {
   const query = encodeURIComponent(searchText.slice(0, 300))
   return `https://scholar.google.com/scholar?lookup=0&q=${query}`
-}
-
-// Cheap token-overlap similarity used to pick the single best candidate
-// to enrich with APA. This is not the authoritative score — the backend
-// does proper scoring — but it's a good-enough ranker to decide which
-// cid (if any) is worth paying the extra Scholar request for.
-function quickTitleScore(candTitle: string, refText: string): number {
-  const norm = (s: string): string[] =>
-    s
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-      .split(/\s+/)
-      .filter(Boolean)
-  const a = norm(candTitle)
-  const b = norm(refText)
-  if (!a.length || !b.length) return 0
-  const refSet = new Set(b)
-  let overlap = 0
-  for (const tok of a) if (refSet.has(tok)) overlap++
-  return overlap / Math.max(a.length, b.length)
 }
 
 // Standalone script that fetches the APA citation for a single cid via
@@ -317,6 +367,8 @@ function buildFetchApaScript(cid: string): string {
 
 // --- Scanner ---
 
+const MAX_QUERY_CACHE_SIZE = 500
+
 export class ScholarScanner {
   private webview: any = null
   private overlayWebview: any = null
@@ -324,6 +376,7 @@ export class ScholarScanner {
   private currentIndex = 0
   private foundCount = 0
   private status: ScholarScanStatus = 'idle'
+  private phase: ScholarScanPhase = 'idle'
   private callbacks: ScholarScanCallbacks | null = null
   private rateLimiter = new ScholarRateLimiter()
   private cancelRequested = false
@@ -339,6 +392,10 @@ export class ScholarScanner {
   private scanGeneration = 0
   private abortActiveLoad: (() => void) | null = null
   private resumingCaptcha = false
+  // Session-level cache mapping normalized query -> raw Scholar candidates
+  // (including APA enrichment if fetched). Avoids duplicate Scholar requests
+  // when multiple PDFs or cards cite the same work.
+  private queryCache = new Map<string, ScholarCandidate[]>()
 
   setWebview(webview: any): void {
     this.webview = webview
@@ -355,6 +412,35 @@ export class ScholarScanner {
 
   getStatus(): ScholarScanStatus {
     return this.status
+  }
+
+  getPhase(): ScholarScanPhase {
+    return this.phase
+  }
+
+  clearCache(): void {
+    this.queryCache.clear()
+  }
+
+  private getCachedCandidates(searchText: string): ScholarCandidate[] | null {
+    const key = normalizeScholarQueryKey(searchText)
+    if (!key) return null
+    const cached = this.queryCache.get(key)
+    if (!cached) return null
+    return cached.map((c) => ({ ...c, authors: [...c.authors] }))
+  }
+
+  private putCachedCandidates(searchText: string, candidates: ScholarCandidate[]): void {
+    const key = normalizeScholarQueryKey(searchText)
+    if (!key) return
+    if (this.queryCache.size >= MAX_QUERY_CACHE_SIZE && !this.queryCache.has(key)) {
+      const oldest = this.queryCache.keys().next().value
+      if (oldest !== undefined) this.queryCache.delete(oldest)
+    }
+    this.queryCache.set(
+      key,
+      candidates.map((c) => ({ ...c, authors: [...c.authors] })),
+    )
   }
 
   async startScan(queue: ScholarQueueItem[]): Promise<void> {
@@ -379,7 +465,21 @@ export class ScholarScanner {
     this.loadGeneration++
     this.abortActiveLoad?.()
     this.abortActiveLoad = null
+    this.setPhase('idle', null)
     this.setStatus('cancelled')
+  }
+
+  /** Abort only the currently active scan without emitting 'cancelled',
+   *  allowing the store to immediately move to the next queued scan. */
+  skipCurrent(): void {
+    this.cancelRequested = true
+    this.resumingCaptcha = false
+    this.scanGeneration++
+    this.loadGeneration++
+    this.abortActiveLoad?.()
+    this.abortActiveLoad = null
+    this.status = 'idle'
+    this.setPhase('idle', null)
   }
 
   async resumeAfterCaptcha(): Promise<void> {
@@ -392,6 +492,7 @@ export class ScholarScanner {
     const item = this.queue[this.currentIndex]
     if (!item) {
       console.warn('[Scholar] No current item, marking done')
+      this.setPhase('idle', null)
       this.setStatus('done')
       return
     }
@@ -417,8 +518,6 @@ export class ScholarScanner {
       console.log(`[Scholar] Overlay webview available: ${overlayAttached}`)
       if (overlayAttached) {
         try {
-          await sleep(500)
-          if (superseded()) return
           if (overlay.isConnected !== false) {
             const extraction = await executeWithTimeout<any>(overlay, POLL_AND_EXTRACT_SCRIPT, 10_000)
             if (superseded()) return
@@ -427,6 +526,7 @@ export class ScholarScanner {
               // Overlay is still on a CAPTCHA page — stay in captcha state without
               // closing the overlay or advancing past this source.
               this.rateLimiter.onCaptcha()
+              this.setPhase('captcha', item.sourceId)
               this.setStatus('captcha')
               this.callbacks?.onCaptcha(buildSearchUrl(item.searchText))
               return
@@ -461,6 +561,7 @@ export class ScholarScanner {
     if (candidates === null) {
       const url = buildSearchUrl(item.searchText)
       console.log('[Scholar] Overlay extraction unavailable; retrying via hidden webview')
+      this.setPhase('loading', item.sourceId)
       this.rateLimiter.markRequest()
       try {
         const result = await this.loadAndExtract(url)
@@ -468,6 +569,7 @@ export class ScholarScanner {
         if (result === 'captcha') {
           // Hit another CAPTCHA — re-enter captcha state without advancing.
           this.rateLimiter.onCaptcha()
+          this.setPhase('captcha', item.sourceId)
           this.setStatus('captcha')
           this.callbacks?.onCaptcha(url)
           return
@@ -481,12 +583,18 @@ export class ScholarScanner {
 
     if (superseded()) return
 
-    await this.enrichTopCandidate(candidates, item.searchText, superseded)
+    await this.enrichTopCandidate(candidates, item.searchText, item.sourceId, superseded)
     if (superseded()) return
+
+    this.putCachedCandidates(item.searchText, candidates)
 
     // Always score, even with an empty candidate list, so the backend records
     // "Google Scholar" in databases_searched and the UI gets its GS link.
+    this.setPhase('scoring', item.sourceId)
     let updated = false
+    let bestMatchChanged = false
+    let decisionTag: DecisionTag | null = null
+    let previousDecisionTag: DecisionTag | null = null
     try {
       const response = await api.scoreScholar(
         item.pdfId,
@@ -496,14 +604,27 @@ export class ScholarScanner {
         item.fullSourceText,
       )
       if (superseded()) return
-      updated = response.updated
+      bestMatchChanged = response.best_match_changed ?? response.updated
+      updated = bestMatchChanged
+      decisionTag = response.decision_tag ?? response.result?.decision_tag_override ?? response.result?.decision_tag ?? null
+      previousDecisionTag = response.previous_decision_tag ?? null
       if (updated) this.foundCount++
     } catch (err) {
       if (superseded()) return
       this.callbacks?.onError(item.sourceId, `Scoring error: ${err}`)
     }
     if (superseded()) return
-    this.callbacks?.onSourceDone(item.sourceId, updated)
+    this.callbacks?.onSourceDone({
+      pdfId: item.pdfId,
+      sourceId: item.sourceId,
+      updated,
+      bestMatchChanged,
+      candidatesCount: candidates.length,
+      decisionTag,
+      previousDecisionTag,
+      fromCache: false,
+      skipped: false,
+    })
 
     // Advance to next item
     this.currentIndex++
@@ -518,6 +639,11 @@ export class ScholarScanner {
     this.callbacks?.onStatusChange(status)
   }
 
+  private setPhase(phase: ScholarScanPhase, sourceId: string | null): void {
+    this.phase = phase
+    this.callbacks?.onPhaseChange?.(phase, sourceId)
+  }
+
   private async processNext(gen: number): Promise<void> {
     const superseded = (): boolean => this.cancelRequested || gen !== this.scanGeneration
     // One rate-limit slot is "pre-reserved" by the previous iteration during
@@ -530,54 +656,107 @@ export class ScholarScanner {
     while (!superseded() && this.currentIndex < this.queue.length) {
       const item = this.queue[this.currentIndex]
 
-      if (nextSlotWait !== null) {
-        await nextSlotWait
-        nextSlotWait = null
-      } else {
-        await this.rateLimiter.waitForSlot()
-      }
-      if (superseded()) return
-
-      const url = buildSearchUrl(item.searchText)
-      console.log(`[Scholar] Searching: ${url.substring(0, 120)}...`)
-
-      let candidates: ScholarCandidate[] | 'captcha'
-      try {
-        candidates = await this.loadAndExtract(url)
-      } catch (err) {
-        if (superseded()) return
-        this.callbacks?.onError(item.sourceId, `${err}`)
+      // Early-exit items that became Valid or Muaf while waiting in the queue
+      // so we never waste a rate-limit slot or Scholar request on them.
+      if (this.callbacks?.shouldSkipItem?.(item)) {
+        this.callbacks.onSourceDone({
+          pdfId: item.pdfId,
+          sourceId: item.sourceId,
+          updated: false,
+          bestMatchChanged: false,
+          candidatesCount: 0,
+          decisionTag: null,
+          previousDecisionTag: null,
+          fromCache: false,
+          skipped: true,
+        })
         this.currentIndex++
         this.callbacks?.onProgress(this.currentIndex, this.queue.length, this.foundCount)
         continue
       }
 
-      // A cancelled/stale load resolves []; scoring it would still mark
-      // "Google Scholar" as searched for this source.
-      if (superseded()) return
+      // Session cache hit: reuse previously fetched Scholar candidates for
+      // identical normalized queries without hitting Google Scholar again.
+      const cached = this.getCachedCandidates(item.searchText)
+      let candidates: ScholarCandidate[] | 'captcha'
+      let fromCache = false
 
-      if (candidates === 'captcha') {
-        console.log('[Scholar] Got CAPTCHA')
-        this.rateLimiter.onCaptcha()
-        this.setStatus('captcha')
-        this.callbacks?.onCaptcha(url)
-        return // Will resume from resumeAfterCaptcha()
+      if (cached !== null) {
+        candidates = cached
+        fromCache = true
+        console.log(`[Scholar] Cache hit (${candidates.length} candidates) for ${item.sourceId}`)
+      } else {
+        this.setPhase(this.rateLimiter.isInCaptchaCooldown() ? 'cooldown' : 'pacing', item.sourceId)
+        if (nextSlotWait !== null) {
+          await nextSlotWait
+          nextSlotWait = null
+        } else {
+          await this.rateLimiter.waitForSlot()
+        }
+        if (superseded()) return
+
+        // Re-check skip after sleeping in case the user marked Valid/Muaf
+        // during the pacing delay.
+        if (this.callbacks?.shouldSkipItem?.(item)) {
+          this.callbacks.onSourceDone({
+            pdfId: item.pdfId,
+            sourceId: item.sourceId,
+            updated: false,
+            bestMatchChanged: false,
+            candidatesCount: 0,
+            decisionTag: null,
+            previousDecisionTag: null,
+            fromCache: false,
+            skipped: true,
+          })
+          this.currentIndex++
+          this.callbacks?.onProgress(this.currentIndex, this.queue.length, this.foundCount)
+          continue
+        }
+
+        const url = buildSearchUrl(item.searchText)
+        console.log(`[Scholar] Searching: ${url.substring(0, 120)}...`)
+        this.setPhase('loading', item.sourceId)
+
+        try {
+          candidates = await this.loadAndExtract(url)
+        } catch (err) {
+          if (superseded()) return
+          this.callbacks?.onError(item.sourceId, `${err}`)
+          this.currentIndex++
+          this.callbacks?.onProgress(this.currentIndex, this.queue.length, this.foundCount)
+          continue
+        }
+
+        // A cancelled/stale load resolves []; scoring it would still mark
+        // "Google Scholar" as searched for this source.
+        if (superseded()) return
+
+        if (candidates === 'captcha') {
+          console.log('[Scholar] Got CAPTCHA')
+          this.rateLimiter.onCaptcha()
+          this.setPhase('captcha', item.sourceId)
+          this.setStatus('captcha')
+          this.callbacks?.onCaptcha(url)
+          return // Will resume from resumeAfterCaptcha()
+        }
+
+        const enrichedCount = await this.enrichTopCandidate(candidates, item.searchText, item.sourceId, superseded)
+        if (superseded()) return
+        console.log(`[Scholar] Got ${candidates.length} candidates (${enrichedCount} with APA)`)
+        this.putCachedCandidates(item.searchText, candidates)
       }
-
-      const enrichedCount = await this.enrichTopCandidate(candidates, item.searchText, superseded)
-      if (superseded()) return
-      console.log(`[Scholar] Got ${candidates.length} candidates (${enrichedCount} with APA)`)
 
       // Kick off scoring in the background. Crucially, we also pre-reserve
       // the next iteration's rate-limit slot right now so that its 4–7 s
       // sleep runs in parallel with the ~100–500 ms scoring POST, instead
-      // of serially after it. Only pre-reserve when a next iteration will
-      // actually exist — otherwise the reservation is wasted and leaves
-      // `lastRequest` stale at shutdown.
+      // of serially after it. Only pre-reserve when the next item will
+      // actually hit Scholar (exists, not skipped, not cached).
       // Always call scoreScholar — even with an empty candidate list — so the
       // backend records "Google Scholar" in databases_searched and broadcasts
       // it to the UI. Without this, a scanned-but-empty source has no GS link.
-      const scorePromise: Promise<{ updated: boolean } | null> = api
+      this.setPhase('scoring', item.sourceId)
+      const scorePromise = api
         .scoreScholar(
           item.pdfId,
           item.sourceId,
@@ -590,26 +769,53 @@ export class ScholarScanner {
           return null
         })
 
-      if (this.currentIndex + 1 < this.queue.length && !superseded()) {
+      const nextItem = this.queue[this.currentIndex + 1]
+      if (
+        nextItem &&
+        !superseded() &&
+        !this.callbacks?.shouldSkipItem?.(nextItem) &&
+        this.getCachedCandidates(nextItem.searchText) === null
+      ) {
         nextSlotWait = this.rateLimiter.waitForSlot()
       }
 
       const response = await scorePromise
       if (superseded()) return
-      const updated = response?.updated ?? false
+      const bestMatchChanged = response ? (response.best_match_changed ?? response.updated) : false
+      const updated = bestMatchChanged
+      const decisionTag =
+        response?.decision_tag ??
+        response?.result?.decision_tag_override ??
+        response?.result?.decision_tag ??
+        null
+      const previousDecisionTag = response?.previous_decision_tag ?? null
       if (updated) this.foundCount++
-      this.callbacks?.onSourceDone(item.sourceId, updated)
+      this.callbacks?.onSourceDone({
+        pdfId: item.pdfId,
+        sourceId: item.sourceId,
+        updated,
+        bestMatchChanged,
+        candidatesCount: candidates.length,
+        decisionTag,
+        previousDecisionTag,
+        fromCache,
+        skipped: false,
+      })
 
       this.currentIndex++
       this.callbacks?.onProgress(this.currentIndex, this.queue.length, this.foundCount)
     }
 
-    if (!superseded()) this.setStatus('done')
+    if (!superseded()) {
+      this.setPhase('idle', null)
+      this.setStatus('done')
+    }
   }
 
   private async enrichTopCandidate(
     candidates: ScholarCandidate[],
     searchText: string,
+    sourceId: string,
     superseded: () => boolean,
   ): Promise<number> {
     if (candidates.length === 0) return 0
@@ -623,10 +829,13 @@ export class ScholarScanner {
       }
     }
     const top = candidates[topIdx]
-    if (top.scraped_truncated && top.cid) {
+    // Gate APA fetch on relevance: unrelated truncated results on fabricated
+    // citations must not waste 1.5–3s + an extra Scholar HTTP request.
+    if (shouldFetchApaForCandidate(top, searchText)) {
+      this.setPhase('fetching_apa', sourceId)
       await this.rateLimiter.waitForFollowUp()
       if (superseded()) return 0
-      const apa = await this.fetchApaForCid(top.cid)
+      const apa = await this.fetchApaForCid(top.cid!)
       if (apa) {
         top.apa_citation = apa
         return 1
@@ -675,6 +884,7 @@ export class ScholarScanner {
       const cleanup = (): void => {
         if (this.abortActiveLoad === abort) this.abortActiveLoad = null
         try {
+          view.removeEventListener('dom-ready', onDomReady)
           view.removeEventListener('did-stop-loading', onLoaded)
           view.removeEventListener('did-fail-load', onFailed)
         } catch {
@@ -778,6 +988,19 @@ export class ScholarScanner {
         }
       }
 
+      // Scholar's search results and CAPTCHA forms are server-rendered in the
+      // initial HTML, so start extraction as soon as DOMContentLoaded fires
+      // (while images/fonts continue loading naturally in the background to
+      // keep the normal browser fingerprint). did-stop-loading remains hooked
+      // as fallback for error pages or cases where dom-ready doesn't fire.
+      const onDomReady = (): void => {
+        if (settled || loadError !== null) return
+        const currentUrl = typeof view.getURL === 'function' ? view.getURL() : ''
+        if (currentUrl === 'about:blank') return
+        void onLoaded()
+      }
+
+      view.addEventListener('dom-ready', onDomReady)
       view.addEventListener('did-stop-loading', onLoaded)
       view.addEventListener('did-fail-load', onFailed)
 

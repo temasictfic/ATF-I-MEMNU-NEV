@@ -15,6 +15,7 @@ import styles from './SettingsPage.module.css'
 import { hostAPI } from '../../host/bridge'
 import { api } from '../../api/rest-client'
 import { sortDatabasesForAutoOrder } from '../../utils/database-order'
+import { scholarScanner } from '../../services/scholar-scanner'
 
 interface NumberSettingInputProps {
   value: number
@@ -306,6 +307,7 @@ export default function SettingsPage() {
     setScholarSessionMessage(null)
     try {
       await hostAPI.clearScholarSession()
+      scholarScanner.clearCache()
       setScholarSessionMessage(t('settings.cache.scholarSessionCleared'))
     } catch (error) {
       console.error('Failed to clear Scholar session:', error)

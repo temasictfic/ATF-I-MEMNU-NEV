@@ -71,7 +71,9 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
     onError: (_sourceId, _error) => {
       // Errors are non-fatal; scanner continues to next item
     },
-    onSourceDone: (sourceId, updated) => {
+    onSourceDone: (event) => {
+      const { sourceId, updated, skipped } = event
+      if (skipped) return
       set({ currentSourceId: sourceId, lastDoneSourceId: sourceId, lastDoneUpdated: updated })
       // Locally mark "Google Scholar" as searched for this source so the
       // DATABASE RESULTS list updates immediately, independent of any WS

@@ -220,6 +220,7 @@ export interface ScholarCandidate {
   authors: string[]
   year?: number
   doi?: string
+  journal?: string
   url: string
   snippet?: string
   apa_citation?: string
@@ -229,5 +230,9 @@ export interface ScholarCandidate {
 
 export interface ScoreScholarResponse {
   updated: boolean
+  best_match_changed?: boolean
+  candidates_count?: number
+  decision_tag?: DecisionTag | null
+  previous_decision_tag?: DecisionTag | null
   result: VerificationResult | null
 }
