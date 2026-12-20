@@ -65,6 +65,45 @@ export type ExclusionInfo =
 const URL_RE = /(?:https?:\/\/|www\.)[^\s<>()]+/gi
 const DOI_RE = /\b10\.\d{4,9}\/\S+/gi
 const YEAR_RE = /(?:19|20)\d{2}/
+const YEAR_PATTERNS: readonly RegExp[] = [
+  /\((?:[A-Za-zÀ-ɏ]+\.?\s+)?((?:19|20)\d{2})[a-z]?\s*(?:[,)]|$)/i,
+  /\b((?:19|20)\d{2})[a-z]?\s*;\s*\d{1,4}(?:\s*\(|\s*:|\b)/,
+  /(?:^|[.,]\s*)((?:19|20)\d{2})[a-z]?(?=\s*(?:[,.;)]|$))/,
+  // IEEE-style: ", May 1997." — month name (abbreviated or full) before year
+  /(?:^|[.,]\s*)(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s*\.?\s*((?:19|20)\d{2})[a-z]?(?=\s*(?:[,.;)]|$))/i,
+]
+
+interface ParsedExclusionEntries {
+  nonDoiUrlEntry: ExclusionEntry | null
+  yearBeforeEntry: ExclusionEntry | null
+  allowedDomains: string[]
+  wordEntries: ExclusionEntry[]
+}
+
+const _parsedEntriesCache = new WeakMap<readonly ExclusionEntry[], ParsedExclusionEntries>()
+
+function getParsedEntries(exclusionEntries: readonly ExclusionEntry[]): ParsedExclusionEntries {
+  let cached = _parsedEntriesCache.get(exclusionEntries)
+  if (cached) return cached
+  let nonDoiUrlEntry: ExclusionEntry | null = null
+  let yearBeforeEntry: ExclusionEntry | null = null
+  const allowedDomains: string[] = []
+  const wordEntries: ExclusionEntry[] = []
+  for (const entry of exclusionEntries) {
+    if (entry.kind === 'non-doi-url') {
+      nonDoiUrlEntry = entry
+    } else if (entry.kind === 'non-doi-domain') {
+      if (entry.domain) allowedDomains.push(entry.domain)
+    } else if (entry.kind === 'year-before') {
+      yearBeforeEntry ??= entry
+    } else if (entry.word) {
+      wordEntries.push(entry)
+    }
+  }
+  cached = { nonDoiUrlEntry, yearBeforeEntry, allowedDomains, wordEntries }
+  _parsedEntriesCache.set(exclusionEntries, cached)
+  return cached
+}
 
 export function normalizeExclusionCacheKey(text: string): string {
   return (text || '').trim().replace(/\s+/g, ' ')
@@ -117,14 +156,7 @@ export function extractCitationYear(sourceText: string): number | undefined {
   const masked = sourceText
     .replace(URL_RE, match => ' '.repeat(match.length))
     .replace(DOI_RE, match => ' '.repeat(match.length))
-  const patterns = [
-    /\((?:[A-Za-zÀ-ɏ]+\.?\s+)?((?:19|20)\d{2})[a-z]?\s*(?:[,)]|$)/i,
-    /\b((?:19|20)\d{2})[a-z]?\s*;\s*\d{1,4}(?:\s*\(|\s*:|\b)/,
-    /(?:^|[.,]\s*)((?:19|20)\d{2})[a-z]?(?=\s*(?:[,.;)]|$))/,
-    // IEEE-style: ", May 1997." — month name (abbreviated or full) before year
-    /(?:^|[.,]\s*)(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s*\.?\s*((?:19|20)\d{2})[a-z]?(?=\s*(?:[,.;)]|$))/i,
-  ]
-  for (const pattern of patterns) {
+  for (const pattern of YEAR_PATTERNS) {
     const match = masked.match(pattern)
     if (!match) continue
     const year = Number(match[1])
@@ -161,6 +193,17 @@ function isDoiHostname(hostname: string | null): boolean {
 
 function isAllowedHostname(hostname: string | null, allowedDomains: string[]): boolean {
   return hostname !== null && allowedDomains.some(domain => hostname === domain || hostname.endsWith(`.${domain}`))
+}
+
+function hasDisallowedNonDoiUrl(sourceText: string, allowedDomains: string[]): boolean {
+  const urls = sourceText.match(URL_RE)
+  if (!urls) return false
+  for (const url of urls) {
+    const host = urlHostname(url)
+    if (isDoiHostname(host)) continue
+    if (!isAllowedHostname(host, allowedDomains)) return true
+  }
+  return false
 }
 
 /**
@@ -209,47 +252,28 @@ export function computeExclusion(
 
   const useMl = config?.mode === 'ml' && config.mlReady === true
 
-  // Collect centrally synced `non-doi-domain` allowlist entries from the
-  // Google Sheet in both ML mode and Legacy Sheet mode so updating allowed
-  // domains in the Sheet propagates automatically to all users.
-  let nonDoiUrlEntry: ExclusionEntry | null = null
-  let yearBeforeEntry: ExclusionEntry | null = null
-  const allowedDomains: string[] = []
-  for (const entry of exclusionEntries) {
-    if (entry.kind === 'non-doi-url') {
-      nonDoiUrlEntry = entry
-    } else if (entry.kind === 'non-doi-domain') {
-      if (entry.domain) allowedDomains.push(entry.domain)
-    } else if (entry.kind === 'year-before') {
-      yearBeforeEntry ??= entry
-    }
-  }
-
-  const citationYear = extractCitationYear(sourceText)
-  const nonDoiUrls = (sourceText.match(URL_RE) ?? [])
-    .filter(url => !isDoiHostname(urlHostname(url)))
+  // Memoized per `exclusionEntries` reference so hot loops (selectPdfOverview,
+  // sourceCards) avoid rescanning entries and reallocating `allowedDomains`.
+  const { nonDoiUrlEntry, yearBeforeEntry, allowedDomains, wordEntries } =
+    getParsedEntries(exclusionEntries)
 
   if (useMl && config) {
-    if (
-      config.yearBeforeEnabled
-      && citationYear !== undefined
-      && citationYear < config.yearBefore
-    ) {
-      const yearReason = reasons.yearBeforeWithYear
-        ? reasons.yearBeforeWithYear(config.yearBefore)
-        : reasons.yearBefore
-      return {
-        excluded: true,
-        reason: yearReason,
-        kind: 'year-before',
-        ...mlMeta,
+    if (config.yearBeforeEnabled) {
+      const citationYear = extractCitationYear(sourceText)
+      if (citationYear !== undefined && citationYear < config.yearBefore) {
+        const yearReason = reasons.yearBeforeWithYear
+          ? reasons.yearBeforeWithYear(config.yearBefore)
+          : reasons.yearBefore
+        return {
+          excluded: true,
+          reason: yearReason,
+          kind: 'year-before',
+          ...mlMeta,
+        }
       }
     }
 
-    if (
-      config.nonDoiUrlEnabled
-      && nonDoiUrls.some(url => !isAllowedHostname(urlHostname(url), allowedDomains))
-    ) {
+    if (config.nonDoiUrlEnabled && hasDisallowedNonDoiUrl(sourceText, allowedDomains)) {
       return {
         excluded: true,
         reason: reasons.nonDoiUrl,
@@ -275,37 +299,28 @@ export function computeExclusion(
     }
   } else {
     // Legacy Google Sheet mode (or automatic transitional fallback when ML isn't ready)
-    const lower = foldExclusionText(sourceText)
-    for (const entry of exclusionEntries) {
-      if (
-        entry.kind === 'non-doi-url'
-        || entry.kind === 'non-doi-domain'
-        || entry.kind === 'year-before'
-      ) {
-        continue
-      }
-      if (entry.word && lower.includes(entry.word)) {
-        return { excluded: true, reason: entry.reason || entry.word, kind: 'word', ...mlMeta }
+    if (wordEntries.length > 0) {
+      const lower = foldExclusionText(sourceText)
+      for (const entry of wordEntries) {
+        if (entry.word && lower.includes(entry.word)) {
+          return { excluded: true, reason: entry.reason || entry.word, kind: 'word', ...mlMeta }
+        }
       }
     }
 
-    if (
-      yearBeforeEntry?.yearBefore !== undefined
-      && citationYear !== undefined
-      && citationYear < yearBeforeEntry.yearBefore
-    ) {
-      return {
-        excluded: true,
-        reason: yearBeforeEntry.reason || reasons.yearBefore,
-        kind: 'year-before',
-        ...mlMeta,
+    if (yearBeforeEntry?.yearBefore !== undefined) {
+      const citationYear = extractCitationYear(sourceText)
+      if (citationYear !== undefined && citationYear < yearBeforeEntry.yearBefore) {
+        return {
+          excluded: true,
+          reason: yearBeforeEntry.reason || reasons.yearBefore,
+          kind: 'year-before',
+          ...mlMeta,
+        }
       }
     }
 
-    if (
-      nonDoiUrlEntry !== null
-      && nonDoiUrls.some(url => !isAllowedHostname(urlHostname(url), allowedDomains))
-    ) {
+    if (nonDoiUrlEntry !== null && hasDisallowedNonDoiUrl(sourceText, allowedDomains)) {
       return {
         excluded: true,
         reason: nonDoiUrlEntry.reason || reasons.nonDoiUrl,

@@ -141,3 +141,49 @@ test('selectPdfOverview keeps entry identity when counts do not change', () => {
 
   assert.strictEqual(first.pdf2, second.pdf2)
 })
+
+test('selectPdfOverview matches sanitized ML prediction keys for unopened numbered PDFs', async () => {
+  const { buildExclusionConfig, normalizeExclusionCacheKey } = await import(
+    '../src/lib/verification/exclusion.ts'
+  )
+  const sources = [
+    { id: 's_book', text: '[1] Hatcher, A. (2002). Algebraic Topology. Cambridge University Press.' },
+    { id: 's_article', text: '[2] Smith, J. (2022). Paper Title. Nature.' },
+  ]
+  const resultsByPdf = {
+    pdf_unopened: {
+      s_book: makeResult('s_book', 'low'),
+      s_article: makeResult('s_article', 'high', { best_match: VALID_MATCH }),
+    },
+  }
+  const config = buildExclusionConfig({ exclusion_mode: 'ml' }, true)
+  const mlPredictions = {
+    [normalizeExclusionCacheKey('Hatcher, A. (2002). Algebraic Topology. Cambridge University Press.')]: {
+      category: 'book',
+      confidence: 0.96,
+    },
+    [normalizeExclusionCacheKey('Smith, J. (2022). Paper Title. Nature.')]: {
+      category: 'journal_article',
+      confidence: 0.98,
+    },
+  }
+
+  const overview = selectPdfOverview(
+    { resultsByPdf, priorResultsByPdf: {}, verifyTexts: {} },
+    { pdf_unopened: sources },
+    [],
+    config,
+    mlPredictions,
+  )
+
+  assert.deepEqual(overview.pdf_unopened, {
+    running: false,
+    hasResults: true,
+    high: 1,
+    medium: 0,
+    low: 0,
+    valid: 1,
+    citation: 0,
+    fabricated: 0,
+  })
+})

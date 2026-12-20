@@ -10,6 +10,7 @@
 
 import type { SourceRectangle, VerificationResult } from '../../api/types'
 import type { ExclusionEntry } from '../../utils/exclusion-list'
+import { sanitizeSourceText } from '../../utils/source-text'
 import {
   computeExclusion,
   normalizeExclusionCacheKey,
@@ -77,7 +78,7 @@ function computeExcludedIds(
 ): Set<string> {
   const excluded = new Set<string>()
   for (const source of sources) {
-    const text = verifyTexts[source.id] ?? source.text ?? ''
+    const text = verifyTexts[source.id] ?? sanitizeSourceText(source.text ?? '')
     const pred = mlPredictions[normalizeExclusionCacheKey(text)]
     if (
       computeExclusion(
