@@ -1168,18 +1168,26 @@ export default function VerificationPage() {
       await loadSourcesFn(pdfId)
       sourcesForPdf = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
     }
+    const initialVerifyTexts = useVerificationStore.getState().verifyTexts
+    const textsToClassify = sourcesForPdf
+      .map(source => initialVerifyTexts[source.id] ?? sanitizeSourceText(source.text ?? ''))
+      .filter(Boolean)
+    if (textsToClassify.length > 0) {
+      await useSettingsStore.getState().classifyExclusionTexts(textsToClassify)
+    }
+
     const enabledMap = useVerificationStore.getState().enabledSources
     const progressMap = useVerificationStore.getState().sourceProgress
     const allVerifyTexts = useVerificationStore.getState().verifyTexts
-    const exclusionList = useSettingsStore.getState().exclusionEntries
-    const reportMuafReasons = getMuafReasons()
     const ssReport = useSettingsStore.getState()
+    const exclusionList = ssReport.exclusionEntries
+    const reportMuafReasons = getMuafReasons()
     const reportExclCfg = buildExclusionConfig(ssReport.settings, ssReport.mlExclusionReady)
     const reportMlPreds = ssReport.mlPredictions
 
     const cards = sourcesForPdf.map(source => {
       const override = enabledMap[source.id]
-      const text = allVerifyTexts[source.id] ?? source.text ?? ''
+      const text = allVerifyTexts[source.id] ?? sanitizeSourceText(source.text ?? '')
       const exclusion = computeExclusion(
         text,
         override,

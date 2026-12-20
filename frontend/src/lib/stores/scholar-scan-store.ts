@@ -114,10 +114,28 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
     sourceIds?: string[],
     generation?: number,
   ): Promise<ScholarQueueItem[]> {
-    const verStore = useVerificationStore.getState()
+    const initialVerStore = useVerificationStore.getState()
     const srcStore = useSourcesStore.getState()
-    const results = verStore.resultsByPdf[pdfId] ?? {}
+    const initialResults = initialVerStore.resultsByPdf[pdfId] ?? {}
     const sources = srcStore.sourcesByPdf[pdfId] ?? []
+
+    // Pre-filter to candidate sources before classifying/evaluating exclusions
+    // so single-source or targeted scans don't classify the entire PDF.
+    const sourceIdSet = sourceIds ? new Set(sourceIds) : null
+    const candidates = sources.filter(s =>
+      sourceIdSet ? sourceIdSet.has(s.id) : shouldAutoScholarScan(initialResults[s.id]),
+    )
+    if (candidates.length === 0) return []
+
+    const textsToClassify = candidates
+      .map(s => initialVerStore.verifyTexts[s.id] ?? sanitizeSourceText(s.text))
+      .filter(Boolean)
+    if (textsToClassify.length > 0) {
+      await useSettingsStore.getState().classifyExclusionTexts(textsToClassify)
+      if (generation !== undefined && generation !== scanGeneration) return []
+    }
+
+    const verStore = useVerificationStore.getState()
     const enabledSources = verStore.enabledSources
     const settingsState = useSettingsStore.getState()
     const exclusionEntries = settingsState.exclusionEntries
@@ -125,7 +143,7 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
     const mlPredictions = settingsState.mlPredictions
     const muafReasons = getMuafReasons()
 
-    const selected = sources.filter((s) => {
+    const selected = candidates.filter((s) => {
       // Drop Muaf cards regardless of which entry-point asked for the
       // scan. The single-source path used to short-circuit on the
       // explicit `sourceIds` argument and bypass every Muaf check —
@@ -141,9 +159,7 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
         exclusionConfig,
         pred,
       )
-      if (info.excluded) return false
-      if (sourceIds) return sourceIds.includes(s.id)
-      return shouldAutoScholarScan(results[s.id])
+      return !info.excluded
     })
 
     const items = new Array<ScholarQueueItem>(selected.length)
