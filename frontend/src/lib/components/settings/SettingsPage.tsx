@@ -8,7 +8,7 @@ import {
   DEFAULT_EXCLUSION_EDIT_URL,
 } from '../../stores/settings-store'
 import {
-  DEFAULT_EXCLUSION_CATEGORIES,
+  buildExclusionConfig,
   EXCLUDABLE_CATEGORIES,
 } from '../../verification/exclusion'
 import styles from './SettingsPage.module.css'
@@ -185,16 +185,19 @@ export default function SettingsPage() {
   const [modalListUrl, setModalListUrl] = useState('')
   const [modalEditUrl, setModalEditUrl] = useState('')
 
-  // Escape closes the URL modal wherever focus is (the overlay itself is not
-  // focusable, so an onKeyDown on it only fired from inside the inputs).
+  // Escape closes open exclusion modals wherever focus is (the overlay itself
+  // is not focusable, so an onKeyDown on it only fires from focused inputs).
   useEffect(() => {
-    if (!exclusionModalOpen) return
+    if (!exclusionModalOpen && !modelExclusionModalOpen) return
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') setExclusionModalOpen(false)
+      if (e.key === 'Escape') {
+        if (modelExclusionModalOpen) setModelExclusionModalOpen(false)
+        if (exclusionModalOpen) setExclusionModalOpen(false)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [exclusionModalOpen])
+  }, [exclusionModalOpen, modelExclusionModalOpen])
 
   const openaireToken = settings.api_keys?.openaire
   const openaireConnected = !!openaireToken
@@ -930,7 +933,7 @@ export default function SettingsPage() {
           {(() => {
             const exclusionEnabled = settings.exclusion_enabled ?? true
             const isMlMode = (settings.exclusion_mode ?? 'ml') === 'ml'
-            const catMap = { ...DEFAULT_EXCLUSION_CATEGORIES, ...(settings.exclusion_categories ?? {}) }
+            const catMap = buildExclusionConfig(settings, mlExclusionReady).categories
             const yearBeforeEnabled = settings.exclusion_year_before_enabled ?? true
             const yearBefore = settings.exclusion_year_before ?? 2001
             const nonDoiUrlEnabled = settings.exclusion_non_doi_url_enabled ?? true
@@ -1023,9 +1026,6 @@ export default function SettingsPage() {
                       className={`${styles['modal-card']} ${styles['modal-card-wide']}`}
                       role="dialog"
                       aria-modal="true"
-                      onKeyDown={e => {
-                        if (e.key === 'Escape') setModelExclusionModalOpen(false)
-                      }}
                     >
                       <div className={styles['modal-header']}>
                         <h3 className={styles['modal-title']}>{t('settings.exclusion.modalTitle')}</h3>

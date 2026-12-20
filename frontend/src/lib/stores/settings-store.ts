@@ -8,6 +8,7 @@ import {
 import i18n from '../i18n'
 import { parseExclusionList, type ExclusionEntry } from '../utils/exclusion-list'
 import {
+  buildExclusionConfig,
   DEFAULT_EXCLUSION_CATEGORIES,
   normalizeExclusionCacheKey,
 } from '../verification/exclusion'
@@ -333,10 +334,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
 
   toggleExclusionCategory: (category) => {
     set(state => {
-      const current = {
-        ...DEFAULT_EXCLUSION_CATEGORIES,
-        ...(state.settings.exclusion_categories ?? {}),
-      }
+      const current = buildExclusionConfig(state.settings, state.mlExclusionReady).categories
       return {
         settings: {
           ...state.settings,
