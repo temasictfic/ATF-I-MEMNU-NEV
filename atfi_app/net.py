@@ -140,11 +140,10 @@ def fetch_text_conditional(
             )
     except HTTPError as exc:
         if exc.code == 304:
-            return (
-                None,
-                (exc.headers.get("ETag") if exc.headers else None) or etag,
-                (exc.headers.get("Last-Modified") if exc.headers else None) or last_modified,
-            )
+            resp_etag = (exc.headers.get("ETag") if exc.headers else None) or etag
+            resp_lm = (exc.headers.get("Last-Modified") if exc.headers else None) or last_modified
+            exc.close()
+            return (None, resp_etag, resp_lm)
         raise
 
 

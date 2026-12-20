@@ -465,8 +465,15 @@ def test_exclusion_list_fetch_and_offline_cache(host_client, server, monkeypatch
     assert first["text"] == "a\tb\n"
     assert first["fromCache"] is False
     assert first["lastUpdated"]
-    offline = _rpc(client, "fetchExclusionList", f"{base}/gone.tsv").json()["result"]
+    # Same URL going unreachable falls back to its own cached copy
+    _Handler.routes = {}
+    offline = _rpc(client, "fetchExclusionList", f"{base}/list.tsv").json()["result"]
     assert offline["fromCache"] is True and offline["text"] == "a\tb\n"
+    assert offline["lastUpdated"] == first["lastUpdated"]
+    # A different failing URL must not silently serve the previous URL's cache
+    other = _rpc(client, "fetchExclusionList", f"{base}/gone.tsv").json()["result"]
+    assert other["fromCache"] is False and other["text"] is None
+    assert other.get("error")
 
 
 # --------------------------------------------------------------------------
@@ -603,3 +610,33 @@ def test_fetch_exclusion_list_uses_etag_304(host_client) -> None:
         assert state["hits"] == 3
     finally:
         httpd.shutdown()
+        httpd.server_close()
+
+
+def test_fetch_text_conditional_closes_304_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from urllib.error import HTTPError
+
+    from atfi_app import net
+
+    closed = False
+
+    class _TrackingHTTPError(HTTPError):
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    def _raise_304(*args: Any, **kwargs: Any):
+        raise _TrackingHTTPError(
+            "https://example.com/sheet.tsv",
+            304,
+            "Not Modified",
+            {"ETag": '"v9"'},  # type: ignore[arg-type]
+            None,
+        )
+
+    monkeypatch.setattr(net, "open_url", _raise_304)
+    text, etag, lm = net.fetch_text_conditional("https://example.com/sheet.tsv", etag='"v8"')
+    assert text is None
+    assert etag == '"v9"'
+    assert lm is None
+    assert closed is True

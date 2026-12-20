@@ -207,7 +207,9 @@ class HostServices:
         except (OSError, ValueError):
             meta = {}
 
-        same_url = cached_text is not None and meta.get("url") == url
+        cached_url = meta.get("url")
+        same_url = cached_text is not None and cached_url == url
+        cache_usable_on_error = cached_text is not None and (same_url or cached_url is None)
         fetched_at = meta.get("fetched_at")
         has_valid_ts = isinstance(fetched_at, (int, float)) and fetched_at > 0
 
@@ -224,7 +226,7 @@ class HostServices:
                 timeout=20,
             )
         except Exception as exc:  # noqa: BLE001
-            if cached_text is not None:
+            if cache_usable_on_error:
                 res: dict[str, Any] = {
                     "text": cached_text,
                     "fromCache": True,
