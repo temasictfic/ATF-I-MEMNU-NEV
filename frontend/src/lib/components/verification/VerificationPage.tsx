@@ -271,7 +271,7 @@ export default function VerificationPage() {
     timers.set(key, setTimeout(() => {
       timers.delete(key)
       start()
-    }, 500))
+    }, 150))
   }, [])
   const cancelScheduledScholarStart = useCallback((key?: string) => {
     const timers = scholarStartTimersRef.current
@@ -1692,11 +1692,12 @@ export default function VerificationPage() {
     // effect and probe a torn-down webview.
     const timers = new Set<ReturnType<typeof setTimeout>>()
     const onPageLoaded = (): void => {
-      // Wait for page to fully render before checking
+      // Brief settle window before probing — PROBE_PAGE_STATE_SCRIPT already
+      // requires ready + hasResults + !hasCaptcha, so 350ms avoids the old 2s lag.
       const timer = setTimeout(() => {
         timers.delete(timer)
         void checkCaptchaSolved()
-      }, 2000)
+      }, 350)
       timers.add(timer)
     }
 
