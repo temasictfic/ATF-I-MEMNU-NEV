@@ -158,7 +158,10 @@ export default function App() {
           onClick={() => {
             document.querySelectorAll('[data-scrollable]').forEach(el => {
               if (el.getClientRects().length > 0) {
-                el.scrollTo({ top: 0, behavior: 'smooth' })
+                const evt = new CustomEvent('atfi:scroll-to-top', { cancelable: true })
+                if (el.dispatchEvent(evt)) {
+                  el.scrollTo({ top: 0, behavior: 'smooth' })
+                }
               }
             })
           }}

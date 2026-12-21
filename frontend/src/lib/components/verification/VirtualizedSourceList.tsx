@@ -208,11 +208,28 @@ export function VirtualizedSourceList({
         cancelActiveJump()
       }
     }
+    const onScrollToTop = (e: Event) => {
+      e.preventDefault()
+      cancelActiveJump()
+      const firstId = cardsRef.current[0]?.source.id
+      if (!shouldVirtualizeRef.current || !firstId || cardNodesRef.current.has(firstId)) {
+        el.scrollTo({ top: 0, behavior: 'smooth' })
+        return
+      }
+      // When scrolled far down in a virtualized list, smooth-scrolling across
+      // unmeasured cards shifts topSpacer mid-animation and can stop short of
+      // the top. Jump directly to 0 so the top slice mounts with topSpacer = 0.
+      el.scrollTop = 0
+      scrollTopRef.current = 0
+      setScrollTop(0)
+    }
+    el.addEventListener('atfi:scroll-to-top', onScrollToTop)
     el.addEventListener('wheel', cancelActiveJump, { passive: true })
     el.addEventListener('pointerdown', cancelActiveJump, { passive: true })
     el.addEventListener('touchstart', cancelActiveJump, { passive: true })
     el.addEventListener('keydown', onKeyDown)
     return () => {
+      el.removeEventListener('atfi:scroll-to-top', onScrollToTop)
       el.removeEventListener('wheel', cancelActiveJump)
       el.removeEventListener('pointerdown', cancelActiveJump)
       el.removeEventListener('touchstart', cancelActiveJump)
