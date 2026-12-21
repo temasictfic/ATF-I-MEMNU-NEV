@@ -432,6 +432,42 @@ begin
   CleanupObsoleteModels();
 end;
 
+function EndsWithText(const S, Suffix: String): Boolean;
+begin
+  Result := (Length(S) >= Length(Suffix)) and
+    (CompareText(Copy(S, Length(S) - Length(Suffix) + 1, Length(Suffix)), Suffix) = 0);
+end;
+
+procedure CleanupOldInstallers();
+var
+  UpdatesDir, CurrentExe, FullPath, Name: String;
+  FindRec: TFindRec;
+begin
+  UpdatesDir := ExpandConstant('{localappdata}\atfi-memnu-app\updates');
+  if not DirExists(UpdatesDir) then
+    Exit;
+  CurrentExe := ExpandConstant('{srcexe}');
+  if FindFirst(UpdatesDir + '\*', FindRec) then
+  try
+    repeat
+      if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+      begin
+        Name := FindRec.Name;
+        if (Pos('kaynakca-kontrol-sistemi-setup-', LowerCase(Name)) = 1) and
+           (EndsWithText(Name, '.exe') or EndsWithText(Name, '.exe.part')) then
+        begin
+          FullPath := UpdatesDir + '\' + Name;
+          if CompareText(FullPath, CurrentExe) <> 0 then
+            DeleteFile(FullPath);
+        end;
+      end;
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+  RemoveDir(UpdatesDir);
+end;
+
 { ---------------- Old Electron install ---------------- }
 
 { The uninstall string's executable: the first quoted token, or up to the first space. }
@@ -531,6 +567,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     InstallModelFiles();
+    CleanupOldInstallers();
     EnsureShortcuts();
   end;
 end;
