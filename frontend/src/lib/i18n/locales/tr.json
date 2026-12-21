@@ -69,7 +69,7 @@
       "pubmedLabel": "PubMed (NCBI) API Anahtarı",
       "pubmedDesc": "İsteğe bağlı — istek limitlerini artırır",
       "openalexLabel": "OpenAlex API Anahtarı",
-      "openalexDesc": "Önerilen — günlük ücretsiz arama bütçesini 0,10$'dan (~100/gün) 1,00$'a (~1.000/gün) çıkarır; DOI sorguları ücretsizdir",
+      "openalexDesc": "İsteğe bağlı — istek limitlerini artırır",
       "requestOpenalexKey": "Ücretsiz API anahtarı al",
       "baseLabel": "BASE API Anahtarı",
       "baseDesc": "\"Access BASE's HTTP API\" seçeneğini işaretleyin",

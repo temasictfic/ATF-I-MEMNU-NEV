@@ -69,7 +69,7 @@
       "pubmedLabel": "PubMed (NCBI) API Key",
       "pubmedDesc": "Optional - increases rate limits",
       "openalexLabel": "OpenAlex API Key",
-      "openalexDesc": "Recommended — raises daily free search budget from $0.10 (~100/day) to $1.00 (~1,000/day); DOI lookups are free",
+      "openalexDesc": "Optional - increases rate limits",
       "requestOpenalexKey": "Get a free OpenAlex API key",
       "baseLabel": "BASE API Key",
       "baseDesc": "Tick \"Access BASE's HTTP API\"",
