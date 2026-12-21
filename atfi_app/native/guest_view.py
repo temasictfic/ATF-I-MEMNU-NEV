@@ -134,6 +134,17 @@ def _error_code(status: Any) -> int:
     return -2  # ERR_FAILED
 
 
+def _normalize_find_counts(matches: int, active: int) -> tuple[int, int]:
+    """Normalize WebView2 Find counts to ``(matches, activeMatchOrdinal)``.
+
+    ``CoreWebView2Find.ActiveMatchIndex`` is already 1-based (``1..MatchCount``)
+    and reports ``0`` or ``-1`` when there is no active match.
+    """
+    total = max(0, matches)
+    ordinal = min(active, total) if total > 0 and active > 0 else 0
+    return total, ordinal
+
+
 class GuestView:
     def __init__(self, manager: GuestViewManager, view_id: str, options: dict[str, Any]) -> None:
         self.manager = manager
@@ -350,10 +361,11 @@ class GuestView:
             active = int(find.ActiveMatchIndex)
         except Exception:  # noqa: BLE001
             return
+        total, ordinal = _normalize_find_counts(matches, active)
         result = {
             "requestId": self._find_request_id,
-            "matches": max(0, matches),
-            "activeMatchOrdinal": active + 1 if active >= 0 else 0,
+            "matches": total,
+            "activeMatchOrdinal": ordinal,
             "finalUpdate": True,
         }
         self._emit("found-in-page", result=result)

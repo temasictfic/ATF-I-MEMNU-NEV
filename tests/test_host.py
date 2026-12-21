@@ -800,3 +800,84 @@ def test_static_assets_carry_immutable_cache_headers(tmp_path: Path) -> None:
         r_fav = client.get("/favicon.ico")
         assert r_fav.status_code == 200
         assert "max-age=" in (r_fav.headers.get("cache-control") or "")
+
+
+def test_guest_view_emit_find_uses_one_based_active_match_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+    import types
+
+    stub_modules = {
+        "Microsoft": types.ModuleType("Microsoft"),
+        "Microsoft.Web": types.ModuleType("Microsoft.Web"),
+        "Microsoft.Web.WebView2": types.ModuleType("Microsoft.Web.WebView2"),
+        "Microsoft.Web.WebView2.Core": types.ModuleType("Microsoft.Web.WebView2.Core"),
+        "Microsoft.Web.WebView2.WinForms": types.ModuleType("Microsoft.Web.WebView2.WinForms"),
+        "System": types.ModuleType("System"),
+        "System.Drawing": types.ModuleType("System.Drawing"),
+        "System.Reflection": types.ModuleType("System.Reflection"),
+        "System.Windows": types.ModuleType("System.Windows"),
+        "System.Windows.Forms": types.ModuleType("System.Windows.Forms"),
+    }
+    for name in (
+        "CoreWebView2KeyEventKind",
+        "CoreWebView2MoveFocusReason",
+        "CoreWebView2WebErrorStatus",
+        "CoreWebView2WebResourceContext",
+    ):
+        setattr(stub_modules["Microsoft.Web.WebView2.Core"], name, object())
+    setattr(stub_modules["Microsoft.Web.WebView2.WinForms"], "WebView2", object())
+    setattr(stub_modules["System"], "Action", object())
+    for name in ("Point", "Rectangle", "Region", "Size"):
+        setattr(stub_modules["System.Drawing"], name, object())
+    setattr(stub_modules["System.Reflection"], "BindingFlags", object())
+    setattr(stub_modules["System.Windows.Forms"], "Timer", object())
+
+    for mod_name, mod in stub_modules.items():
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+    monkeypatch.delitem(sys.modules, "atfi_app.native.guest_view", raising=False)
+    monkeypatch.delitem(sys.modules, "atfi_app.native.ui_thread", raising=False)
+
+    guest_view = importlib.import_module("atfi_app.native.guest_view")
+    try:
+        assert guest_view._normalize_find_counts(1, 1) == (1, 1)  # noqa: SLF001
+        assert guest_view._normalize_find_counts(3, 1) == (3, 1)  # noqa: SLF001
+        assert guest_view._normalize_find_counts(3, 3) == (3, 3)  # noqa: SLF001
+        assert guest_view._normalize_find_counts(0, 0) == (0, 0)  # noqa: SLF001
+        assert guest_view._normalize_find_counts(0, -1) == (0, 0)  # noqa: SLF001
+        assert guest_view._normalize_find_counts(1, 3) == (1, 1)  # noqa: SLF001
+        assert guest_view._normalize_find_counts(3, -1) == (3, 0)  # noqa: SLF001
+
+        # Exercise GuestView._emit_find end-to-end without instantiating WinForms controls.
+        view = object.__new__(guest_view.GuestView)
+        events = RecordingEvents()
+        view.id = "v1"
+        view.closed = False
+        view._find_request_id = 7  # noqa: SLF001
+        view.manager = types.SimpleNamespace(events=events)
+        view.ctrl = types.SimpleNamespace(ZoomFactor=1.0)
+        find = types.SimpleNamespace(MatchCount=1, ActiveMatchIndex=1)
+        view.core = types.SimpleNamespace(
+            Find=find,
+            Source="https://www.google.com/search?q=test",
+            CanGoBack=False,
+            CanGoForward=False,
+        )
+
+        view._emit_find()  # noqa: SLF001
+        assert events.items[-1][0] == "webview"
+        assert events.items[-1][1]["type"] == "found-in-page"
+        assert events.items[-1][1]["result"] == {
+            "requestId": 7,
+            "matches": 1,
+            "activeMatchOrdinal": 1,
+            "finalUpdate": True,
+        }
+
+        find.MatchCount = 0
+        find.ActiveMatchIndex = 0
+        view._emit_find()  # noqa: SLF001
+        assert events.items[-1][1]["result"]["matches"] == 0
+        assert events.items[-1][1]["result"]["activeMatchOrdinal"] == 0
+    finally:
+        sys.modules.pop("atfi_app.native.guest_view", None)
+        sys.modules.pop("atfi_app.native.ui_thread", None)
