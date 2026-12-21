@@ -505,6 +505,6 @@
     "verifying": "Kaynak modeli doğrulanıyor…",
     "failed": "Model indirilemedi",
     "retry": "Tekrar dene",
-    "tooltip": "Kaynakça ayrıştırma modelinin tek seferlik indirmesi (yaklaşık 125 MB). İndirme bitene kadar alan çıkarımı düzenli ifade yedeğini kullanır."
+    "tooltip": "Kaynakça ayrıştırma modelinin tek seferlik indirmesi (yaklaşık 100 MB). İndirme bitene kadar alan çıkarımı düzenli ifade yedeğini kullanır."
   }
 }

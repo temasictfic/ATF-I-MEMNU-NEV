@@ -505,6 +505,6 @@
     "verifying": "Verifying citation model…",
     "failed": "Model download failed",
     "retry": "Retry",
-    "tooltip": "One-time download of the citation parser model (about 125 MB). Field extraction uses the regex fallback until it finishes."
+    "tooltip": "One-time download of the citation parser model (about 100 MB). Field extraction uses the regex fallback until it finishes."
   }
 }
