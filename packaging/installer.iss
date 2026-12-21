@@ -11,11 +11,11 @@
 ;     changeable directory. Same model as the old NSIS installer.
 ;   * Installs the WebView2 Runtime if it is missing. It ships with
 ;     Windows 11 and current Windows 10, so this is normally a no-op.
-;   * Downloads the citation NER and exclusion models (~95 MB total) once into
-;     %LOCALAPPDATA%\atfi-memnu-app\models\..., outside the install dir, so
-;     every later update reuses them. Obsolete model directories from older
-;     versions are cleaned up automatically. A failed download is not fatal:
-;     the app retries in the background.
+;   * Keeps setup fast and offline-friendly: missing citation NER and exclusion
+;     models (~95 MB total) are downloaded in the background by the app on
+;     first launch into %LOCALAPPDATA%\atfi-memnu-app\models\... and reused by
+;     every later update. Obsolete model directories and old installer files
+;     from previous versions are cleaned up during setup.
 ;   * Offers to remove an old Electron-based install. Settings, API keys and
 ;     caches in %APPDATA%\atfi-memnu-app are kept.
 ;   * /SILENT /RELAUNCH (used by the in-app updater) restarts the app after
@@ -26,13 +26,6 @@
 #endif
 
 #include "build\app.iss"
-
-#if ModelFileCount != 3
-  #error The [Code] section below handles exactly 3 NER model files; update ModelFileName/ModelFileSha/ModelFileUrl.
-#endif
-#if ExclusionModelFileCount != 3
-  #error The [Code] section below handles exactly 3 exclusion model files; update ExclusionModelFileName/ExclusionModelFileSha/ExclusionModelFileUrl.
-#endif
 
 #define AppName "Kaynakça Kontrol Sistemi"
 #define AppExe "KaynakcaKontrolSistemi.exe"
@@ -72,12 +65,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 turkish.DesktopIcon=Masaüstü kısayolu oluştur
 english.DesktopIcon=Create a desktop shortcut
-turkish.ModelCaption=Kaynakça modelleri indiriliyor
-english.ModelCaption=Downloading citation models
-turkish.ModelDescription=Kaynakça ayrıştırma ve hariç tutma modelleri (yaklaşık {#ModelsTotalMB} MB) yalnızca bir kez indirilir; sonraki güncellemeler aynı modelleri kullanır.
-english.ModelDescription=The citation parser and exclusion models (about {#ModelsTotalMB} MB) are downloaded only once; later updates reuse them.
-turkish.ModelFailed=Modeller şu anda indirilemedi. Uygulama ilk açılışta indirmeyi arka planda yeniden deneyecek.%n%n%1
-english.ModelFailed=The models could not be downloaded right now. The app will retry in the background on first launch.%n%n%1
 turkish.WebView2Installing=Microsoft Edge WebView2 Runtime kuruluyor...
 english.WebView2Installing=Installing the Microsoft Edge WebView2 Runtime...
 turkish.RemoveLegacy=Bilgisayarda uygulamanın eski (Electron tabanlı) sürümü kurulu. Kaldırılsın mı?%n%nAyarlarınız, API anahtarlarınız ve kayıtlarınız korunur.
@@ -110,11 +97,6 @@ Type: filesandordirs; Name: "{localappdata}\atfi-memnu-app\updates"
 Type: filesandordirs; Name: "{localappdata}\atfi-memnu-app\logs"
 
 [Code]
-var
-  ModelDownloadPage: TDownloadWizardPage;
-  NerModelReady: Boolean;
-  ExclusionModelReady: Boolean;
-
 function ShouldRelaunch(): Boolean;
 var
   I: Integer;
@@ -149,237 +131,11 @@ begin
     Log('WebView2 bootstrapper failed to start');
 end;
 
-{ ---------------- NER & exclusion models (downloaded once) ---------------- }
+{ ---------------- Obsolete model & old installer cleanup ---------------- }
 
 function ModelsRootDir(): String;
 begin
   Result := ExpandConstant('{localappdata}\atfi-memnu-app\models');
-end;
-
-function ModelDir(): String;
-begin
-  Result := ModelsRootDir() + '\{#ModelName}\{#ModelVersion}';
-end;
-
-function ExclusionModelDir(): String;
-begin
-  Result := ModelsRootDir() + '\{#ExclusionModelName}\{#ExclusionModelVersion}';
-end;
-
-function ModelFileName(I: Integer): String;
-begin
-  case I of
-    0: Result := '{#ModelFile0Name}';
-    1: Result := '{#ModelFile1Name}';
-    2: Result := '{#ModelFile2Name}';
-  end;
-end;
-
-function ModelFileSha(I: Integer): String;
-begin
-  case I of
-    0: Result := '{#ModelFile0Sha}';
-    1: Result := '{#ModelFile1Sha}';
-    2: Result := '{#ModelFile2Sha}';
-  end;
-end;
-
-function ModelFileUrl(I: Integer; Mirror: Boolean): String;
-begin
-  if Mirror then
-    case I of
-      0: Result := '{#ModelFile0Mirror}';
-      1: Result := '{#ModelFile1Mirror}';
-      2: Result := '{#ModelFile2Mirror}';
-    end
-  else
-    case I of
-      0: Result := '{#ModelFile0Url}';
-      1: Result := '{#ModelFile1Url}';
-      2: Result := '{#ModelFile2Url}';
-    end;
-end;
-
-function ExclusionModelFileName(I: Integer): String;
-begin
-  case I of
-    0: Result := '{#ExclusionModelFile0Name}';
-    1: Result := '{#ExclusionModelFile1Name}';
-    2: Result := '{#ExclusionModelFile2Name}';
-  end;
-end;
-
-function ExclusionModelFileSha(I: Integer): String;
-begin
-  case I of
-    0: Result := '{#ExclusionModelFile0Sha}';
-    1: Result := '{#ExclusionModelFile1Sha}';
-    2: Result := '{#ExclusionModelFile2Sha}';
-  end;
-end;
-
-function ExclusionModelFileUrl(I: Integer; Mirror: Boolean): String;
-begin
-  if Mirror then
-    case I of
-      0: Result := '{#ExclusionModelFile0Mirror}';
-      1: Result := '{#ExclusionModelFile1Mirror}';
-      2: Result := '{#ExclusionModelFile2Mirror}';
-    end
-  else
-    case I of
-      0: Result := '{#ExclusionModelFile0Url}';
-      1: Result := '{#ExclusionModelFile1Url}';
-      2: Result := '{#ExclusionModelFile2Url}';
-    end;
-end;
-
-function NerModelAlreadyInstalled(): Boolean;
-var
-  Marker: AnsiString;
-  I: Integer;
-begin
-  Result := LoadStringFromFile(ModelDir() + '\.verified', Marker) and (Trim(String(Marker)) = '{#ModelDigest}');
-  if Result then
-    for I := 0 to {#ModelFileCount} - 1 do
-      if not FileExists(ModelDir() + '\' + ModelFileName(I)) then
-        Result := False;
-end;
-
-function ExclusionModelAlreadyInstalled(): Boolean;
-var
-  Marker: AnsiString;
-  I: Integer;
-begin
-  Result := LoadStringFromFile(ExclusionModelDir() + '\.verified', Marker) and (Trim(String(Marker)) = '{#ExclusionModelDigest}');
-  if Result then
-    for I := 0 to {#ExclusionModelFileCount} - 1 do
-      if not FileExists(ExclusionModelDir() + '\' + ExclusionModelFileName(I)) then
-        Result := False;
-end;
-
-function OnModelProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
-begin
-  Result := True;
-end;
-
-function DownloadNerModel(Mirror: Boolean): String;
-var
-  I: Integer;
-begin
-  Result := '';
-  ModelDownloadPage.Clear;
-  for I := 0 to {#ModelFileCount} - 1 do
-    ModelDownloadPage.Add(ModelFileUrl(I, Mirror), 'ner_' + ModelFileName(I), ModelFileSha(I));
-  try
-    ModelDownloadPage.Download;
-  except
-    Result := GetExceptionMessage;
-  end;
-end;
-
-function DownloadExclusionModel(Mirror: Boolean): String;
-var
-  I: Integer;
-begin
-  Result := '';
-  ModelDownloadPage.Clear;
-  for I := 0 to {#ExclusionModelFileCount} - 1 do
-    ModelDownloadPage.Add(ExclusionModelFileUrl(I, Mirror), 'excl_' + ExclusionModelFileName(I), ExclusionModelFileSha(I));
-  try
-    ModelDownloadPage.Download;
-  except
-    Result := GetExceptionMessage;
-  end;
-end;
-
-procedure InitializeWizard();
-begin
-  ModelDownloadPage := CreateDownloadPage(CustomMessage('ModelCaption'), CustomMessage('ModelDescription'), @OnModelProgress);
-end;
-
-function NextButtonClick(CurPageID: Integer): Boolean;
-var
-  NerError, ExclError, CombinedError: String;
-begin
-  Result := True;
-  if (CurPageID <> wpReady) or (NerModelReady and ExclusionModelReady) then
-    Exit;
-  if (not NerModelReady) and NerModelAlreadyInstalled() then
-    NerModelReady := True;
-  if (not ExclusionModelReady) and ExclusionModelAlreadyInstalled() then
-    ExclusionModelReady := True;
-  if NerModelReady and ExclusionModelReady then
-    Exit;
-  NerError := '';
-  ExclError := '';
-  ModelDownloadPage.Show;
-  try
-    if not NerModelReady then
-    begin
-      NerError := DownloadNerModel(False);
-      if NerError <> '' then
-        NerError := DownloadNerModel(True);  { fall back to the mirror }
-      if NerError = '' then
-        NerModelReady := True;
-    end;
-    if not ExclusionModelReady then
-    begin
-      ExclError := DownloadExclusionModel(False);
-      if ExclError <> '' then
-        ExclError := DownloadExclusionModel(True);  { fall back to the mirror }
-      if ExclError = '' then
-        ExclusionModelReady := True;
-    end;
-    CombinedError := NerError;
-    if ExclError <> '' then
-    begin
-      if CombinedError <> '' then
-        CombinedError := CombinedError + #13#10 + ExclError
-      else
-        CombinedError := ExclError;
-    end;
-    if (CombinedError <> '') and (not WizardSilent) then
-      MsgBox(FmtMessage(CustomMessage('ModelFailed'), [CombinedError]), mbInformation, MB_OK);
-  finally
-    ModelDownloadPage.Hide;
-  end;
-end;
-
-procedure InstallNerModelFiles();
-var
-  I: Integer;
-  Digest: String;
-begin
-  if (not NerModelReady) or NerModelAlreadyInstalled() then
-    Exit;
-  ForceDirectories(ModelDir());
-  for I := 0 to {#ModelFileCount} - 1 do
-    if FileExists(ExpandConstant('{tmp}\ner_') + ModelFileName(I)) then
-      CopyFile(ExpandConstant('{tmp}\ner_') + ModelFileName(I), ModelDir() + '\' + ModelFileName(I), False);
-  for I := 0 to {#ModelFileCount} - 1 do
-    if not FileExists(ModelDir() + '\' + ModelFileName(I)) then
-      Exit;
-  Digest := '{#ModelDigest}';
-  SaveStringToFile(ModelDir() + '\.verified', Digest, False);
-end;
-
-procedure InstallExclusionModelFiles();
-var
-  I: Integer;
-  Digest: String;
-begin
-  if (not ExclusionModelReady) or ExclusionModelAlreadyInstalled() then
-    Exit;
-  ForceDirectories(ExclusionModelDir());
-  for I := 0 to {#ExclusionModelFileCount} - 1 do
-    if FileExists(ExpandConstant('{tmp}\excl_') + ExclusionModelFileName(I)) then
-      CopyFile(ExpandConstant('{tmp}\excl_') + ExclusionModelFileName(I), ExclusionModelDir() + '\' + ExclusionModelFileName(I), False);
-  for I := 0 to {#ExclusionModelFileCount} - 1 do
-    if not FileExists(ExclusionModelDir() + '\' + ExclusionModelFileName(I)) then
-      Exit;
-  Digest := '{#ExclusionModelDigest}';
-  SaveStringToFile(ExclusionModelDir() + '\.verified', Digest, False);
 end;
 
 procedure CleanupOldModelVersions(const ModelRoot, ActiveVersion: String);
@@ -423,13 +179,6 @@ begin
   end;
   CleanupOldModelVersions(ModelsRoot + '\{#ModelName}', '{#ModelVersion}');
   CleanupOldModelVersions(ModelsRoot + '\{#ExclusionModelName}', '{#ExclusionModelVersion}');
-end;
-
-procedure InstallModelFiles();
-begin
-  InstallNerModelFiles();
-  InstallExclusionModelFiles();
-  CleanupObsoleteModels();
 end;
 
 function EndsWithText(const S, Suffix: String): Boolean;
@@ -566,7 +315,7 @@ begin
   end;
   if CurStep = ssPostInstall then
   begin
-    InstallModelFiles();
+    CleanupObsoleteModels();
     CleanupOldInstallers();
     EnsureShortcuts();
   end;

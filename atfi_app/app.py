@@ -185,8 +185,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     logger.info("Backend bound at %s", host.url)
 
-    model.start(on_ready=host.reload_ner)
-    exclusion_model.start(on_ready=host.reload_exclusion_model)
+    # Already-installed models mark themselves ready synchronously (<1 ms).
+    # Missing models download in the background once WebView2 is ready so a
+    # fresh install or model upgrade never blocks window startup.
+    if dev_browser or model.ready_path() is not None:
+        model.start(on_ready=host.reload_ner)
+    if dev_browser or exclusion_model.ready_path() is not None:
+        exclusion_model.start(on_ready=host.reload_exclusion_model)
 
     exit_code = 0
     try:
@@ -197,10 +202,19 @@ def main(argv: list[str] | None = None) -> int:
                 instance.set_on_activate(platform.activate_window)
 
             def _on_webview_ready() -> None:
-                # Delay ONNX preload briefly after CoreWebView2 finishes so the
-                # initial HTML/JS/CSS load & first paint don't contend with
-                # onnxruntime/model disk reads on HDD or low-core Windows 10 PCs.
-                timer = threading.Timer(0.25, host.trigger_model_preload)
+                def _start_background_models() -> None:
+                    # Trigger ONNX preload for already-present models and start
+                    # background downloads for any missing models after first paint.
+                    host.trigger_model_preload()
+                    if model.ready_path() is None:
+                        model.start(on_ready=host.reload_ner)
+                    if exclusion_model.ready_path() is None:
+                        exclusion_model.start(on_ready=host.reload_exclusion_model)
+
+                # Delay briefly after CoreWebView2 finishes so the initial
+                # HTML/JS/CSS load & first paint don't contend with ONNX disk
+                # reads or model downloads on HDD / low-core Windows 10 PCs.
+                timer = threading.Timer(0.25, _start_background_models)
                 timer.daemon = True
                 timer.start()
 

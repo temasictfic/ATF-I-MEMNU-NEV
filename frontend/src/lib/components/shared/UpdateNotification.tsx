@@ -9,9 +9,27 @@ type UpdateStage = 'hidden' | 'available' | 'downloading' | 'ready' | 'error'
 /**
  * Header status pill. It shows the app-update flow (driven by the Python
  * updater, formerly electron-updater). When no update is pending, it also
- * shows the one-time download of the citation NER model, which is no longer
- * bundled with each release.
+ * shows background downloads for the citation NER and exclusion models.
  */
+function combineModelStatuses(ner: ModelStatus, exclusion: ModelStatus): ModelStatus {
+  const downloading = [ner, exclusion].filter((s) => s.state === 'downloading')
+  if (downloading.length > 0) {
+    const totalBytes = downloading.reduce((sum, s) => sum + (Number(s.totalBytes) || 0), 0)
+    const receivedBytes = downloading.reduce((sum, s) => sum + (Number(s.receivedBytes) || 0), 0)
+    const percent =
+      totalBytes > 0
+        ? (receivedBytes * 100) / totalBytes
+        : downloading.reduce((sum, s) => sum + (Number(s.percent) || 0), 0) / downloading.length
+    return { state: 'downloading', percent, receivedBytes, totalBytes }
+  }
+  if (ner.state === 'verifying' || exclusion.state === 'verifying') {
+    return { state: 'verifying' }
+  }
+  if (ner.state === 'error') return ner
+  if (exclusion.state === 'error') return exclusion
+  return { state: 'ready' }
+}
+
 export default function UpdateNotification() {
   const { t } = useTranslation()
   const [stage, setStage] = useState<UpdateStage>('hidden')
@@ -19,6 +37,7 @@ export default function UpdateNotification() {
   const [progressPercent, setProgressPercent] = useState(0)
   const [errorMessage, setErrorMessage] = useState('')
   const [model, setModel] = useState<ModelStatus>({ state: 'ready' })
+  const [exclusionModel, setExclusionModel] = useState<ModelStatus>({ state: 'ready' })
   // After the user dismisses an in-flight download, late progress/downloaded
   // events must not pop the card back up (they used to). A new
   // "update available" announcement re-arms it.
@@ -28,6 +47,7 @@ export default function UpdateNotification() {
     let cancelled = false
     let sawUpdateEvent = false
     let sawModelEvent = false
+    let sawExclusionModelEvent = false
 
     const offAvailable = hostAPI.onUpdateAvailable((info: UpdateAvailablePayload) => {
       sawUpdateEvent = true
@@ -71,6 +91,11 @@ export default function UpdateNotification() {
       setModel(next)
     })
 
+    const offExclusionModel = hostAPI.onExclusionModelStatus((next: ModelStatus) => {
+      sawExclusionModelEvent = true
+      setExclusionModel(next)
+    })
+
     // Events can predate this component (the startup check may fire before
     // the WebSocket connects), so replay the host's current state once.
     void hostAPI
@@ -92,6 +117,13 @@ export default function UpdateNotification() {
         setModel(next)
       })
       .catch(() => {})
+    void hostAPI
+      .getExclusionModelStatus()
+      .then((next) => {
+        if (cancelled || sawExclusionModelEvent) return
+        setExclusionModel(next)
+      })
+      .catch(() => {})
 
     return () => {
       cancelled = true
@@ -101,13 +133,14 @@ export default function UpdateNotification() {
       offError()
       offNotAvailable()
       offModel()
+      offExclusionModel()
     }
   }, [])
 
   const hide = () => setStage('hidden')
 
   if (stage === 'hidden') {
-    return <ModelStatusCard status={model} />
+    return <ModelStatusCard status={combineModelStatuses(model, exclusionModel)} />
   }
 
   const baseLabel = (() => {

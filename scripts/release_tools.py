@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from atfi_app.model_manager import EXCLUSION_MANIFEST_PATH, load_manifest, manifest_digest  # noqa: E402
+from atfi_app.model_manager import EXCLUSION_MANIFEST_PATH, load_manifest  # noqa: E402
 from atfi_app.version import __version__  # noqa: E402
 
 
@@ -47,20 +47,10 @@ def cmd_version_info(out: str) -> None:
 
 
 def _manifest_defines(prefix: str, m: dict) -> list[str]:
-    lines = [
+    return [
         f'#define {prefix}Name "{m["name"]}"',
         f'#define {prefix}Version "{m["version"]}"',
-        f'#define {prefix}Digest "{manifest_digest(m)}"',
-        f"#define {prefix}FileCount {len(m['files'])}",
     ]
-    for i, f in enumerate(m["files"]):
-        lines += [
-            f'#define {prefix}File{i}Name "{f["name"]}"',
-            f'#define {prefix}File{i}Sha "{f["sha256"]}"',
-            f'#define {prefix}File{i}Url "{f["urls"][0]}"',
-            f'#define {prefix}File{i}Mirror "{f["urls"][-1]}"',
-        ]
-    return lines
 
 
 def cmd_installer_include(out: str) -> None:

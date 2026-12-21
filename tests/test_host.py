@@ -320,6 +320,10 @@ def test_installer_include_covers_both_models_and_macros(tmp_path: Path) -> None
     assert "CleanupOldModelVersions(" in installer_text
     assert "procedure CleanupOldInstallers()" in installer_text
     assert "CleanupOldInstallers();" in installer_text
+    # Setup stays fast & offline: models are downloaded by the app in the background.
+    assert "TDownloadWizardPage" not in installer_text
+    assert "DownloadNerModel" not in installer_text
+    assert "DownloadExclusionModel" not in installer_text
 
 
 # --------------------------------------------------------------------------
