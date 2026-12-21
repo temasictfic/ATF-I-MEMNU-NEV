@@ -30,7 +30,6 @@ from services.cache_store import (
     save_sources_cache,
 )
 from services.job_store import verify_results
-from services.verification_orchestrator import retire_sources
 
 from api.websocket import manager
 
@@ -97,6 +96,8 @@ async def update_sources(pdf_id: str, request: UpdateSourcesRequest):
     # Stop verification still running (or queued) for removed sources, and
     # prune the *existing* results dict in place: running tasks write into it,
     # so replacing it with a new dict let them bring removed sources back.
+    from services.verification_orchestrator import retire_sources
+
     pdf_results = verify_results.get(pdf_id, {})
     removed = retire_sources(pdf_id, current_ids, set(pdf_results))
     for key in removed:

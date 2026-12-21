@@ -73,7 +73,11 @@ class SessionStore:
             current = _clean(data.get("current"))
             last = current if current else _clean(data.get("last"))
             self._last = last
-            self._write({"last": last, "current": []})
+            # Avoid an unnecessary temp-file + fsync + replace on every cold
+            # start when there were no new imports and the file already holds
+            # the normalized rotated state (costly on Windows 10 HDDs).
+            if current or (self._file.exists() and (data.get("current") != [] or data.get("last") != last)):
+                self._write({"last": last, "current": []})
             return list(last)
 
     @property

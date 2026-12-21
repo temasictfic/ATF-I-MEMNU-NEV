@@ -9,12 +9,6 @@ from models.settings import (
 )
 from pydantic import BaseModel
 from scrapers.rate_limiter import rate_limiter
-from services.openaire_token_manager import (
-    exchange_refresh_token,
-    get_runtime_status,
-    invalidate_cache,
-    seed_token_cache,
-)
 from services.settings_store import get_current_settings, save_settings_async
 
 router = APIRouter()
@@ -105,6 +99,8 @@ async def update_settings(patch: dict[str, Any]):
         new_keys = new_settings.api_keys
         try:
             if old_keys.get("openaire", "") != new_keys.get("openaire", ""):
+                from services.openaire_token_manager import invalidate_cache
+
                 invalidate_cache()
                 if (new_keys.get("openaire", "") or "").strip():
                     rate_limiter.unpark("api.openaire.eu")
@@ -234,6 +230,8 @@ async def validate_openaire_token(payload: OpenaireValidateRequest):
     if not token:
         return {"valid": False, "error": "Token is empty."}
 
+    from services.openaire_token_manager import exchange_refresh_token, seed_token_cache
+
     try:
         data = await exchange_refresh_token(token)
     except RuntimeError as exc:
@@ -265,12 +263,16 @@ async def get_openaire_status():
     the verifier falls back to anonymous, so rates quietly tank without a
     visible error anywhere.
     """
+    from services.openaire_token_manager import get_runtime_status
+
     return get_runtime_status()
 
 
 @router.post("/settings/openaire/disconnect")
 async def disconnect_openaire():
     """Clear the stored OpenAIRE refresh token and reset its saved-at date."""
+    from services.openaire_token_manager import invalidate_cache
+
     current = get_current_settings()
     updated_keys = {k: v for k, v in current.api_keys.items() if k != "openaire"}
     updated = current.model_copy(update={

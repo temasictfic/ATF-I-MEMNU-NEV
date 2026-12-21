@@ -32,7 +32,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from . import net
 from .events import HostEvents
 from .version import CHECKSUMS_ASSET, RELEASE_REPO, SETUP_ASSET_TEMPLATE, __version__
 
@@ -187,6 +186,8 @@ class Updater:
 
     def check(self) -> bool:
         """Query the latest release. Returns True when an update is available."""
+        from . import net
+
         raw = net.fetch_text(
             self._api_url,
             headers={"Accept": "application/vnd.github+json"},
@@ -249,6 +250,8 @@ class Updater:
             self._download_thread.start()
 
     def _download(self) -> None:
+        from . import net
+
         with self._lock:
             state = self._state
         assert state.asset_url and state.checksums_url and state.asset_name

@@ -21,7 +21,6 @@ import logging
 import sys
 import threading
 import time
-import webbrowser
 from typing import Any
 
 from . import logging_setup, paths
@@ -98,7 +97,14 @@ def main(argv: list[str] | None = None) -> int:
         legacy_dirs=[],
         event_name="exclusionModel:status",
     )
-    cleanup_obsolete_models(paths.models_dir(), (model.name, exclusion_model.name))
+    # Clean up obsolete model directories off the cold-start critical path
+    # (recursive deletes on HDD/AV-scanned machines can stall launch).
+    threading.Thread(
+        target=cleanup_obsolete_models,
+        args=(paths.models_dir(), (model.name, exclusion_model.name)),
+        name="model-cleanup",
+        daemon=True,
+    ).start()
 
     updates_enabled = paths.IS_FROZEN and not paths.is_portable() and not dev_browser
     updater = Updater(events, paths.updates_dir(), enabled=updates_enabled)
@@ -225,6 +231,8 @@ def _run_dev_browser(host: Any, platform: Any, *, open_browser: bool) -> int:
     url = host.url
     print(f"Atf-ı Memnu UI: {url}  (API token: {host.token})", flush=True)
     if open_browser:
+        import webbrowser
+
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:
         while not platform.quit_requested:

@@ -87,6 +87,8 @@ class BackendHost:
         self._server = None
         self._thread: threading.Thread | None = None
         self._failure: BaseException | None = None
+        self._started_event = threading.Event()
+        self._done_event = threading.Event()
 
     @property
     def url(self) -> str:
@@ -119,7 +121,13 @@ class BackendHost:
             timeout_graceful_shutdown=5,
             access_log=False,
         )
-        self._server = uvicorn.Server(config)
+        class _NotifyingServer(uvicorn.Server):
+            async def startup(self_srv, sockets=None) -> None:  # noqa: N805
+                await super().startup(sockets=sockets)
+                if self_srv.started:
+                    self._started_event.set()
+
+        self._server = _NotifyingServer(config)
 
         def run() -> None:
             try:
@@ -127,6 +135,9 @@ class BackendHost:
             except BaseException as exc:  # noqa: BLE001 - includes uvicorn's SystemExit
                 self._failure = exc
                 logger.exception("Backend server stopped with an error")
+            finally:
+                self._done_event.set()
+                self._started_event.set()
 
         self._thread = threading.Thread(target=run, name="backend", daemon=True)
         self._thread.start()
@@ -134,16 +145,11 @@ class BackendHost:
     def wait_started(self, timeout: float = 60.0) -> None:
         """Block until uvicorn is serving. Raises with the failure reason otherwise."""
         assert self._thread is not None
-        deadline = timeout
-        step = 0.05
-        while deadline > 0:
-            if self._server is not None and self._server.started:
-                return
-            if not self._thread.is_alive():
-                raise RuntimeError(f"Backend exited during startup: {self._failure!r}")
-            self._thread.join(step)
-            deadline -= step
-        raise TimeoutError(f"Backend did not start within {timeout:.0f}s")
+        if not self._started_event.wait(timeout):
+            raise TimeoutError(f"Backend did not start within {timeout:.0f}s")
+        if self._server is not None and self._server.started:
+            return
+        raise RuntimeError(f"Backend exited during startup: {self._failure!r}")
 
     def run_coroutine(self, coro) -> Any:  # noqa: ANN001
         """Schedule a coroutine on the server loop (thread-safe); returns a Future."""

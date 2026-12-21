@@ -28,7 +28,6 @@ import sys
 import tempfile
 import time
 import unicodedata
-import webbrowser
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,7 +37,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from . import net, paths
+from . import paths
 from .atomic_io import atomic_write_text
 from .model_manager import ModelManager
 from .platform_base import Platform
@@ -166,6 +165,8 @@ class HostServices:
     # ---- shell ---------------------------------------------------------------
 
     def open_external(self, url: str) -> None:
+        import webbrowser
+
         # Electron's shell.openExternal accepted any URL, including file:// and
         # custom protocol handlers. Only web/mail links are allowed now.
         scheme = urlparse(url or "").scheme.lower()
@@ -183,6 +184,8 @@ class HostServices:
             return {"ok": False, "path": str(cache), "error": str(exc)}
 
     def fetch_exclusion_list(self, url: str) -> dict[str, Any]:
+        from . import net
+
         if not isinstance(url, str) or not url:
             return {"text": None, "fromCache": False, "error": "No URL provided"}
         try:

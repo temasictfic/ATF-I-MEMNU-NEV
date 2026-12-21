@@ -33,7 +33,6 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from . import net
 from .events import HostEvents
 
 logger = logging.getLogger("atfi.model")
@@ -129,11 +128,14 @@ class ModelManager:
         return None
 
     def _has_files(self, directory: Path, *, check_hash: bool) -> bool:
+        net_mod = None
+        if check_hash:
+            from . import net as net_mod
         for f in self._manifest["files"]:
             p = directory / f["name"]
             if not p.is_file() or p.stat().st_size != f["size"]:
                 return False
-            if check_hash and net.sha256_file(p) != f["sha256"]:
+            if net_mod is not None and net_mod.sha256_file(p) != f["sha256"]:
                 return False
         return True
 
@@ -208,6 +210,8 @@ class ModelManager:
         return False
 
     def _download_all(self) -> None:
+        from . import net
+
         files = self._manifest["files"]
         total = sum(f["size"] for f in files)
         done_before: dict[str, int] = {}
