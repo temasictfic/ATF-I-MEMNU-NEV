@@ -69,8 +69,10 @@ class BackendHost:
         *,
         frontend_dir: Path | None,
         boot_info: Callable[[], dict[str, Any]],
-        extra_routers: list[Any],
+        extra_routers: list[Any] | None = None,
+        extra_routers_factory: Callable[[], list[Any]] | None = None,
         on_loop_ready: Callable[[asyncio.AbstractEventLoop], None] | None = None,
+        on_startup_failed: Callable[[BaseException], None] | None = None,
         port: int = 0,
         dev_origins: list[str] | None = None,
         token: str | None = None,
@@ -81,16 +83,20 @@ class BackendHost:
         self.port: int = self._sock.getsockname()[1]
         self._frontend_dir = frontend_dir
         self._boot_info = boot_info
-        self._extra_routers = extra_routers
+        self._extra_routers = list(extra_routers or ())
+        self._extra_routers_factory = extra_routers_factory
         self._dev_origins = dev_origins
         self._user_loop_cb = on_loop_ready
+        self._on_startup_failed = on_startup_failed
         self._defer_model_preload = defer_model_preload
         self._loop: asyncio.AbstractEventLoop | None = None
         self._server = None
+        self._server_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._failure: BaseException | None = None
         self._started_event = threading.Event()
         self._done_event = threading.Event()
+        self._stop_requested = threading.Event()
         self._preload_lock = threading.Lock()
         self._preload_requested = False
         self._preload_scheduled = False
@@ -135,43 +141,77 @@ class BackendHost:
         self._schedule_preload(loop)
 
     def start(self) -> None:
-        import uvicorn
-        from config import settings  # backend package
-        from main import create_app
+        """Import and start the FastAPI/uvicorn server on a background thread.
 
-        settings.port = self.port
-        app = create_app(
-            token=self.token,
-            frontend_dir=self._frontend_dir,
-            boot_info=self._boot_info,
-            dev_origins=self._dev_origins,
-            on_loop_ready=self._on_loop_ready,
-            extra_routers=self._extra_routers,
-            defer_model_preload=self._defer_model_preload,
-        )
-        config = uvicorn.Config(
-            app,
-            log_config=None,  # keep the host's logging configuration
-            ws="websockets-sansio",
-            lifespan="on",
-            timeout_graceful_shutdown=5,
-            access_log=False,
-        )
-        class _NotifyingServer(uvicorn.Server):
-            async def startup(self_srv, sockets=None) -> None:  # noqa: N805
-                await super().startup(sockets=sockets)
-                if self_srv.started:
-                    self._started_event.set()
-
-        self._server = _NotifyingServer(config)
+        The listening socket is already bound in ``__init__`` so the caller can
+        bring up the WebView2 window in parallel while FastAPI/uvicorn import
+        and initialize on this thread.
+        """
 
         def run() -> None:
+            started_ok = False
             try:
-                self._server.run(sockets=[self._sock])
+                if self._stop_requested.is_set():
+                    return
+                import uvicorn
+                from config import settings  # backend package
+                from main import create_app
+
+                if self._stop_requested.is_set():
+                    return
+                routers = list(self._extra_routers)
+                if self._extra_routers_factory is not None:
+                    routers.extend(self._extra_routers_factory())
+
+                settings.port = self.port
+                app = create_app(
+                    token=self.token,
+                    frontend_dir=self._frontend_dir,
+                    boot_info=self._boot_info,
+                    dev_origins=self._dev_origins,
+                    on_loop_ready=self._on_loop_ready,
+                    extra_routers=routers,
+                    defer_model_preload=self._defer_model_preload,
+                )
+                config = uvicorn.Config(
+                    app,
+                    log_config=None,  # keep the host's logging configuration
+                    ws="websockets-sansio",
+                    lifespan="on",
+                    timeout_graceful_shutdown=5,
+                    access_log=False,
+                )
+
+                class _NotifyingServer(uvicorn.Server):
+                    async def startup(self_srv, sockets=None) -> None:  # noqa: N805
+                        await super().startup(sockets=sockets)
+                        if self_srv.started:
+                            nonlocal started_ok
+                            started_ok = True
+                            self._started_event.set()
+
+                server = _NotifyingServer(config)
+                with self._server_lock:
+                    self._server = server
+                    if self._stop_requested.is_set():
+                        return
+                server.run(sockets=[self._sock])
+                if not started_ok and not self._stop_requested.is_set():
+                    raise RuntimeError("Backend server exited before becoming ready")
             except BaseException as exc:  # noqa: BLE001 - includes uvicorn's SystemExit
                 self._failure = exc
                 logger.exception("Backend server stopped with an error")
+                if not started_ok and not self._stop_requested.is_set() and self._on_startup_failed is not None:
+                    try:
+                        self._on_startup_failed(exc)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("on_startup_failed callback raised")
             finally:
+                if not started_ok:
+                    try:
+                        self._sock.close()
+                    except OSError:
+                        pass
                 self._done_event.set()
                 self._started_event.set()
 
@@ -183,7 +223,9 @@ class BackendHost:
         assert self._thread is not None
         if not self._started_event.wait(timeout):
             raise TimeoutError(f"Backend did not start within {timeout:.0f}s")
-        if self._server is not None and self._server.started:
+        with self._server_lock:
+            server = self._server
+        if server is not None and server.started:
             return
         raise RuntimeError(f"Backend exited during startup: {self._failure!r}")
 
@@ -199,23 +241,40 @@ class BackendHost:
             raise
 
     def reload_ner(self, model_dir: Path) -> None:
+        if not self._started_event.wait(60.0) or self._loop is None:
+            logger.warning("Skipping NER model hot-reload: backend is not running")
+            return
         from services.ner_model_manager import reload_pipeline
 
         ok = self.run_coroutine(reload_pipeline(str(model_dir))).result(timeout=300)
         logger.info("NER model hot-reload %s", "succeeded" if ok else "failed")
 
     def reload_exclusion_model(self, model_dir: Path) -> None:
+        if not self._started_event.wait(60.0) or self._loop is None:
+            logger.warning("Skipping exclusion model hot-reload: backend is not running")
+            return
         from services.exclusion_model_manager import reload_exclusion_pipeline
 
         ok = self.run_coroutine(reload_exclusion_pipeline(str(model_dir))).result(timeout=300)
         logger.info("Exclusion model hot-reload %s", "succeeded" if ok else "failed")
 
     def stop(self, timeout: float = 15.0) -> None:
-        if self._server is None or self._thread is None:
+        self._stop_requested.set()
+        if self._thread is None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
             return
-        self._server.should_exit = True
+        with self._server_lock:
+            server = self._server
+            if server is not None:
+                server.should_exit = True
         self._thread.join(timeout)
         if self._thread.is_alive():
             logger.warning("Backend did not stop within %.0fs; forcing exit", timeout)
-            self._server.force_exit = True
+            with self._server_lock:
+                server = self._server
+                if server is not None:
+                    server.force_exit = True
             self._thread.join(3)

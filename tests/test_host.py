@@ -718,3 +718,33 @@ def test_backend_host_defers_and_triggers_model_preload(tmp_path: Path, monkeypa
         assert called.wait(5.0)
     finally:
         host.stop()
+
+
+def test_backend_host_startup_failure_notifies_callback(tmp_path: Path) -> None:
+    from atfi_app.backend_host import BackendHost, prepare_backend_import
+
+    prepare_backend_import(ROOT / "backend", output_dir=tmp_path / "out", model_dir=None)
+    failed = threading.Event()
+    errors: list[BaseException] = []
+
+    def bad_factory():
+        raise RuntimeError("boom during router build")
+
+    def on_fail(exc: BaseException) -> None:
+        errors.append(exc)
+        failed.set()
+
+    host = BackendHost(
+        frontend_dir=None,
+        boot_info=lambda: {},
+        extra_routers_factory=bad_factory,
+        on_startup_failed=on_fail,
+    )
+    host.start()
+    try:
+        assert failed.wait(10.0)
+        assert errors and "boom during router build" in str(errors[0])
+        with pytest.raises(RuntimeError, match="boom during router build"):
+            host.wait_started(timeout=5.0)
+    finally:
+        host.stop()

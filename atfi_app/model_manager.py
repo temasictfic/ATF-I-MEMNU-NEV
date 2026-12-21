@@ -155,7 +155,11 @@ class ModelManager:
         self._on_ready = on_ready
         if self.ready_path() is not None:
             self._set_status({"state": "ready"})
-            self._cleanup_old_versions()
+            threading.Thread(
+                target=self._cleanup_old_versions,
+                name=f"model-cleanup-{self.name}",
+                daemon=True,
+            ).start()
             return
         self._spawn()
 

@@ -111,6 +111,7 @@ class WebView2Platform:
         self._window_store: WindowStateStore | None = None
         self._placement: Placement | None = None
         self._browser_lost = False
+        self._quit_requested = False
         self.restart_requested = False  # read by app.main after the window closes
 
     # ---- lifecycle -------------------------------------------------------------
@@ -153,6 +154,8 @@ class WebView2Platform:
         self._window = window
         window.events.before_show += self._on_before_show
         window.events.shown += self._on_window_shown
+        if self._quit_requested:
+            return self._exit_code
         webview.start(
             gui="edgechromium",
             private_mode=False,
@@ -249,6 +252,9 @@ class WebView2Platform:
             logger.exception("could not save the window position")
 
     def _on_window_shown(self) -> None:
+        if self._quit_requested:
+            self.request_quit()
+            return
         if self._on_shown is not None:
             self._on_shown()
         if self._smoke_path:
@@ -480,8 +486,12 @@ class WebView2Platform:
         return self._guests.call(view_id, method, args)
 
     def request_quit(self) -> None:
+        self._quit_requested = True
         if self._window is not None:
-            self._window.destroy()
+            try:
+                self._window.destroy()
+            except Exception:  # noqa: BLE001
+                logger.debug("request_quit before window ready", exc_info=True)
 
     def activate_window(self) -> None:
         if self._ui is None:

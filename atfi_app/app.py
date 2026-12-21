@@ -131,17 +131,22 @@ def main(argv: list[str] | None = None) -> int:
         model_dir=model.ready_path(),
         exclusion_model_dir=exclusion_model.ready_path(),
     )
-    from .host_api import HostServices, build_router
 
-    services = HostServices(
-        platform,
-        session=session,
-        updater=updater,
-        model=model,
-        exclusion_model=exclusion_model,
-    )
+    def build_host_routers() -> list[Any]:
+        # Imported on the backend thread so FastAPI doesn't block WebView2 startup.
+        from .host_api import HostServices, build_router
+
+        services = HostServices(
+            platform,
+            session=session,
+            updater=updater,
+            model=model,
+            exclusion_model=exclusion_model,
+        )
+        return [build_router(services)]
 
     host_holder: dict[str, BackendHost] = {}
+    backend_error: list[BaseException] = []
 
     def boot_info() -> dict[str, Any]:
         host = host_holder["host"]
@@ -155,13 +160,18 @@ def main(argv: list[str] | None = None) -> int:
             "updatesEnabled": updates_enabled,
         }
 
+    def on_backend_startup_failed(exc: BaseException) -> None:
+        backend_error.append(exc)
+        platform.request_quit()
+
     frontend = paths.frontend_dist_dir()
     try:
         host = BackendHost(
             frontend_dir=frontend,
             boot_info=boot_info,
-            extra_routers=[build_router(services)],
+            extra_routers_factory=build_host_routers,
             on_loop_ready=events.attach_loop,
+            on_startup_failed=None if dev_browser else on_backend_startup_failed,
             port=args.port,
             token=args.token if dev_browser else None,
             dev_origins=["http://localhost:5173", "http://127.0.0.1:5173"] if dev_browser else None,
@@ -169,7 +179,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         host_holder["host"] = host
         host.start()
-        host.wait_started(timeout=90)
+        if dev_browser:
+            host.wait_started(timeout=90)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Backend startup failed")
         if instance is not None:
@@ -179,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
             f"The backend service failed to start.\n\n{exc}\n\nPlease reinstall or run the installer again.",
         )
         return 1
-    logger.info("Backend serving %s", host.url)
+    logger.info("Backend bound at %s", host.url)
 
     model.start(on_ready=host.reload_ner)
     exclusion_model.start(on_ready=host.reload_exclusion_model)
@@ -191,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if instance is not None:
                 instance.set_on_activate(platform.activate_window)
+
             def _on_webview_ready() -> None:
                 # Delay ONNX preload briefly after CoreWebView2 finishes so the
                 # initial HTML/JS/CSS load & first paint don't contend with
@@ -214,6 +226,14 @@ def main(argv: list[str] | None = None) -> int:
             instance.close()
         host.stop()
         installing = updater.install_pending_on_quit()
+
+    if backend_error:
+        exc = backend_error[0]
+        platform.show_error(
+            "Backend Startup Failed",
+            f"The backend service failed to start.\n\n{exc}\n\nPlease reinstall or run the installer again.",
+        )
+        return 1
     # After the single-instance lock is released, so the new process doesn't
     # just hand off to this one. A pending update's installer relaunches
     # nothing, so skip it then rather than race the installer for files.
