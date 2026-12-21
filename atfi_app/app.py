@@ -165,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             port=args.port,
             token=args.token if dev_browser else None,
             dev_origins=["http://localhost:5173", "http://127.0.0.1:5173"] if dev_browser else None,
+            defer_model_preload=not dev_browser,
         )
         host_holder["host"] = host
         host.start()
@@ -190,12 +191,21 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if instance is not None:
                 instance.set_on_activate(platform.activate_window)
+            def _on_webview_ready() -> None:
+                # Delay ONNX preload briefly after CoreWebView2 finishes so the
+                # initial HTML/JS/CSS load & first paint don't contend with
+                # onnxruntime/model disk reads on HDD or low-core Windows 10 PCs.
+                timer = threading.Timer(0.25, host.trigger_model_preload)
+                timer.daemon = True
+                timer.start()
+
             exit_code = platform.run(
                 url=host.url,
                 title=WINDOW_TITLE,
                 icon=paths.icon_path(),
                 storage_path=paths.webview2_data_dir(),
                 on_shown=lambda: updater.schedule_startup_check(5.0),
+                on_ready=_on_webview_ready,
                 window_state_path=paths.local_data_dir() / "window.json",
             )
     finally:

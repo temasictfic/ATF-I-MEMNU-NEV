@@ -146,9 +146,16 @@ def is_exclusion_preload_complete() -> bool:
 
 
 def get_exclusion_model_info() -> dict[str, Any]:
+    pending_preload = (
+        settings.exclusion_model_enabled
+        and bool(settings.exclusion_local_model_path)
+        and _pipeline is None
+        and not _load_failed
+        and not _preload_complete
+    )
     return {
         "ready": _pipeline is not None,
-        "loading": _loading,
+        "loading": _loading or pending_preload,
         "error": _load_error,
         "categories": list(EXCLUSION_CATEGORIES),
         "default_threshold": _pipeline.default_threshold if _pipeline else 0.70,

@@ -34,13 +34,25 @@ BootInfoProvider = Callable[[], dict[str, Any]]
 LoopCallback = Callable[[asyncio.AbstractEventLoop], None]
 
 
-def _make_lifespan(on_loop_ready: LoopCallback | None):
+async def preload_models() -> None:
+    """Preload NER and exclusion ONNX models sequentially in the background.
+
+    Sequential loading avoids HDD seek thrashing and CPU/RAM spikes on older
+    Windows 10 machines while still letting on-demand callers load either
+    model immediately if a request arrives early.
+    """
+    from services.exclusion_model_manager import preload_exclusion_pipeline
+    from services.ner_model_manager import preload_pipeline
+
+    await preload_pipeline()
+    await preload_exclusion_pipeline()
+
+
+def _make_lifespan(on_loop_ready: LoopCallback | None, *, defer_model_preload: bool = False):
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         from services.background_tasks import spawn
         from services.daily_quota import daily_quota
-        from services.exclusion_model_manager import preload_exclusion_pipeline
-        from services.ner_model_manager import preload_pipeline
         from services.settings_store import get_current_settings
 
         logger.info("Atf-ı Memnu backend starting on port %s", settings.port)
@@ -52,9 +64,11 @@ def _make_lifespan(on_loop_ready: LoopCallback | None):
         if on_loop_ready is not None:
             on_loop_ready(asyncio.get_running_loop())
 
-        # Preload NER and exclusion classifier in the background.
-        spawn(preload_pipeline(), name="ner-preload")
-        spawn(preload_exclusion_pipeline(), name="exclusion-preload")
+        # In desktop mode the host triggers preloading once the window and
+        # WebView2 have started so ONNX loading doesn't contend with CLR/UI
+        # bring-up on the GIL or slow disks. Standalone/tests preload immediately.
+        if not defer_model_preload:
+            spawn(preload_models(), name="models-preload")
 
         yield
 
@@ -108,6 +122,7 @@ def create_app(
     dev_origins: list[str] | None = None,
     on_loop_ready: LoopCallback | None = None,
     extra_routers: list[APIRouter] | None = None,
+    defer_model_preload: bool = False,
 ) -> FastAPI:
     """Build the API (plus, optionally, the static UI) app.
 
@@ -118,11 +133,14 @@ def create_app(
     on_loop_ready: called with the server's event loop during startup, so the
                    host can schedule coroutines on it thread-safely.
     extra_routers: additional routers (the desktop host's /__host bridge).
+    defer_model_preload: when True, skip spawning ONNX preload in lifespan so
+                   the desktop host can trigger ``preload_models()`` after the
+                   window has appeared.
     """
     app = FastAPI(
         title="Atf-ı Memnu API",
         version="1.0.0",
-        lifespan=_make_lifespan(on_loop_ready),
+        lifespan=_make_lifespan(on_loop_ready, defer_model_preload=defer_model_preload),
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

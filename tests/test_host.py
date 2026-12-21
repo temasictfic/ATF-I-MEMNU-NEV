@@ -686,3 +686,35 @@ def test_host_services_exclusion_model_status_and_retry(tmp_path: Path) -> None:
     services.dispatch("retryModelDownload", [])
     assert ner.retried == 1
     assert excl.retried == 1
+
+
+def test_backend_host_defers_and_triggers_model_preload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import main as backend_main
+    from atfi_app.backend_host import BackendHost, prepare_backend_import
+
+    called = threading.Event()
+
+    async def _fake_preload() -> None:
+        called.set()
+
+    monkeypatch.setattr(backend_main, "preload_models", _fake_preload)
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html><head></head><body>ok</body></html>", encoding="utf-8")
+    prepare_backend_import(ROOT / "backend", output_dir=tmp_path / "out", model_dir=None)
+    host = BackendHost(
+        frontend_dir=dist,
+        boot_info=lambda: {"port": host.port, "token": host.token},
+        extra_routers=[],
+        defer_model_preload=True,
+    )
+    host.start()
+    host.wait_started(timeout=30)
+    try:
+        # Must not preload until explicitly triggered.
+        assert not called.wait(0.15)
+        host.trigger_model_preload()
+        assert called.wait(5.0)
+    finally:
+        host.stop()

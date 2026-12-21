@@ -107,6 +107,7 @@ class WebView2Platform:
         self._drops = _DropQueue()
         self._exit_code = 0
         self._on_shown: Callable[[], None] | None = None
+        self._on_ready: Callable[[], None] | None = None
         self._window_store: WindowStateStore | None = None
         self._placement: Placement | None = None
         self._browser_lost = False
@@ -122,6 +123,7 @@ class WebView2Platform:
         icon: Path,
         storage_path: Path,
         on_shown: Callable[[], None] | None = None,
+        on_ready: Callable[[], None] | None = None,
         window_state_path: Path | None = None,
     ) -> int:
         import webview  # pywebview
@@ -129,6 +131,7 @@ class WebView2Platform:
         parsed_origin = urlparse(url)
         self._origin_parts = (parsed_origin.scheme.lower(), parsed_origin.netloc.lower())
         self._on_shown = on_shown
+        self._on_ready = on_ready
         self._window_store = WindowStateStore(window_state_path) if window_state_path else None
         storage_path.mkdir(parents=True, exist_ok=True)
         # We handle external links ourselves in NewWindowRequested /
@@ -321,6 +324,11 @@ class WebView2Platform:
 
         self._guests = GuestViewManager(self._form, self._main_ctrl, self.events, self._ui)
         self._core_ready.set()
+        if self._on_ready is not None:
+            try:
+                self._on_ready()
+            except Exception:  # noqa: BLE001
+                logger.exception("on_ready callback failed")
 
     # ---- main view event handlers (UI thread) --------------------------------
 

@@ -74,6 +74,7 @@ class BackendHost:
         port: int = 0,
         dev_origins: list[str] | None = None,
         token: str | None = None,
+        defer_model_preload: bool = False,
     ) -> None:
         self.token = token if token is not None else secrets.token_urlsafe(32)
         self._sock = bind_loopback_socket(port)
@@ -83,12 +84,16 @@ class BackendHost:
         self._extra_routers = extra_routers
         self._dev_origins = dev_origins
         self._user_loop_cb = on_loop_ready
+        self._defer_model_preload = defer_model_preload
         self._loop: asyncio.AbstractEventLoop | None = None
         self._server = None
         self._thread: threading.Thread | None = None
         self._failure: BaseException | None = None
         self._started_event = threading.Event()
         self._done_event = threading.Event()
+        self._preload_lock = threading.Lock()
+        self._preload_requested = False
+        self._preload_scheduled = False
 
     @property
     def url(self) -> str:
@@ -98,6 +103,36 @@ class BackendHost:
         self._loop = loop
         if self._user_loop_cb is not None:
             self._user_loop_cb(loop)
+        should_preload = False
+        with self._preload_lock:
+            if self._preload_requested and not self._preload_scheduled:
+                self._preload_scheduled = True
+                should_preload = True
+        if should_preload:
+            self._schedule_preload(loop)
+
+    def _schedule_preload(self, loop: asyncio.AbstractEventLoop) -> None:
+        def _spawn_on_loop() -> None:
+            from main import preload_models
+            from services.background_tasks import spawn
+
+            spawn(preload_models(), name="models-preload")
+
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(_spawn_on_loop)
+        except RuntimeError:
+            pass
+
+    def trigger_model_preload(self) -> None:
+        """Start deferred ONNX model preloading once the window is up. Idempotent."""
+        with self._preload_lock:
+            self._preload_requested = True
+            loop = self._loop
+            if loop is None or self._preload_scheduled:
+                return
+            self._preload_scheduled = True
+        self._schedule_preload(loop)
 
     def start(self) -> None:
         import uvicorn
@@ -112,6 +147,7 @@ class BackendHost:
             dev_origins=self._dev_origins,
             on_loop_ready=self._on_loop_ready,
             extra_routers=self._extra_routers,
+            defer_model_preload=self._defer_model_preload,
         )
         config = uvicorn.Config(
             app,
