@@ -4,7 +4,7 @@ import { usePdfStore } from '../../stores/pdf-store'
 import { useSourcesStore, loadSources as loadSourcesFn } from '../../stores/sources-store'
 import { useVerificationStore } from '../../stores/verification-store'
 import { useShallow } from 'zustand/react/shallow'
-import { selectPdfOverview } from './pdf-overview'
+import { hasSettledDecisions, selectPdfOverview } from './pdf-overview'
 import { useSettingsStore } from '../../stores/settings-store'
 import { useScholarScanStore } from '../../stores/scholar-scan-store'
 import { scholarScanner, PROBE_PAGE_STATE_SCRIPT, buildSearchUrl } from '../../services/scholar-scanner'
@@ -750,8 +750,37 @@ export default function VerificationPage() {
       window.removeEventListener('resize', scheduleUpdate)
     }
   }, [])
-  // Toolbar funnel toggle: show only Fabricated/Citation cards.
+  // Toolbar funnel toggle: show only Fabricated/Citation cards. Sticky across
+  // verified PDFs, but automatically bypassed on unverified PDFs (where no
+  // card has a decision yet) so switching to an unverified PDF never shows an
+  // empty canvas.
   const [hideValid, setHideValid] = useState(false)
+  const hasFilterableResults = effectivePdfId
+    ? hasSettledDecisions(pdfOverview[effectivePdfId])
+    : false
+  const effectiveHideValid = hideValid && hasFilterableResults
+
+  // If the user stays on an unverified PDF and starts verifying it, disarm a
+  // sticky hideValid carried over from an earlier PDF when the first settled
+  // result arrives — otherwise cards would vanish mid-run even though the
+  // filter button looked disabled a moment ago.
+  const prevFilterContextRef = useRef<{ pdfId: string | null; hasFilterable: boolean }>({
+    pdfId: null,
+    hasFilterable: false,
+  })
+  useEffect(() => {
+    const prev = prevFilterContextRef.current
+    prevFilterContextRef.current = { pdfId: effectivePdfId, hasFilterable: hasFilterableResults }
+    if (
+      hideValid
+      && effectivePdfId !== null
+      && prev.pdfId === effectivePdfId
+      && !prev.hasFilterable
+      && hasFilterableResults
+    ) {
+      setHideValid(false)
+    }
+  }, [effectivePdfId, hasFilterableResults, hideValid])
 
   // Best-match card "More" toggle and DB carousel selection. Both reset
   // whenever the user selects a different source so each card opens on its
@@ -763,7 +792,7 @@ export default function VerificationPage() {
   const filteredSourceCards = useMemo(() => {
     // Muaf and never-verified cards carry no meaningful decision, so the
     // "hide valid" view drops them along with Valid ones.
-    const base = hideValid
+    const base = effectiveHideValid
       ? sortedSourceCards.filter(c =>
           !c.exclusion.excluded && c.result !== undefined &&
           effectiveDecisionTag(c.result) !== 'valid')
@@ -783,7 +812,7 @@ export default function VerificationPage() {
       return 3
     }
     return [...matched].sort((a, b) => rank(a) - rank(b))
-  }, [sortedSourceCards, cardSearchQuery, verifyTexts, hideValid])
+  }, [sortedSourceCards, cardSearchQuery, verifyTexts, effectiveHideValid])
 
   // Drag and drop state
   const [dragSourceId, setDragSourceId] = useState<string | null>(null)
@@ -1886,9 +1915,13 @@ export default function VerificationPage() {
   const jumpToSource = useCallback((targetPdfId: string, targetSourceId: string) => {
     let filterCleared = false
     if (hideValid) {
-      const targetResult = useVerificationStore.getState().resultsByPdf[targetPdfId]?.[targetSourceId]
+      const targetPdfResults = useVerificationStore.getState().resultsByPdf[targetPdfId]
+      const targetHasResults = targetPdfId === effectivePdfId
+        ? hasFilterableResults
+        : hasSettledDecisions(pdfOverview[targetPdfId]) || Boolean(targetPdfResults && Object.keys(targetPdfResults).length > 0)
+      const targetResult = targetPdfResults?.[targetSourceId]
       const hiddenByValidFilter =
-        !targetResult || effectiveDecisionTag(targetResult) === 'valid'
+        targetHasResults && (!targetResult || effectiveDecisionTag(targetResult) === 'valid')
       const missingOnCurrentPdf =
         targetPdfId === effectivePdfId && !filteredSourceCards.some(c => c.source.id === targetSourceId)
       if (hiddenByValidFilter || missingOnCurrentPdf) {
@@ -1917,7 +1950,7 @@ export default function VerificationPage() {
     pendingScrollCardIdRef.current = null
     pendingJumpRef.current = { pdfId: targetPdfId, sourceId: targetSourceId }
     selectPdf(targetPdfId)
-  }, [effectivePdfId, hideValid, cardSearchQuery, filteredSourceCards, selectPdf, scrollCardIntoView])
+  }, [effectivePdfId, hideValid, hasFilterableResults, pdfOverview, cardSearchQuery, filteredSourceCards, selectPdf, scrollCardIntoView])
 
   function alignOverlayToSelectedCard() {
     if (!isVerificationTabVisible()) {
@@ -2878,19 +2911,28 @@ export default function VerificationPage() {
                 </div>
               </div>
               <div className={styles['toolbar-right']}>
-                <button
-                  type="button"
-                  className={`${styles['toolbar-btn']} ${styles['toolbar-btn-export']} ${hideValid ? styles['toolbar-btn-filter-active'] : ''}`}
-                  onClick={() => setHideValid(v => !v)}
-                  disabled={!effectivePdfId}
-                  aria-pressed={hideValid}
-                  title={hideValid ? t('verification.showAllCards') : t('verification.hideValid')}
-                  aria-label={hideValid ? t('verification.showAllCards') : t('verification.hideValid')}
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
-                  </svg>
-                </button>
+                {(() => {
+                  const filterLabel = !hasFilterableResults
+                    ? t('verification.filterNeedsVerification')
+                    : effectiveHideValid
+                      ? t('verification.showAllCards')
+                      : t('verification.hideValid')
+                  return (
+                    <button
+                      type="button"
+                      className={`${styles['toolbar-btn']} ${styles['toolbar-btn-export']} ${effectiveHideValid ? styles['toolbar-btn-filter-active'] : ''}`}
+                      onClick={() => setHideValid(v => !v)}
+                      disabled={!effectivePdfId || !hasFilterableResults}
+                      aria-pressed={effectiveHideValid}
+                      title={filterLabel}
+                      aria-label={filterLabel}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+                      </svg>
+                    </button>
+                  )
+                })()}
                 <div
                   className={styles['sort-dropdown']}
                   ref={sortDropdownRef}
@@ -2943,6 +2985,56 @@ export default function VerificationPage() {
               enabledDatabases={enabledDatabases}
               browserOverlayOpen={browserOverlayOpen}
               cardActions={cardActions}
+              emptyState={(() => {
+                const hasSearch = cardSearchQuery.trim().length > 0
+                if (!hasSearch && !effectiveHideValid) return undefined
+                return (
+                  <div className={styles['card-list-empty']}>
+                    <svg className={styles['card-list-empty-icon']} width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      {effectiveHideValid ? (
+                        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+                      ) : (
+                        <>
+                          <circle cx="11" cy="11" r="8"/>
+                          <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                        </>
+                      )}
+                    </svg>
+                    <p className={styles['card-list-empty-title']}>
+                      {hasSearch && effectiveHideValid
+                        ? t('verification.emptyFilteredSearch')
+                        : hasSearch
+                          ? t('verification.emptySearch')
+                          : t('verification.emptyNonValid')}
+                    </p>
+                    {!hasSearch && effectiveHideValid && (
+                      <p className={styles['card-list-empty-sub']}>
+                        {t('verification.emptyNonValidSub')}
+                      </p>
+                    )}
+                    <div className={styles['card-list-empty-actions']}>
+                      {hasSearch && (
+                        <button
+                          type="button"
+                          className={styles['toolbar-btn']}
+                          onClick={() => setCardSearchQuery('')}
+                        >
+                          {t('verification.clearSearch')}
+                        </button>
+                      )}
+                      {effectiveHideValid && (
+                        <button
+                          type="button"
+                          className={styles['toolbar-btn']}
+                          onClick={() => setHideValid(false)}
+                        >
+                          {t('verification.showAllCards')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })()}
             />
           </>
         )}

@@ -16,7 +16,7 @@ registerHooks({
   },
 })
 
-const { selectPdfOverview } = await import('../src/lib/components/verification/pdf-overview.ts')
+const { hasSettledDecisions, selectPdfOverview } = await import('../src/lib/components/verification/pdf-overview.ts')
 
 function makeResult(sourceId, status, opts = {}) {
   return {
@@ -186,4 +186,50 @@ test('selectPdfOverview matches sanitized ML prediction keys for unopened number
     citation: 0,
     fabricated: 0,
   })
+})
+
+test('hasSettledDecisions is false for unverified, in-progress-only, and all-excluded PDFs', () => {
+  assert.equal(hasSettledDecisions(undefined), false)
+
+  const sources = [
+    { id: 's1', text: 'Smith (2022). Paper Title. Nature.' },
+    { id: 's2', text: 'World Health Organization (2021). Annual Report.' },
+  ]
+  const exclusions = [{ kind: 'word', word: 'world health organization', reason: 'WHO' }]
+
+  // First-time in_progress without prior snapshot has no settled decision yet
+  const runningOnly = selectPdfOverview(
+    { resultsByPdf: { pdf_run: { s1: makeResult('s1', 'in_progress') } }, priorResultsByPdf: {} },
+    { pdf_run: sources },
+    exclusions,
+  )
+  assert.equal(runningOnly.pdf_run.hasResults, true)
+  assert.equal(hasSettledDecisions(runningOnly.pdf_run), false)
+
+  // Results only on excluded sources do not count as filterable decisions
+  const excludedOnly = selectPdfOverview(
+    { resultsByPdf: { pdf_excl: { s2: makeResult('s2', 'low') } }, priorResultsByPdf: {} },
+    { pdf_excl: sources },
+    exclusions,
+  )
+  assert.equal(hasSettledDecisions(excludedOnly.pdf_excl), false)
+
+  // Settled Valid source enables the filter
+  const settled = selectPdfOverview(
+    { resultsByPdf: { pdf_ok: { s1: makeResult('s1', 'high', { best_match: VALID_MATCH }) } }, priorResultsByPdf: {} },
+    { pdf_ok: sources },
+    exclusions,
+  )
+  assert.equal(hasSettledDecisions(settled.pdf_ok), true)
+
+  // Re-verify keeps prior settled counts so the filter stays available
+  const rerunning = selectPdfOverview(
+    {
+      resultsByPdf: { pdf_rerun: { s1: makeResult('s1', 'in_progress') } },
+      priorResultsByPdf: { pdf_rerun: { s1: makeResult('s1', 'high', { best_match: VALID_MATCH }) } },
+    },
+    { pdf_rerun: sources },
+    exclusions,
+  )
+  assert.equal(hasSettledDecisions(rerunning.pdf_rerun), true)
 })

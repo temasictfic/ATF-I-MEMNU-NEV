@@ -39,6 +39,14 @@ export interface PdfOverview {
   fabricated: number
 }
 
+/** Whether a PDF has at least one non-excluded source with a settled decision
+ *  (Valid, Citation, or Fabricated). Used to decide whether the
+ *  Citation/Fabricated card filter is meaningful for the PDF. */
+export function hasSettledDecisions(overview: PdfOverview | undefined): boolean {
+  if (!overview) return false
+  return (overview.valid + overview.citation + overview.fabricated) > 0
+}
+
 type ResultMap = Record<string, VerificationResult>
 type SourceLike = Pick<SourceRectangle, 'id' | 'text'>
 

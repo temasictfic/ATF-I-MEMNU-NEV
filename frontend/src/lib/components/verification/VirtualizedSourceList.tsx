@@ -32,6 +32,7 @@ interface VirtualizedSourceListProps {
   enabledDatabases: string[]
   browserOverlayOpen: boolean
   cardActions: SourceCardActions
+  emptyState?: React.ReactNode
 }
 
 const VIRTUALIZE_THRESHOLD = 40
@@ -87,6 +88,7 @@ export function VirtualizedSourceList({
   enabledDatabases,
   browserOverlayOpen,
   cardActions,
+  emptyState,
 }: VirtualizedSourceListProps) {
   const shouldVirtualize = cards.length > VIRTUALIZE_THRESHOLD
   const heightsRef = useRef<Map<string, number>>(new Map())
@@ -503,32 +505,38 @@ export function VirtualizedSourceList({
 
   return (
     <div className={styles['card-list']} ref={cardListRef} data-scrollable>
-      {topSpacer > 0 && <div style={{ height: `${topSpacer}px`, flexShrink: 0 }} aria-hidden="true" />}
-      {visibleSlice.map((card, offset) => {
-        const idx = shouldVirtualize ? startIdx + offset : offset
-        const id = card.source.id
-        const edited = verifyTexts[id]
-        const original = sourceOriginalTexts[id]
-        return (
-          <SourceCard
-            key={id}
-            source={card.source}
-            result={card.result}
-            idx={idx}
-            isSelected={selectedSourceId === id}
-            isMuaf={card.exclusion.excluded}
-            enabled={card.enabled}
-            exclusionReason={card.exclusion.excluded ? card.exclusion.reason : undefined}
-            isDropTarget={dropTargetIdx === idx && dragSourceId !== id}
-            text={edited ?? sanitizeSourceText(card.source.text)}
-            showReset={edited != null && original != null && edited !== original}
-            enabledDatabases={enabledDatabases}
-            dragDisabled={browserOverlayOpen}
-            actions={wrappedActions}
-          />
-        )
-      })}
-      {bottomSpacer > 0 && <div style={{ height: `${bottomSpacer}px`, flexShrink: 0 }} aria-hidden="true" />}
+      {cards.length === 0 && emptyState ? (
+        emptyState
+      ) : (
+        <>
+          {topSpacer > 0 && <div style={{ height: `${topSpacer}px`, flexShrink: 0 }} aria-hidden="true" />}
+          {visibleSlice.map((card, offset) => {
+            const idx = shouldVirtualize ? startIdx + offset : offset
+            const id = card.source.id
+            const edited = verifyTexts[id]
+            const original = sourceOriginalTexts[id]
+            return (
+              <SourceCard
+                key={id}
+                source={card.source}
+                result={card.result}
+                idx={idx}
+                isSelected={selectedSourceId === id}
+                isMuaf={card.exclusion.excluded}
+                enabled={card.enabled}
+                exclusionReason={card.exclusion.excluded ? card.exclusion.reason : undefined}
+                isDropTarget={dropTargetIdx === idx && dragSourceId !== id}
+                text={edited ?? sanitizeSourceText(card.source.text)}
+                showReset={edited != null && original != null && edited !== original}
+                enabledDatabases={enabledDatabases}
+                dragDisabled={browserOverlayOpen}
+                actions={wrappedActions}
+              />
+            )
+          })}
+          {bottomSpacer > 0 && <div style={{ height: `${bottomSpacer}px`, flexShrink: 0 }} aria-hidden="true" />}
+        </>
+      )}
     </div>
   )
 }
