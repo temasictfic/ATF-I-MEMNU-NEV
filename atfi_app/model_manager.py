@@ -29,7 +29,7 @@ import logging
 import os
 import shutil
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -60,28 +60,6 @@ def legacy_electron_model_dirs() -> list[Path]:
             base = Path(local) / "Programs" / product / "resources" / "backend"
             dirs += [base / "_internal" / "models" / "citation-ner-int8", base / "models" / "citation-ner-int8"]
     return dirs
-
-
-def cleanup_obsolete_models(models_root: Path, active_names: Iterable[str]) -> int:
-    """Delete sibling model directories under ``models_root`` not in ``active_names``.
-
-    Called on app start-up after a model rename/replacement (e.g. ``citation-ner-int8``
-    -> ``citeparse-32m-int8``) so old unused models don't remain on disk after an update.
-    """
-    if not models_root.is_dir():
-        return 0
-    keep = set(active_names)
-    removed = 0
-    for child in models_root.iterdir():
-        if not child.is_dir() or child.name in keep:
-            continue
-        shutil.rmtree(child, ignore_errors=True)
-        if not child.exists():
-            logger.info("Removed obsolete model directory: %s", child)
-            removed += 1
-        else:
-            logger.warning("Could not fully remove obsolete model directory: %s", child)
-    return removed
 
 
 class ModelManager:
@@ -151,15 +129,14 @@ class ModelManager:
     # ---- background ensure -------------------------------------------------
 
     def start(self, on_ready: Callable[[Path], None]) -> None:
-        """Make sure the model is present; call ``on_ready(dir)`` if it had to be fetched."""
+        """Make sure the model is present; call ``on_ready(dir)`` if it had to be fetched.
+
+        Old/obsolete model directories are removed by the installer during setup
+        (see ``packaging/installer.iss``), so normal startup does no cleanup I/O.
+        """
         self._on_ready = on_ready
         if self.ready_path() is not None:
             self._set_status({"state": "ready"})
-            threading.Thread(
-                target=self._cleanup_old_versions,
-                name=f"model-cleanup-{self.name}",
-                daemon=True,
-            ).start()
             return
         self._spawn()
 

@@ -315,30 +315,24 @@ def test_bundled_manifest_is_consistent() -> None:
             assert len(f["sha256"]) == 64 and f["size"] > 0 and f["urls"]
 
 
-def test_cleanup_obsolete_models(tmp_path: Path) -> None:
-    from atfi_app.model_manager import cleanup_obsolete_models
+def test_model_start_skips_cleanup_when_already_ready(tmp_path: Path) -> None:
+    from atfi_app.model_manager import MARKER, ModelManager, manifest_digest
 
+    files = {"model.onnx": b"ok"}
+    manifest = _manifest("http://127.0.0.1:1", files, version="v2")
     models_root = tmp_path / "models"
-    assert cleanup_obsolete_models(models_root, ("citeparse-32m-int8", "bekko-a25m-exclusion-int8")) == 0
+    ready_dir = models_root / "m" / "v2"
+    old_dir = models_root / "m" / "v1"
+    ready_dir.mkdir(parents=True)
+    old_dir.mkdir(parents=True)
+    (ready_dir / "model.onnx").write_bytes(b"ok")
+    (ready_dir / MARKER).write_text(manifest_digest(manifest), encoding="utf-8")
 
-    models_root.mkdir()
-    old_ner = models_root / "citation-ner-int8" / "v1"
-    old_excl = models_root / "citation-exclusion-int8" / "v1"
-    new_ner = models_root / "citeparse-32m-int8" / "v1"
-    new_excl = models_root / "bekko-a25m-exclusion-int8" / "v1"
-    for d in (old_ner, old_excl, new_ner, new_excl):
-        d.mkdir(parents=True)
-        (d / "model_quantized.onnx").write_bytes(b"x")
-    stray_file = models_root / "README.txt"
-    stray_file.write_text("keep", encoding="utf-8")
-
-    removed = cleanup_obsolete_models(models_root, ("citeparse-32m-int8", "bekko-a25m-exclusion-int8"))
-    assert removed == 2
-    assert not (models_root / "citation-ner-int8").exists()
-    assert not (models_root / "citation-exclusion-int8").exists()
-    assert new_ner.is_dir()
-    assert new_excl.is_dir()
-    assert stray_file.is_file()
+    mm = ModelManager(RecordingEvents(), models_root, manifest=manifest, legacy_dirs=[])  # type: ignore[arg-type]
+    mm.start(on_ready=lambda p: None)
+    assert mm.status() == {"state": "ready"}
+    # Cleanup of old model versions is handled during installer setup, not on every launch.
+    assert old_dir.is_dir()
 
 
 def test_installer_include_covers_both_models_and_macros(tmp_path: Path) -> None:
@@ -358,6 +352,8 @@ def test_installer_include_covers_both_models_and_macros(tmp_path: Path) -> None
     defined = set(re.findall(r"^#define\s+(\w+)\b", generated + "\n" + installer_text, flags=re.MULTILINE))
     used = set(re.findall(r"\{#(\w+)\}", installer_text))
     assert used <= defined, f"Undefined Inno Setup macros: {sorted(used - defined)}"
+    assert "procedure CleanupObsoleteModels()" in installer_text
+    assert "CleanupOldModelVersions(" in installer_text
 
 
 # --------------------------------------------------------------------------
