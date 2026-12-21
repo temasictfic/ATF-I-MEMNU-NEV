@@ -1074,3 +1074,94 @@ def test_backend_host_stops_quickly_during_blocking_host_rpc(tmp_path: Path) -> 
     finally:
         release.set()
         caller.join(timeout=2.0)
+
+
+def test_bring_form_to_front_preserves_maximized_state() -> None:
+    import types
+
+    from atfi_app.native.platform import _SW_RESTORE, _bring_form_to_front
+
+    winforms = types.SimpleNamespace(
+        FormWindowState=types.SimpleNamespace(Normal=0, Minimized=1, Maximized=2),
+    )
+
+    class _Handle:
+        def __init__(self, value: int) -> None:
+            self._value = value
+
+        def ToInt64(self) -> int:  # noqa: N802
+            return self._value
+
+    class _FakeForm:
+        def __init__(self, *, state: int, visible: bool = True) -> None:
+            self.Handle = _Handle(0x1234)
+            self._state = state
+            self.state_assignments: list[int] = []
+            self.Visible = visible
+            self.shown = 0
+            self.activated = 0
+
+        @property
+        def WindowState(self) -> int:  # noqa: N802
+            return self._state
+
+        @WindowState.setter
+        def WindowState(self, value: int) -> None:  # noqa: N802
+            self.state_assignments.append(value)
+            self._state = value
+
+        def Show(self) -> None:  # noqa: N802
+            self.shown += 1
+            self.Visible = True
+
+        def Activate(self) -> None:  # noqa: N802
+            self.activated += 1
+
+    class _FakeUser32:
+        def __init__(self, *, iconic: bool) -> None:
+            self.iconic = iconic
+            self.show_window_calls: list[tuple[int | None, int]] = []
+            self.foreground_calls: list[int | None] = []
+
+        def IsIconic(self, hwnd: Any) -> int:  # noqa: N802
+            return 1 if self.iconic else 0
+
+        def ShowWindow(self, hwnd: Any, cmd: int) -> int:  # noqa: N802
+            self.show_window_calls.append((hwnd.value, cmd))
+            return 1
+
+        def SetForegroundWindow(self, hwnd: Any) -> int:  # noqa: N802
+            self.foreground_calls.append(hwnd.value)
+            return 1
+
+    # 1. Minimized window (e.g. minimized from maximized) must be restored via
+    #    Win32 SW_RESTORE without overwriting WindowState = Normal.
+    form_min = _FakeForm(state=winforms.FormWindowState.Minimized)
+    u32_min = _FakeUser32(iconic=True)
+    _bring_form_to_front(form_min, winforms=winforms, user32=u32_min)
+    assert u32_min.show_window_calls == [(0x1234, _SW_RESTORE)]
+    assert form_min.state_assignments == []
+    assert form_min.shown == 0
+    assert u32_min.foreground_calls == [0x1234]
+    assert form_min.activated == 1
+
+    # 2. Already visible maximized window must NOT be passed SW_RESTORE (which
+    #    would un-maximize it) and must not have WindowState or Show() poked.
+    form_max = _FakeForm(state=winforms.FormWindowState.Maximized)
+    u32_max = _FakeUser32(iconic=False)
+    _bring_form_to_front(form_max, winforms=winforms, user32=u32_max)
+    assert u32_max.show_window_calls == []
+    assert form_max.state_assignments == []
+    assert form_max.shown == 0
+    assert u32_max.foreground_calls == [0x1234]
+    assert form_max.activated == 1
+
+    # 3. Hidden window is shown without touching WindowState.
+    form_hidden = _FakeForm(state=winforms.FormWindowState.Maximized, visible=False)
+    u32_hidden = _FakeUser32(iconic=False)
+    _bring_form_to_front(form_hidden, winforms=winforms, user32=u32_hidden)
+    assert u32_hidden.show_window_calls == []
+    assert form_hidden.state_assignments == []
+    assert form_hidden.shown == 1
+    assert u32_hidden.foreground_calls == [0x1234]
+    assert form_hidden.activated == 1

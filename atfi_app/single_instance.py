@@ -8,6 +8,7 @@ double-click would start a second backend and a second updater.
 
 from __future__ import annotations
 
+import ctypes
 import getpass
 import hashlib
 import logging
@@ -24,6 +25,7 @@ logger = logging.getLogger("atfi.single_instance")
 _MESSAGE = b"activate"
 _SHUTDOWN = b"shutdown"
 _MAX_MESSAGE_BYTES = 64
+_ASFW_ANY = 0xFFFFFFFF
 
 
 _MAX_UNIX_SOCKET_PATH_BYTES = 100
@@ -82,6 +84,13 @@ class SingleInstance:
         except (OSError, EOFError):
             return False
         try:
+            if sys.platform == "win32":
+                # Hand the new launch's foreground-activation right over to the
+                # running instance so SetForegroundWindow raises its window.
+                try:
+                    ctypes.windll.user32.AllowSetForegroundWindow(ctypes.c_uint32(_ASFW_ANY))
+                except Exception:  # noqa: BLE001
+                    pass
             conn.send_bytes(_MESSAGE)
         finally:
             conn.close()

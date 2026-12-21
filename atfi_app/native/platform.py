@@ -40,6 +40,26 @@ from ..window_placement import Placement, Rect, WindowStateStore, compute_placem
 logger = logging.getLogger("atfi.native")
 
 _SMOKE_TIMEOUT_S = 120
+_SW_RESTORE = 9
+
+
+def _bring_form_to_front(form: Any, *, winforms: Any, user32: Any) -> None:
+    """Raise ``form`` and restore it only when minimized, preserving maximized state.
+
+    Setting ``form.WindowState = FormWindowState.Normal`` on a minimized window
+    that was previously maximized un-maximizes it and shrinks it back to its
+    normal bounds. Calling Win32 ``ShowWindow(hwnd, SW_RESTORE)`` only while
+    minimized honours Windows' ``WPF_RESTORETOMAXIMIZED`` flag so a minimized
+    maximized window comes back maximized, while a visible maximized window is
+    left untouched.
+    """
+    hwnd = ctypes.c_void_p(int(form.Handle.ToInt64()))
+    if user32.IsIconic(hwnd) or form.WindowState == winforms.FormWindowState.Minimized:
+        user32.ShowWindow(hwnd, _SW_RESTORE)
+    if not form.Visible:
+        form.Show()
+    user32.SetForegroundWindow(hwnd)
+    form.Activate()
 
 
 _DROP_TTL_S = 30.0
@@ -494,16 +514,13 @@ class WebView2Platform:
                 logger.debug("request_quit before window ready", exc_info=True)
 
     def activate_window(self) -> None:
-        if self._ui is None:
+        if self._ui is None or self._form is None:
             return
 
         def bring_to_front() -> None:
             import System.Windows.Forms as WinForms  # type: ignore[import-not-found]
 
-            if self._form.WindowState == WinForms.FormWindowState.Minimized:
-                self._form.WindowState = WinForms.FormWindowState.Normal
-            self._form.Show()
-            self._form.Activate()
+            _bring_form_to_front(self._form, winforms=WinForms, user32=ctypes.windll.user32)
 
         self._ui.post(bring_to_front)
 
