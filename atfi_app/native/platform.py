@@ -567,13 +567,17 @@ class WebView2Platform:
             self.request_quit()
 
     def _check_window_on_screen(self) -> None:
-        def measure() -> tuple[Any, Any]:
+        def measure() -> tuple[Any, Any, bool]:
             import System.Windows.Forms as WinForms  # type: ignore[import-not-found]
 
-            return self._form.Bounds, WinForms.Screen.FromControl(self._form).WorkingArea
+            maximized = self._form.WindowState == WinForms.FormWindowState.Maximized
+            # Maximized WinForms windows include an ~8-9 px invisible DWM resize
+            # frame outside WorkingArea; validate RestoreBounds instead.
+            bounds = self._form.RestoreBounds if maximized else self._form.Bounds
+            return bounds, WinForms.Screen.FromControl(self._form).WorkingArea, maximized
 
-        bounds, area = self._ui.invoke(measure)
-        logger.info("window bounds %s, screen working area %s", bounds, area)
+        bounds, area, maximized = self._ui.invoke(measure)
+        logger.info("window bounds %s (maximized=%s), screen working area %s", bounds, maximized, area)
         if not (
             bounds.X >= area.X
             and bounds.Y >= area.Y

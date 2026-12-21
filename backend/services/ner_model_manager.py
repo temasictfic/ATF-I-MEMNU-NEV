@@ -477,9 +477,16 @@ async def preload_pipeline() -> None:
     to clear that window without adding meaningful startup latency to a
     successful cold-start.
     """
-    global _preload_complete
+    global _preload_complete, _load_error
     if not settings.ner_enabled:
         logger.info("NER disabled, skipping model preload")
+        _preload_complete = True
+        return
+
+    if not settings.ner_local_model_path:
+        logger.info("NER model path not configured yet; using regex fallback until loaded")
+        _load_error = "NER model not downloaded yet"
+        _mark_failed()
         _preload_complete = True
         return
 

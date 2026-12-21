@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+import asyncio
+
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
+from services.background_tasks import get_shutdown_event
 from services.exclusion_model_manager import (
     classify_citation_texts,
     get_exclusion_model_info,
@@ -27,13 +30,46 @@ async def get_exclusion_status():
 
 
 @router.post("/exclusion/classify")
-async def classify_exclusion(request: ClassifyExclusionRequest):
+async def classify_exclusion(http_request: Request, request: ClassifyExclusionRequest):
     """Batch-classify citation texts into reference-type categories + confidence.
 
     Returns ``{"ready": false, "predictions": {}}`` when the model is not yet
     loaded so the frontend can gracefully fall back to the legacy exclusion sheet.
+    Cancels queued ONNX work cleanly if the client disconnects or the server
+    begins shutting down.
     """
-    ready, predictions = await classify_citation_texts(
-        request.texts, already_clean=request.already_clean
+    shutdown_ev = get_shutdown_event()
+    if shutdown_ev.is_set():
+        return {"ready": False, "predictions": {}}
+
+    work = asyncio.create_task(
+        classify_citation_texts(request.texts, already_clean=request.already_clean)
     )
-    return {"ready": ready, "predictions": predictions}
+    shutdown_wait = asyncio.create_task(shutdown_ev.wait())
+
+    async def _watch_disconnect() -> None:
+        while not work.done():
+            if await http_request.is_disconnected():
+                return
+            await asyncio.sleep(0.15)
+
+    disconnect_wait = asyncio.create_task(_watch_disconnect())
+    try:
+        done, _ = await asyncio.wait(
+            {work, shutdown_wait, disconnect_wait},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if work in done:
+            ready, predictions = work.result()
+            return {"ready": ready, "predictions": predictions}
+        work.cancel()
+        try:
+            await work
+        except asyncio.CancelledError:
+            pass
+        return {"ready": False, "predictions": {}}
+    finally:
+        for t in (shutdown_wait, disconnect_wait):
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(shutdown_wait, disconnect_wait, return_exceptions=True)

@@ -198,9 +198,17 @@ class BackendHost:
                     extra_routers=routers,
                     defer_model_preload=self._defer_model_preload,
                 )
+                # On Windows, CPython's ProactorEventLoop calls sock.shutdown()
+                # without catching OSError in _ProactorBasePipeTransport._call_connection_lost.
+                # When WebView2 closes and resets its loopback connections, that raises
+                # WinError 10054 before server._detach(self), stranding server.wait_closed()
+                # until timeout_graceful_shutdown expires. SelectorEventLoop closes sockets
+                # without that shutdown() call and we don't use asyncio subprocesses.
+                loop_name = "asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto"
                 config = uvicorn.Config(
                     app,
                     log_config=None,  # keep the host's logging configuration
+                    loop=loop_name,
                     ws="websockets-sansio",
                     lifespan="on",
                     timeout_graceful_shutdown=5,
@@ -214,6 +222,12 @@ class BackendHost:
                             nonlocal started_ok
                             started_ok = True
                             self._started_event.set()
+
+                    async def shutdown(self_srv, sockets=None) -> None:  # noqa: N805
+                        from services.background_tasks import signal_shutdown
+
+                        signal_shutdown()
+                        await super().shutdown(sockets=sockets)
 
                 server = _NotifyingServer(config)
                 with self._server_lock:
@@ -295,6 +309,14 @@ class BackendHost:
             server = self._server
             if server is not None:
                 server.should_exit = True
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                from services.background_tasks import signal_shutdown
+
+                signal_shutdown(loop)
+            except Exception:  # noqa: BLE001
+                pass
         self._thread.join(timeout)
         if self._thread.is_alive():
             logger.warning("Backend did not stop within %.0fs; forcing exit", timeout)

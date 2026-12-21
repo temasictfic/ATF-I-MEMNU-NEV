@@ -286,3 +286,61 @@ def test_ready_endpoint_waits_for_exclusion_preload(monkeypatch) -> None:
 
     resp_ready = asyncio.run(api_router_mod.ready())
     assert resp_ready == {"status": "ready", "ner": "disabled", "exclusion_model": "loaded"}
+
+
+def test_run_executor_batch_cancels_queued_futures_on_abort() -> None:
+    import concurrent.futures
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+    ran: list[int] = []
+
+    def work(idx: int) -> int:
+        if idx == 0:
+            started.set()
+            release.wait(5.0)
+        ran.append(idx)
+        return idx
+
+    async def _run() -> None:
+        loop = asyncio.get_running_loop()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            task = asyncio.create_task(
+                emm._run_executor_batch(loop, ex, work, [(i,) for i in range(10)])
+            )
+            await asyncio.to_thread(started.wait, 2.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            release.set()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        release.set()
+    # Queued items 1..9 must have been cancelled before the single worker got to them.
+    assert len(ran) <= 2
+
+
+def test_ner_preload_empty_path_skips_retry_and_error(monkeypatch, caplog) -> None:
+    import logging
+    import time
+
+    from services import ner_model_manager as nmm
+
+    monkeypatch.setattr(app_config, "ner_enabled", True)
+    monkeypatch.setattr(app_config, "ner_local_model_path", "")
+    monkeypatch.setattr(nmm, "_pipeline", None)
+    monkeypatch.setattr(nmm, "_load_failed", False)
+    monkeypatch.setattr(nmm, "_preload_complete", False)
+    monkeypatch.setattr(nmm, "_load_error", None)
+
+    t0 = time.monotonic()
+    with caplog.at_level(logging.ERROR, logger="services.ner_model_manager"):
+        asyncio.run(nmm.preload_pipeline())
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 1.0
+    assert nmm.is_preload_complete() is True
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

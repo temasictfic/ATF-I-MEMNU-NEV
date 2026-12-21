@@ -12,12 +12,59 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from collections.abc import Coroutine
 from typing import Any
 
 logger = logging.getLogger("atfi.backend")
 
 _tasks: set[asyncio.Task[Any]] = set()
+_shutdown_events: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Event] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def get_shutdown_event() -> asyncio.Event:
+    """Return an asyncio.Event for the running loop that is set on server shutdown."""
+    loop = asyncio.get_running_loop()
+    ev = _shutdown_events.get(loop)
+    if ev is None:
+        ev = asyncio.Event()
+        _shutdown_events[loop] = ev
+    return ev
+
+
+def signal_shutdown(loop: asyncio.AbstractEventLoop | None = None) -> None:
+    """Signal in-flight request handlers that the server is shutting down.
+
+    Safe to call from the event loop thread or from another thread (e.g.
+    ``BackendHost.stop``). Runs *before* uvicorn's graceful-shutdown wait so
+    long-running inference/RPC handlers can unwind immediately instead of
+    hitting ``timeout_graceful_shutdown``.
+    """
+    target = loop
+    if target is None:
+        try:
+            target = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+    if target.is_closed():
+        return
+    ev = _shutdown_events.get(target)
+    if ev is None:
+        ev = asyncio.Event()
+        _shutdown_events[target] = ev
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+    if running_loop is target:
+        ev.set()
+    else:
+        try:
+            target.call_soon_threadsafe(ev.set)
+        except RuntimeError:
+            pass
 
 
 def _on_task_done(task: asyncio.Task[Any]) -> None:

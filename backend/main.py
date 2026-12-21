@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import logging
+import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -211,7 +212,15 @@ def _run_standalone() -> None:
         boot_info=boot,
         dev_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     )
-    uvicorn.run(app, host="127.0.0.1", port=args.port, ws="websockets-sansio", log_level="info")
+    loop_name = "asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto"
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=args.port,
+        loop=loop_name,
+        ws="websockets-sansio",
+        log_level="info",
+    )
 
 
 if __name__ == "__main__":

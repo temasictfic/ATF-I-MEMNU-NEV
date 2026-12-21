@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import http.server
 import json
@@ -520,6 +521,8 @@ def test_backend_host_serves_ui_and_stops(tmp_path: Path, monkeypatch) -> None:
         html = urllib.request.urlopen(host.url, timeout=5).read().decode()  # noqa: S310
         assert f'"token": "{host.token}"' in html
         assert loops, "lifespan must hand the loop to the host"
+        if sys.platform == "win32":
+            assert isinstance(loops[0], asyncio.SelectorEventLoop)
         req = urllib.request.Request(host.url + "api/settings", headers={"X-Atfi-Token": host.token})
         assert urllib.request.urlopen(req, timeout=5).status == 200  # noqa: S310
     finally:
@@ -881,3 +884,93 @@ def test_guest_view_emit_find_uses_one_based_active_match_index(monkeypatch: pyt
     finally:
         sys.modules.pop("atfi_app.native.guest_view", None)
         sys.modules.pop("atfi_app.native.ui_thread", None)
+
+
+def test_secret_redacting_filter_masks_ws_token() -> None:
+    import logging
+
+    from atfi_app.logging_setup import _SecretRedactingFilter
+
+    f = _SecretRedactingFilter()
+    rec = logging.LogRecord(
+        name="uvicorn.error",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg='%s - "WebSocket %s" [accepted]',
+        args=("127.0.0.1:64871", "/api/ws?token=super_secret_token_123"),
+        exc_info=None,
+    )
+    assert f.filter(rec) is True
+    assert "super_secret_token_123" not in rec.getMessage()
+    assert "token=***" in rec.getMessage()
+
+
+def test_backend_host_stops_quickly_during_blocking_host_rpc(tmp_path: Path) -> None:
+    import urllib.request
+
+    from atfi_app.backend_host import BackendHost, prepare_backend_import
+    from atfi_app.host_api import HostServices, build_router
+    from atfi_app.platform_base import DevBrowserPlatform
+    from atfi_app.session_store import SessionStore
+    from atfi_app.updater import Updater
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html><head></head><body>ok</body></html>", encoding="utf-8")
+    prepare_backend_import(ROOT / "backend", output_dir=tmp_path / "out", model_dir=None)
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _SlowServices(HostServices):
+        def slow_block(self) -> str:
+            entered.set()
+            release.wait(10.0)
+            return "done"
+
+    def _build_routers():
+        from atfi_app.model_manager import ModelManager
+
+        events = RecordingEvents()
+        services = _SlowServices(
+            DevBrowserPlatform(),
+            session=SessionStore(tmp_path / "session.json"),
+            updater=Updater(events, tmp_path / "updates", enabled=False),
+            model=ModelManager(events, tmp_path / "models"),
+        )
+        services._methods["slowBlock"] = services.slow_block  # noqa: SLF001
+        return [build_router(services)]
+
+    host = BackendHost(
+        frontend_dir=dist,
+        boot_info=lambda: {"port": host.port, "token": host.token},
+        extra_routers_factory=_build_routers,
+    )
+    host.start()
+    host.wait_started(timeout=30)
+
+    def _call_rpc() -> None:
+        req = urllib.request.Request(
+            host.url + "__host/rpc/slowBlock",
+            data=b'{"args": []}',
+            headers={"Content-Type": "application/json", "X-Atfi-Token": host.token},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=10)  # noqa: S310
+        except Exception:  # noqa: BLE001
+            pass
+
+    caller = threading.Thread(target=_call_rpc, daemon=True)
+    caller.start()
+    try:
+        assert entered.wait(5.0), "RPC never reached handler"
+        t0 = time.monotonic()
+        host.stop(timeout=10.0)
+        elapsed = time.monotonic() - t0
+        # Must unwind immediately on shutdown instead of waiting for uvicorn's 5 s timeout.
+        assert elapsed < 3.0, f"BackendHost.stop() stalled for {elapsed:.2f}s during blocking RPC"
+    finally:
+        release.set()
+        caller.join(timeout=2.0)

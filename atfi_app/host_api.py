@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import anyio
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
@@ -307,16 +308,52 @@ class HostServices:
             self.platform.request_quit()
 
 
+def _get_shutdown_event() -> asyncio.Event | None:
+    try:
+        from services.background_tasks import get_shutdown_event
+
+        return get_shutdown_event()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def build_router(services: HostServices) -> APIRouter:
     router = APIRouter(prefix="/__host", include_in_schema=False)
 
     @router.post("/rpc/{method}")
-    def rpc(method: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def rpc(method: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         args = (body or {}).get("args") or []
         if not isinstance(args, list):
             raise HTTPException(400, "args must be a list")
+        shutdown_ev = _get_shutdown_event()
+        if shutdown_ev is not None and shutdown_ev.is_set():
+            raise HTTPException(503, "Host is shutting down")
+
+        async def _dispatch() -> Any:
+            return await anyio.to_thread.run_sync(
+                services.dispatch, method, args, abandon_on_cancel=True
+            )
+
+        work = asyncio.create_task(_dispatch())
+        shutdown_wait = (
+            asyncio.create_task(shutdown_ev.wait()) if shutdown_ev is not None else None
+        )
         try:
-            return {"result": services.dispatch(method, args)}
+            if shutdown_wait is not None:
+                done, _ = await asyncio.wait(
+                    {work, shutdown_wait}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if work not in done:
+                    work.cancel()
+                    try:
+                        await work
+                    except asyncio.CancelledError:
+                        pass
+                    raise HTTPException(503, "Host is shutting down")
+                result = work.result()
+            else:
+                result = await work
+            return {"result": result}
         except HTTPException:
             raise
         except TypeError as exc:
@@ -324,6 +361,11 @@ def build_router(services: HostServices) -> APIRouter:
         except Exception as exc:  # noqa: BLE001
             logger.exception("host.%s failed", method)
             raise HTTPException(500, str(exc)) from exc
+        finally:
+            if shutdown_wait is not None:
+                if not shutdown_wait.done():
+                    shutdown_wait.cancel()
+                await asyncio.gather(shutdown_wait, return_exceptions=True)
 
     @router.get("/pdf")
     def read_pdf(path: str = Query(...)) -> FileResponse:

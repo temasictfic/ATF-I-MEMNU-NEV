@@ -12,12 +12,32 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 import sys
 import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 _FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+_SECRET_QUERY_RE = re.compile(
+    r"((?:api_?key|apikey|refresh_?token|access_?token|token|key)=)[^&\s\"']+",
+    re.IGNORECASE,
+)
+
+
+class _SecretRedactingFilter(logging.Filter):
+    """Mask query-string tokens/API keys (e.g. uvicorn's /api/ws?token=...) in logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:  # noqa: BLE001
+            return True
+        redacted = _SECRET_QUERY_RE.sub(r"\1***", msg)
+        if redacted != msg:
+            record.msg = redacted
+            record.args = None
+        return True
 
 
 class _LogWriter(io.TextIOBase):
@@ -79,13 +99,17 @@ def configure(log_dir: Path, *, verbose: bool = False) -> Path:
         except Exception:  # noqa: BLE001
             pass
 
+    secret_filter = _SecretRedactingFilter()
+
     file_handler = RotatingFileHandler(log_file, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     file_handler.setFormatter(logging.Formatter(_FORMAT))
+    file_handler.addFilter(secret_filter)
     root.addHandler(file_handler)
 
     if sys.stderr is not None:
         console = logging.StreamHandler(sys.stderr)
         console.setFormatter(logging.Formatter(_FORMAT))
+        console.addFilter(secret_filter)
         root.addHandler(console)
     else:
         sys.stderr = _LogWriter(logging.getLogger("stderr"), logging.ERROR)  # type: ignore[assignment]

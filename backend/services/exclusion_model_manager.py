@@ -42,8 +42,9 @@ import os
 import re
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from config import settings
 from utils.text_cleaning import normalize_citation_spacing, strip_source_noise
@@ -367,6 +368,35 @@ async def reload_exclusion_pipeline(model_path: str | None = None) -> bool:
         return res is not None
 
 
+_T = TypeVar("_T")
+
+
+async def _run_executor_batch(
+    loop: asyncio.AbstractEventLoop,
+    executor: concurrent.futures.ThreadPoolExecutor,
+    fn: Callable[..., _T],
+    args_list: list[tuple[Any, ...]],
+) -> list[_T]:
+    """Run ``fn(*args)`` across ``executor`` and cancel queued futures on abort.
+
+    Using ``executor.submit`` + ``asyncio.wrap_future`` lets us cancel any
+    queued ``concurrent.futures.Future`` that has not yet started when the
+    request disconnects or the app shuts down, avoiding wasted CPU and 5 s
+    uvicorn graceful-shutdown timeouts.
+    """
+    cf_futures = [executor.submit(fn, *args) for args in args_list]
+    aio_futures = [asyncio.wrap_future(f, loop=loop) for f in cf_futures]
+    try:
+        return list(await asyncio.gather(*aio_futures))
+    except BaseException:
+        for cf in cf_futures:
+            cf.cancel()
+        for af in aio_futures:
+            if not af.done():
+                af.cancel()
+        raise
+
+
 def _prepend_one_citeparse_prefix(ner_pipeline: Any, text: str) -> tuple[bool, str]:
     try:
         spans = ner_pipeline(text)
@@ -407,11 +437,11 @@ async def _prepend_citeparse_prefixes_async(
     # Longest-first (LPT) dispatch minimizes straggler tail latency across workers
     uncached.sort(key=lambda pair: -len(pair[1]))
     ner_executor = ner_model_manager.get_inference_executor()
-    prefixed = await asyncio.gather(
-        *(
-            loop.run_in_executor(ner_executor, _prepend_one_citeparse_prefix, ner_pipeline, txt)
-            for _, txt in uncached
-        )
+    prefixed = await _run_executor_batch(
+        loop,
+        ner_executor,
+        _prepend_one_citeparse_prefix,
+        [(ner_pipeline, txt) for _, txt in uncached],
     )
     for (idx, _), val in zip(uncached, prefixed):
         out[idx] = val
@@ -426,14 +456,17 @@ async def _predict_exclusion_async(
     """Run exclusion classification using data-parallel `bs=1` workers on CPU."""
     executor = get_exclusion_executor()
     if len(model_inputs) <= 1:
-        return await loop.run_in_executor(executor, pipeline.predict_batch, model_inputs)
+        res = await _run_executor_batch(
+            loop, executor, pipeline.predict_batch, [(model_inputs,)]
+        )
+        return res[0]
 
     indexed = sorted(enumerate(model_inputs), key=lambda pair: -len(pair[1]))
-    ordered_preds = await asyncio.gather(
-        *(
-            loop.run_in_executor(executor, pipeline.predict_one, txt)
-            for _, txt in indexed
-        )
+    ordered_preds = await _run_executor_batch(
+        loop,
+        executor,
+        pipeline.predict_one,
+        [(txt,) for _, txt in indexed],
     )
     preds: list[dict[str, Any]] = [
         {"category": "journal_article", "confidence": 0.0}
