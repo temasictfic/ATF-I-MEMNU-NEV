@@ -94,6 +94,20 @@ def _make_lifespan(on_loop_ready: LoopCallback | None, *, defer_model_preload: b
     return lifespan
 
 
+class _CachedStaticFiles(StaticFiles):
+    """StaticFiles with long-lived caching on Vite's content-hashed /assets/*."""
+
+    async def get_response(self, path: str, scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            normalized = path.replace("\\", "/").lstrip("/")
+            if normalized.startswith("assets/"):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            elif normalized == "favicon.ico":
+                response.headers["Cache-Control"] = "public, max-age=86400"
+        return response
+
+
 def _index_response(frontend_dir: Path, boot_info: BootInfoProvider | None) -> Response:
     index = (frontend_dir / "index.html").read_text(encoding="utf-8")
     if boot_info is not None:
@@ -173,7 +187,7 @@ def create_app(
         async def index() -> Response:
             return _index_response(dist, boot_info)
 
-        app.mount("/", StaticFiles(directory=dist), name="ui")
+        app.mount("/", _CachedStaticFiles(directory=dist), name="ui")
 
     app.add_middleware(LoopbackGuard, token=token, extra_origins=dev_origins or ())
     return app

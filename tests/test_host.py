@@ -755,3 +755,52 @@ def test_backend_host_startup_failure_notifies_callback(tmp_path: Path) -> None:
             host.wait_started(timeout=5.0)
     finally:
         host.stop()
+
+
+def test_bind_loopback_socket_prefers_stable_port_with_fallback() -> None:
+    from atfi_app.backend_host import bind_loopback_socket
+
+    # Pick a free port to act as our preferred port so the test never collides
+    # with any running app instance.
+    probe = bind_loopback_socket(0)
+    preferred = probe.getsockname()[1]
+    probe.close()
+
+    first = bind_loopback_socket(0, preferred_port=preferred)
+    try:
+        assert first.getsockname()[1] == preferred
+        # When preferred is occupied, must transparently fall back to another port.
+        second = bind_loopback_socket(0, preferred_port=preferred)
+        try:
+            assert second.getsockname()[1] != preferred
+            assert second.getsockname()[1] > 0
+        finally:
+            second.close()
+    finally:
+        first.close()
+
+
+def test_static_assets_carry_immutable_cache_headers(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from main import create_app
+
+    dist = tmp_path / "dist"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    (dist / "index.html").write_text("<html><head></head><body>ok</body></html>", encoding="utf-8")
+    (dist / "favicon.ico").write_bytes(b"\x00\x00\x01\x00")
+    (assets / "index-abc123.js").write_text("console.log(1);", encoding="utf-8")
+
+    app = create_app(token="t", frontend_dir=dist, boot_info=lambda: {"token": "t"})
+    with TestClient(app, base_url="http://127.0.0.1:47821") as client:
+        r_index = client.get("/")
+        assert r_index.status_code == 200
+        assert r_index.headers.get("cache-control") == "no-store"
+
+        r_asset = client.get("/assets/index-abc123.js")
+        assert r_asset.status_code == 200
+        assert "immutable" in (r_asset.headers.get("cache-control") or "")
+
+        r_fav = client.get("/favicon.ico")
+        assert r_fav.status_code == 200
+        assert "max-age=" in (r_fav.headers.get("cache-control") or "")

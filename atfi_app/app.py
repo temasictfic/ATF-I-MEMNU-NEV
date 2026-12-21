@@ -176,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
             token=args.token if dev_browser else None,
             dev_origins=["http://localhost:5173", "http://127.0.0.1:5173"] if dev_browser else None,
             defer_model_preload=not dev_browser,
+            prefer_stable_port=not dev_browser,
         )
         host_holder["host"] = host
         host.start()

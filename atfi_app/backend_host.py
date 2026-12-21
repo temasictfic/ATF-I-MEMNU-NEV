@@ -28,17 +28,38 @@ from typing import Any
 
 logger = logging.getLogger("atfi.backend_host")
 
+# Preferred loopback port for the desktop app so WebView2 keeps a stable origin
+# across launches, enabling Chromium's HTTP cache and V8 compiled bytecode
+# cache for Vite's content-hashed assets (huge help on older Windows 10 CPUs).
+# Falls back to an ephemeral port (0) if another process holds this port.
+# Security still relies on SO_EXCLUSIVEADDRUSE, Host/Origin checks, and the
+# fresh per-launch token injected into index.html.
+PREFERRED_LOOPBACK_PORT = 47821
 
-def bind_loopback_socket(port: int = 0) -> socket.socket:
+
+def _bind_once(port: int) -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-    else:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(("127.0.0.1", port))
-    sock.listen(128)
-    sock.setblocking(False)
-    return sock
+    try:
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+        sock.listen(128)
+        sock.setblocking(False)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def bind_loopback_socket(port: int = 0, *, preferred_port: int | None = None) -> socket.socket:
+    if port == 0 and preferred_port:
+        try:
+            return _bind_once(preferred_port)
+        except OSError:
+            logger.debug("Preferred loopback port %d busy; falling back to ephemeral port", preferred_port)
+    return _bind_once(port)
 
 
 def prepare_backend_import(
@@ -77,9 +98,13 @@ class BackendHost:
         dev_origins: list[str] | None = None,
         token: str | None = None,
         defer_model_preload: bool = False,
+        prefer_stable_port: bool = False,
     ) -> None:
         self.token = token if token is not None else secrets.token_urlsafe(32)
-        self._sock = bind_loopback_socket(port)
+        self._sock = bind_loopback_socket(
+            port,
+            preferred_port=PREFERRED_LOOPBACK_PORT if prefer_stable_port else None,
+        )
         self.port: int = self._sock.getsockname()[1]
         self._frontend_dir = frontend_dir
         self._boot_info = boot_info
