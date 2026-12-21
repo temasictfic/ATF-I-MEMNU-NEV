@@ -412,6 +412,7 @@
     "urlDead": "Dead link",
     "stop": "Stop",
     "verifyThisPdf": "Verify this PDF",
+    "startingVerification": "Starting verification…",
     "stopVerification": "Stop verification",
     "enableAll": "Enable All",
     "disableAll": "Disable All",

@@ -34,6 +34,10 @@
   overflow: hidden;
 }
 .start-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   font-size: 11px;
   font-weight: 600;
   padding: 4px 12px;
@@ -491,7 +495,9 @@
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
 }
-.enable-all-spinner {
+.enable-all-spinner,
+.verify-btn-spinner {
+  display: inline-block;
   width: 10px;
   height: 10px;
   border: 1.5px solid currentColor;
@@ -500,6 +506,44 @@
   animation: spin 0.75s linear infinite;
   flex-shrink: 0;
   box-sizing: border-box;
+}
+.start-btn.verify-btn-starting,
+.vi-verify-btn.verify-btn-starting,
+.toolbar-btn.verify-btn-starting,
+.action-btn.verify-btn-starting {
+  border-color: #d97706;
+  color: #d97706;
+  background: linear-gradient(
+    90deg,
+    #fef3c7 0%,
+    #fde68a 50%,
+    #fef3c7 100%
+  );
+  background-size: 200% 100%;
+  animation: enable-all-shimmer 1.4s ease-in-out infinite;
+  cursor: progress;
+}
+.vi-verify-btn.verify-btn-starting:hover:not(:disabled),
+.toolbar-btn.verify-btn-starting:hover:not(:disabled),
+.action-btn.verify-btn-starting:hover:not(:disabled) {
+  border-color: #d97706;
+  color: #d97706;
+  background: linear-gradient(
+    90deg,
+    #fef3c7 0%,
+    #fde68a 50%,
+    #fef3c7 100%
+  );
+  background-size: 200% 100%;
+}
+.start-btn.verify-btn-starting {
+  cursor: pointer;
+}
+.start-btn.verify-btn-starting:hover:not(:disabled) {
+  background: #d97706;
+  color: white;
+  border-color: #d97706;
+  animation: none;
 }
 .enable-all-count {
   white-space: nowrap;

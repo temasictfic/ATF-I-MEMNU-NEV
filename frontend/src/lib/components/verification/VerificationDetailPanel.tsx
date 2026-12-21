@@ -201,6 +201,7 @@ interface VerificationDetailPanelProps {
   selectedMatchDb: string | null
   matchExpanded: boolean
   browserOverlayOpen: boolean
+  isStartingSource?: boolean
   buildDbSearchUrl: (db: string, query: string) => string
   onCloseOverlay: () => void
   onScrollToSelectedCard: () => void
@@ -226,6 +227,7 @@ export function VerificationDetailPanel({
   selectedMatchDb,
   matchExpanded,
   browserOverlayOpen,
+  isStartingSource = false,
   buildDbSearchUrl,
   onCloseOverlay,
   onScrollToSelectedCard,
@@ -257,15 +259,32 @@ export function VerificationDetailPanel({
             title={t('verification.scrollToCard')}
           >[{currentSource?.ref_number ?? '?'}]</button>
           <div className={styles['detail-top-center']}>
-            <button
-              className={`${styles['action-btn']} ${styles['action-btn-accent']}`}
-              onClick={onReverifyOrCancelSource}
-              title={currentResult?.status === 'in_progress' ? t('verification.stopVerification') : t('verification.verifyThisSource')}
-            >
-              {currentResult?.status === 'in_progress'
-                ? <><span>&#x25A0;</span> {t('verification.stop')}</>
-                : <><span>&#x21BB;</span> {t('verification.verify')}</>}
-            </button>
+            {(() => {
+              const isVerifying = currentResult?.status === 'in_progress'
+              const isStarting = !isVerifying && isStartingSource
+              return (
+                <button
+                  className={`${styles['action-btn']} ${styles['action-btn-accent']} ${isStarting ? styles['verify-btn-starting'] : ''}`}
+                  onClick={onReverifyOrCancelSource}
+                  aria-busy={isStarting || undefined}
+                  title={
+                    isVerifying
+                      ? t('verification.stopVerification')
+                      : isStarting
+                        ? t('verification.startingVerification')
+                        : t('verification.verifyThisSource')
+                  }
+                >
+                  {isVerifying ? (
+                    <><span>&#x25A0;</span> {t('verification.stop')}</>
+                  ) : isStarting ? (
+                    <><span className={styles['verify-btn-spinner']} aria-hidden="true" /> {t('verification.verify')}</>
+                  ) : (
+                    <><span>&#x21BB;</span> {t('verification.verify')}</>
+                  )}
+                </button>
+              )
+            })()}
           </div>
           <div className={styles['detail-top-match']}>
             {(() => {

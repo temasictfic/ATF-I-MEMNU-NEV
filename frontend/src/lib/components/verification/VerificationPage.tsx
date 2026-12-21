@@ -258,9 +258,69 @@ export default function VerificationPage() {
   const verifyAllGenerationRef = useRef(0)
   const verifyAllModeRef = useRef<'all' | 'nonValid'>('all')
   const startingVerifyPdfIdsRef = useRef<Set<string>>(new Set())
+  const [startingVerifyPdfIds, setStartingVerifyPdfIds] = useState<ReadonlySet<string>>(() => new Set())
+  const pdfStartGenerationRef = useRef<Map<string, number>>(new Map())
   const startingReverifySourceIdsRef = useRef<Set<string>>(new Set())
+  const [startingReverifySourceIds, setStartingReverifySourceIds] = useState<ReadonlySet<string>>(() => new Set())
   const [verifyAllActive, setVerifyAllActive] = useState(false)
   const [exportingReport, setExportingReport] = useState(false)
+
+  const beginPdfStarting = useCallback((pdfId: string): number => {
+    const gen = (pdfStartGenerationRef.current.get(pdfId) ?? 0) + 1
+    pdfStartGenerationRef.current.set(pdfId, gen)
+    startingVerifyPdfIdsRef.current.add(pdfId)
+    setStartingVerifyPdfIds(prev => {
+      if (prev.has(pdfId)) return prev
+      const next = new Set(prev)
+      next.add(pdfId)
+      return next
+    })
+    return gen
+  }, [])
+
+  const isPdfStartCurrent = useCallback(
+    (pdfId: string, gen: number) => pdfStartGenerationRef.current.get(pdfId) === gen,
+    [],
+  )
+
+  const endPdfStarting = useCallback((pdfId: string, gen: number) => {
+    if (pdfStartGenerationRef.current.get(pdfId) !== gen) return
+    startingVerifyPdfIdsRef.current.delete(pdfId)
+    setStartingVerifyPdfIds(prev => {
+      if (!prev.has(pdfId)) return prev
+      const next = new Set(prev)
+      next.delete(pdfId)
+      return next
+    })
+  }, [])
+
+  const clearAllPdfStarting = useCallback(() => {
+    for (const pdfId of startingVerifyPdfIdsRef.current) {
+      pdfStartGenerationRef.current.set(pdfId, (pdfStartGenerationRef.current.get(pdfId) ?? 0) + 1)
+    }
+    startingVerifyPdfIdsRef.current.clear()
+    setStartingVerifyPdfIds(prev => (prev.size === 0 ? prev : new Set()))
+  }, [])
+
+  const markSourceStarting = useCallback((sourceId: string) => {
+    startingReverifySourceIdsRef.current.add(sourceId)
+    setStartingReverifySourceIds(prev => {
+      if (prev.has(sourceId)) return prev
+      const next = new Set(prev)
+      next.add(sourceId)
+      return next
+    })
+  }, [])
+
+  const unmarkSourceStarting = useCallback((sourceId: string) => {
+    startingReverifySourceIdsRef.current.delete(sourceId)
+    setStartingReverifySourceIds(prev => {
+      if (!prev.has(sourceId)) return prev
+      const next = new Set(prev)
+      next.delete(sourceId)
+      return next
+    })
+  }, [])
   // Delayed Scholar-scan starts (keyed by pdfId or sourceId). Tracked so a
   // Stop pressed inside the 500 ms delay also cancels the pending scan,
   // which previously still started.
@@ -347,102 +407,107 @@ export default function VerificationPage() {
         setVerifyAllActive(false)
         return
       }
-      await loadSourcesFn(next)
-      if (!isCurrentRun()) return
-      const src = useSourcesStore.getState().sourcesByPdf[next] ?? []
-      if (src.length === 0) continue
-
-      // Populate sourceOrder + sanitized verifyTexts before classifying so
-      // mlPredictions keys match startVerification / startVerificationNonValidForPdf
-      // and avoid a duplicate /api/exclusion/classify round-trip per unvisited PDF.
-      useVerificationStore.getState().initSourceVerifyState(next, src)
-
-      // Ensure ML exclusion predictions are populated (or awaited if already
-      // in-flight) before snapshotting Muaf state for this PDF.
-      const preVerifyTexts = useVerificationStore.getState().verifyTexts
-      const textsToClassify = src
-        .map(s => preVerifyTexts[s.id] ?? s.text ?? '')
-        .filter(Boolean)
-      if (textsToClassify.length > 0) {
-        await useSettingsStore.getState().classifyExclusionTexts(textsToClassify)
+      const startGen = beginPdfStarting(next)
+      try {
+        await loadSourcesFn(next)
         if (!isCurrentRun()) return
-      }
+        const src = useSourcesStore.getState().sourcesByPdf[next] ?? []
+        if (src.length === 0) continue
 
-      // Snapshot Muaf state for this PDF's sources. We need it for both
-      // modes — without it, a PDF whose sources are all Muaf would stage
-      // pendingVerifyPdfIdsRef + verifyAllCurrentRef and then return
-      // without producing any WS events. The completion effect waits on
-      // summary.completed, which never arrives, so the queue would hang
-      // and the global button would stay stuck on Stop.
-      const ss = useSettingsStore.getState()
-      const exclusionEntries = ss.exclusionEntries
-      const exclCfg = buildExclusionConfig(ss.settings, ss.mlExclusionReady)
-      const mlPreds = ss.mlPredictions
-      const muafReasons = getMuafReasons(t)
-      const verifyTextsSnapshot = useVerificationStore.getState().verifyTexts
-      const enabledSourcesSnapshot = useVerificationStore.getState().enabledSources
-      const isMuaf = (sourceId: string, fallbackText: string) => {
-        const text = verifyTextsSnapshot[sourceId] ?? fallbackText
-        return computeExclusion(
-          text,
-          enabledSourcesSnapshot[sourceId],
-          exclusionEntries,
-          muafReasons,
-          exclCfg,
-          mlPreds[normalizeExclusionCacheKey(text)],
-        ).excluded
-      }
+        // Populate sourceOrder + sanitized verifyTexts before classifying so
+        // mlPredictions keys match startVerification / startVerificationNonValidForPdf
+        // and avoid a duplicate /api/exclusion/classify round-trip per unvisited PDF.
+        useVerificationStore.getState().initSourceVerifyState(next, src)
 
-      if (verifyAllModeRef.current === 'nonValid') {
-        const store = useVerificationStore.getState()
-        // Ensure cached results are in memory before filtering — a PDF the user
-        // hasn't opened this session may have empty resultsByPdf, racing the
-        // passive auto-load effect.
-        await store.loadResults(next)
+        // Ensure ML exclusion predictions are populated (or awaited if already
+        // in-flight) before snapshotting Muaf state for this PDF.
+        const preVerifyTexts = useVerificationStore.getState().verifyTexts
+        const textsToClassify = src
+          .map(s => preVerifyTexts[s.id] ?? s.text ?? '')
+          .filter(Boolean)
+        if (textsToClassify.length > 0) {
+          await useSettingsStore.getState().classifyExclusionTexts(textsToClassify)
+          if (!isCurrentRun()) return
+        }
+
+        // Snapshot Muaf state for this PDF's sources. We need it for both
+        // modes — without it, a PDF whose sources are all Muaf would stage
+        // pendingVerifyPdfIdsRef + verifyAllCurrentRef and then return
+        // without producing any WS events. The completion effect waits on
+        // summary.completed, which never arrives, so the queue would hang
+        // and the global button would stay stuck on Stop.
+        const ss = useSettingsStore.getState()
+        const exclusionEntries = ss.exclusionEntries
+        const exclCfg = buildExclusionConfig(ss.settings, ss.mlExclusionReady)
+        const mlPreds = ss.mlPredictions
+        const muafReasons = getMuafReasons(t)
+        const verifyTextsSnapshot = useVerificationStore.getState().verifyTexts
+        const enabledSourcesSnapshot = useVerificationStore.getState().enabledSources
+        const isMuaf = (sourceId: string, fallbackText: string) => {
+          const text = verifyTextsSnapshot[sourceId] ?? fallbackText
+          return computeExclusion(
+            text,
+            enabledSourcesSnapshot[sourceId],
+            exclusionEntries,
+            muafReasons,
+            exclCfg,
+            mlPreds[normalizeExclusionCacheKey(text)],
+          ).excluded
+        }
+
+        if (verifyAllModeRef.current === 'nonValid') {
+          const store = useVerificationStore.getState()
+          // Ensure cached results are in memory before filtering — a PDF the user
+          // hasn't opened this session may have empty resultsByPdf, racing the
+          // passive auto-load effect.
+          await store.loadResults(next)
+          if (!isCurrentRun()) return
+          const { resultsByPdf } = useVerificationStore.getState()
+          const pdfResults = resultsByPdf[next] ?? {}
+          const hasNonValid = src.some(s => {
+            if (isMuaf(s.id, s.text)) return false
+            return shouldVerifyNonValid(pdfResults[s.id])
+          })
+          if (!hasNonValid) continue
+
+          if (!isCurrentRun()) return
+          store.initSourceVerifyState(next, src)
+          verifyAllCurrentRef.current = next
+          selectPdf(next)
+          pendingVerifyPdfIdsRef.current.add(next)
+          forceGsPdfIdsRef.current.add(next)
+          const started = await useVerificationStore.getState().startVerificationNonValidForPdf(next)
+          if (!started) {
+            pendingVerifyPdfIdsRef.current.delete(next)
+            forceGsPdfIdsRef.current.delete(next)
+            if (verifyAllCurrentRef.current === next) verifyAllCurrentRef.current = null
+            if (isCurrentRun()) continue
+          }
+          return
+        }
+
+        const hasVerifiable = src.some(s => !isMuaf(s.id, s.text))
+        if (!hasVerifiable) continue
+
         if (!isCurrentRun()) return
-        const { resultsByPdf } = useVerificationStore.getState()
-        const pdfResults = resultsByPdf[next] ?? {}
-        const hasNonValid = src.some(s => {
-          if (isMuaf(s.id, s.text)) return false
-          return shouldVerifyNonValid(pdfResults[s.id])
-        })
-        if (!hasNonValid) continue
 
-        if (!isCurrentRun()) return
-        store.initSourceVerifyState(next, src)
         verifyAllCurrentRef.current = next
         selectPdf(next)
         pendingVerifyPdfIdsRef.current.add(next)
-        forceGsPdfIdsRef.current.add(next)
-        const started = await useVerificationStore.getState().startVerificationNonValidForPdf(next)
+        autoGsPdfIdsRef.current.add(next)
+        const started = await useVerificationStore.getState().startVerification([next])
         if (!started) {
           pendingVerifyPdfIdsRef.current.delete(next)
-          forceGsPdfIdsRef.current.delete(next)
+          autoGsPdfIdsRef.current.delete(next)
           if (verifyAllCurrentRef.current === next) verifyAllCurrentRef.current = null
           if (isCurrentRun()) continue
         }
         return
+      } finally {
+        endPdfStarting(next, startGen)
       }
-
-      const hasVerifiable = src.some(s => !isMuaf(s.id, s.text))
-      if (!hasVerifiable) continue
-
-      if (!isCurrentRun()) return
-
-      verifyAllCurrentRef.current = next
-      selectPdf(next)
-      pendingVerifyPdfIdsRef.current.add(next)
-      autoGsPdfIdsRef.current.add(next)
-      const started = await useVerificationStore.getState().startVerification([next])
-      if (!started) {
-        pendingVerifyPdfIdsRef.current.delete(next)
-        autoGsPdfIdsRef.current.delete(next)
-        if (verifyAllCurrentRef.current === next) verifyAllCurrentRef.current = null
-        if (isCurrentRun()) continue
-      }
-      return
     }
-  }, [selectPdf, t])
+  }, [selectPdf, t, beginPdfStarting, endPdfStarting])
   processNextInQueueRef.current = processNextInQueue
 
   const orderedSources = useMemo(() => {
@@ -938,14 +1003,25 @@ export default function VerificationPage() {
     [pdfOverview],
   )
 
+  const isPdfStarting = useCallback(
+    (pdfId: string) => startingVerifyPdfIds.has(pdfId) && !isPdfVerifying(pdfId),
+    [startingVerifyPdfIds, isPdfVerifying],
+  )
+
+  const isAnyStarting = useMemo(
+    () => Array.from(startingVerifyPdfIds).some(id => !isPdfVerifying(id)),
+    [startingVerifyPdfIds, isPdfVerifying],
+  )
+
   // Actions
   async function handleStartOrCancel(mode: 'all' | 'nonValid' = 'all') {
-    if (verifyAllActiveRef.current || isAnyVerifying) {
+    if (verifyAllActiveRef.current || isAnyVerifying || isAnyStarting) {
       // Stop the queue and cancel the in-flight PDF (if any).
       verifyAllGenerationRef.current++
       verifyAllActiveRef.current = false
       verifyAllQueueRef.current = []
       setVerifyAllActive(false)
+      clearAllPdfStarting()
       const cur = verifyAllCurrentRef.current
       verifyAllCurrentRef.current = null
       if (cur) {
@@ -963,7 +1039,9 @@ export default function VerificationPage() {
         forceGsPdfIdsRef.current.clear()
         pendingVerifyPdfIdsRef.current.clear()
         deferredToastNamesRef.current.clear()
-        await useVerificationStore.getState().cancelAll()
+        if (isAnyVerifying) {
+          await useVerificationStore.getState().cancelAll()
+        }
       }
     } else {
       const cutoff = Math.min(verifyCutoffIndex, sortedPdfs.length)
@@ -1046,12 +1124,14 @@ export default function VerificationPage() {
       await useVerificationStore.getState().cancelPdf(pdfId)
     } else {
       if (startingVerifyPdfIdsRef.current.has(pdfId)) return
-      startingVerifyPdfIdsRef.current.add(pdfId)
+      const startGen = beginPdfStarting(pdfId)
       try {
         await loadSourcesFn(pdfId)
+        if (!isPdfStartCurrent(pdfId, startGen)) return
         const src = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
         useVerificationStore.getState().initSourceVerifyState(pdfId, src)
         if (!await hasVerifiableSource(pdfId, 'all')) return
+        if (!isPdfStartCurrent(pdfId, startGen)) return
         useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
         autoGsPdfIdsRef.current.add(pdfId)
         pendingVerifyPdfIdsRef.current.add(pdfId)
@@ -1061,7 +1141,7 @@ export default function VerificationPage() {
           pendingVerifyPdfIdsRef.current.delete(pdfId)
         }
       } finally {
-        startingVerifyPdfIdsRef.current.delete(pdfId)
+        endPdfStarting(pdfId, startGen)
       }
     }
   }
@@ -1084,14 +1164,17 @@ export default function VerificationPage() {
       return
     }
     if (startingVerifyPdfIdsRef.current.has(pdfId)) return
-    startingVerifyPdfIdsRef.current.add(pdfId)
+    const startGen = beginPdfStarting(pdfId)
     try {
       useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
       await loadSourcesFn(pdfId)
+      if (!isPdfStartCurrent(pdfId, startGen)) return
       await useVerificationStore.getState().loadResults(pdfId)
+      if (!isPdfStartCurrent(pdfId, startGen)) return
       const src = useSourcesStore.getState().sourcesByPdf[pdfId] ?? []
       useVerificationStore.getState().initSourceVerifyState(pdfId, src)
       if (!await hasVerifiableSource(pdfId, 'nonValid')) return
+      if (!isPdfStartCurrent(pdfId, startGen)) return
       pendingVerifyPdfIdsRef.current.add(pdfId)
       forceGsPdfIdsRef.current.add(pdfId)
       const started = await useVerificationStore.getState().startVerificationNonValidForPdf(pdfId)
@@ -1100,7 +1183,7 @@ export default function VerificationPage() {
         forceGsPdfIdsRef.current.delete(pdfId)
       }
     } finally {
-      startingVerifyPdfIdsRef.current.delete(pdfId)
+      endPdfStarting(pdfId, startGen)
     }
   }
 
@@ -1123,7 +1206,7 @@ export default function VerificationPage() {
       // source — wrong card, wrong moment.
       const card = sourceCards.find(c => c.source.id === sourceId)
       if (card?.exclusion.excluded) return
-      startingReverifySourceIdsRef.current.add(sourceId)
+      markSourceStarting(sourceId)
       try {
         useVerificationStore.getState().freezePdfOrder(sortedPdfs.map(p => p.id))
         const text = useVerificationStore.getState().verifyTexts[sourceId]
@@ -1146,7 +1229,7 @@ export default function VerificationPage() {
           }
         }
       } finally {
-        startingReverifySourceIdsRef.current.delete(sourceId)
+        unmarkSourceStarting(sourceId)
       }
     }
   }
@@ -2594,27 +2677,43 @@ export default function VerificationPage() {
         <div className={styles['panel-header']}>
           <h2 className={styles['panel-title']}>{t('verification.title')}</h2>
           <div className={styles['start-split']} ref={verifyAllMenuRef}>
-            <button
-              className={`${styles['start-btn']} ${styles['start-btn-main']}`}
-              onClick={() => handleStartOrCancel('all')}
-              disabled={pdfs.length === 0 || (!isAnyVerifying && !verifyAllActive && Math.min(verifyCutoffIndex, sortedPdfs.length) === 0)}
-            >
-              {(isAnyVerifying || verifyAllActive) ? <><span>&#x25A0;</span> {t('verification.stop')}</> : <><span>&#x25B6;</span> {t('verification.verifyAll')}</>}
-            </button>
-            {!(isAnyVerifying || verifyAllActive) && (
-              <button
-                type="button"
-                className={`${styles['start-btn']} ${styles['start-btn-caret']}`}
-                onClick={() => setVerifyAllMenuOpen(o => !o)}
-                disabled={pdfs.length === 0 || Math.min(verifyCutoffIndex, sortedPdfs.length) === 0}
-                aria-haspopup="menu"
-                aria-expanded={verifyAllMenuOpen}
-                aria-label={t('verification.verifyAllMenu')}
-                title={t('verification.verifyAllMenu')}
-              >
-                {'▾'}
-              </button>
-            )}
+            {(() => {
+              const verifyAllBusy = isAnyVerifying || verifyAllActive || isAnyStarting
+              const verifyAllStarting = !isAnyVerifying && (verifyAllActive || isAnyStarting)
+              return (
+                <>
+                  <button
+                    className={`${styles['start-btn']} ${!verifyAllBusy ? styles['start-btn-main'] : ''} ${verifyAllStarting ? styles['verify-btn-starting'] : ''}`}
+                    onClick={() => handleStartOrCancel('all')}
+                    disabled={pdfs.length === 0 || (!verifyAllBusy && Math.min(verifyCutoffIndex, sortedPdfs.length) === 0)}
+                    aria-busy={verifyAllStarting || undefined}
+                    title={verifyAllStarting ? t('verification.startingVerification') : undefined}
+                  >
+                    {isAnyVerifying ? (
+                      <><span>&#x25A0;</span><span>{t('verification.stop')}</span></>
+                    ) : verifyAllStarting ? (
+                      <><span className={styles['verify-btn-spinner']} aria-hidden="true" /><span>{t('verification.stop')}</span></>
+                    ) : (
+                      <><span>&#x25B6;</span><span>{t('verification.verifyAll')}</span></>
+                    )}
+                  </button>
+                  {!verifyAllBusy && (
+                    <button
+                      type="button"
+                      className={`${styles['start-btn']} ${styles['start-btn-caret']}`}
+                      onClick={() => setVerifyAllMenuOpen(o => !o)}
+                      disabled={pdfs.length === 0 || Math.min(verifyCutoffIndex, sortedPdfs.length) === 0}
+                      aria-haspopup="menu"
+                      aria-expanded={verifyAllMenuOpen}
+                      aria-label={t('verification.verifyAllMenu')}
+                      title={t('verification.verifyAllMenu')}
+                    >
+                      {'▾'}
+                    </button>
+                  )}
+                </>
+              )
+            })()}
             {verifyAllMenuOpen && (
               <ul className={styles['start-menu']} role="menu">
                 <li role="none">
@@ -2692,7 +2791,7 @@ export default function VerificationPage() {
                   draggable={false}
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => { e.stopPropagation(); handleExportBatchVerificationReports() }}
-                  disabled={exportingReport || isAnyVerifying}
+                  disabled={exportingReport || isAnyVerifying || isAnyStarting || verifyAllActive}
                   title={t('verification.exportPdfBatch')}
                   aria-label={t('verification.exportPdfBatch')}
                 >
@@ -2769,14 +2868,34 @@ export default function VerificationPage() {
                       <span className={styles['vi-status']} style={{ color: STATUS_HEX.neutral }}>&#x25CB;</span>
                     )}
                     <span className={styles['vi-name']}>{pdf.name}</span>
-                    <button
-                      className={styles['vi-verify-btn']}
-                      draggable={false}
-                      disabled={isAnyVerifying && !isPdfVerifying(pdf.id)}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => { e.stopPropagation(); handleVerifyOrCancelPdf(pdf.id) }}
-                      title={isPdfVerifying(pdf.id) ? t('verification.stopVerification') : t('verification.verifyThisPdf')}
-                    >{isPdfVerifying(pdf.id) ? '\u25A0' : '\u25B6'}</button>
+                    {(() => {
+                      const pdfStarting = isPdfStarting(pdf.id)
+                      const btnTitle = pdfVerifying
+                        ? t('verification.stopVerification')
+                        : pdfStarting
+                          ? t('verification.startingVerification')
+                          : t('verification.verifyThisPdf')
+                      return (
+                        <button
+                          className={`${styles['vi-verify-btn']} ${pdfStarting ? styles['verify-btn-starting'] : ''}`}
+                          draggable={false}
+                          disabled={(isAnyVerifying || isAnyStarting || verifyAllActive) && !pdfVerifying && !pdfStarting}
+                          aria-busy={pdfStarting || undefined}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => { e.stopPropagation(); handleVerifyOrCancelPdf(pdf.id) }}
+                          title={btnTitle}
+                          aria-label={btnTitle}
+                        >
+                          {pdfVerifying ? (
+                            '\u25A0'
+                          ) : pdfStarting ? (
+                            <span className={styles['verify-btn-spinner']} aria-hidden="true" />
+                          ) : (
+                            '\u25B6'
+                          )}
+                        </button>
+                      )
+                    })()}
                   </div>
                   {(summaryState !== undefined || hasPdfResults) && (
                     <div className={styles['verify-counts']}>
@@ -2858,19 +2977,37 @@ export default function VerificationPage() {
                     </button>
                   )
                 })()}
-                <button
-                  className={`${styles['toolbar-btn']} ${styles['toolbar-btn-accent']}`}
-                  onClick={() => effectivePdfId && handleVerifyOrCancelNonValidPdf(effectivePdfId)}
-                  disabled={!effectivePdfId || (isAnyVerifying && !(effectivePdfId && isPdfVerifying(effectivePdfId)))}
-                  title={effectivePdfId && isPdfVerifying(effectivePdfId) ? t('verification.stopVerification') : t('verification.verifyNonValid')}
-                  aria-label={effectivePdfId && isPdfVerifying(effectivePdfId) ? t('verification.stopVerification') : t('verification.verifyNonValid')}
-                >
-                  <span aria-hidden="true">{effectivePdfId && isPdfVerifying(effectivePdfId) ? '■' : '▶'}</span>
-                  <svg className={styles['non-valid-swatch']} width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
-                    <polygon points="0,0 10,0 0,10" fill={DECISION_HEX.citationBorder} />
-                    <polygon points="10,0 10,10 0,10" fill={DECISION_HEX.fabricatedBorder} />
-                  </svg>
-                </button>
+                {(() => {
+                  const activePdfVerifying = Boolean(effectivePdfId && isPdfVerifying(effectivePdfId))
+                  const activePdfStarting = Boolean(effectivePdfId && isPdfStarting(effectivePdfId))
+                  const btnTitle = activePdfVerifying
+                    ? t('verification.stopVerification')
+                    : activePdfStarting
+                      ? t('verification.startingVerification')
+                      : t('verification.verifyNonValid')
+                  return (
+                    <button
+                      className={`${styles['toolbar-btn']} ${styles['toolbar-btn-accent']} ${activePdfStarting ? styles['verify-btn-starting'] : ''}`}
+                      onClick={() => effectivePdfId && handleVerifyOrCancelNonValidPdf(effectivePdfId)}
+                      disabled={!effectivePdfId || ((isAnyVerifying || isAnyStarting || verifyAllActive) && !activePdfVerifying && !activePdfStarting)}
+                      aria-busy={activePdfStarting || undefined}
+                      title={btnTitle}
+                      aria-label={btnTitle}
+                    >
+                      {activePdfVerifying ? (
+                        <span aria-hidden="true">{'■'}</span>
+                      ) : activePdfStarting ? (
+                        <span className={styles['verify-btn-spinner']} aria-hidden="true" />
+                      ) : (
+                        <span aria-hidden="true">{'▶'}</span>
+                      )}
+                      <svg className={styles['non-valid-swatch']} width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
+                        <polygon points="0,0 10,0 0,10" fill={DECISION_HEX.citationBorder} />
+                        <polygon points="10,0 10,10 0,10" fill={DECISION_HEX.fabricatedBorder} />
+                      </svg>
+                    </button>
+                  )
+                })()}
               </div>
               <div className={styles['toolbar-center']}>
                 <div className={styles['toolbar-search-wrap']}>
@@ -2898,9 +3035,9 @@ export default function VerificationPage() {
                     type="button"
                     className={styles['search-export-btn']}
                     onClick={handleExportVerificationReport}
-                    disabled={!effectivePdfId || !currentSummary || exportingReport || isVerificationRunning}
-                    title={isVerificationRunning ? t('verification.exportPdfRunning') : t('verification.exportPdf')}
-                    aria-label={isVerificationRunning ? t('verification.exportPdfRunning') : t('verification.exportPdf')}
+                    disabled={!effectivePdfId || !currentSummary || exportingReport || isVerificationRunning || Boolean(effectivePdfId && isPdfStarting(effectivePdfId))}
+                    title={(isVerificationRunning || Boolean(effectivePdfId && isPdfStarting(effectivePdfId))) ? t('verification.exportPdfRunning') : t('verification.exportPdf')}
+                    aria-label={(isVerificationRunning || Boolean(effectivePdfId && isPdfStarting(effectivePdfId))) ? t('verification.exportPdfRunning') : t('verification.exportPdf')}
                   >
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
@@ -3126,6 +3263,7 @@ export default function VerificationPage() {
         selectedMatchDb={selectedMatchDb}
         matchExpanded={matchExpanded}
         browserOverlayOpen={browserOverlayOpen}
+        isStartingSource={Boolean(selectedSourceId && startingReverifySourceIds.has(selectedSourceId))}
         buildDbSearchUrl={buildDbSearchUrl}
         onCloseOverlay={closeBrowserOverlay}
         onScrollToSelectedCard={() => {
