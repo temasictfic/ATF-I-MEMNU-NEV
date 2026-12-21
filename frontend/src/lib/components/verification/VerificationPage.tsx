@@ -34,6 +34,7 @@ import { problemTagLabel } from './problem-tags'
 import { type SourceCardActions } from './SourceCard'
 import { VirtualizedSourceList } from './VirtualizedSourceList'
 import { ScholarOverlayPanel } from './ScholarOverlayPanel'
+import { ScholarScanBanner } from './ScholarScanBanner'
 import { VerificationDetailPanel } from './VerificationDetailPanel'
 
 function googleSearchUrl(text: string): string {
@@ -1537,36 +1538,9 @@ export default function VerificationPage() {
 
   // --- Scholar scan ---
   const scholarStatus = useScholarScanStore(s => s.status)
-  const scholarCurrentIndex = useScholarScanStore(s => s.currentIndex)
-  const scholarTotal = useScholarScanStore(s => s.totalInQueue)
   const scholarCaptchaUrl = useScholarScanStore(s => s.captchaUrl)
-  const scholarQueue = useScholarScanStore(s => s.queue)
-  const scholarLastDoneSourceId = useScholarScanStore(s => s.lastDoneSourceId)
-  const scholarLastDoneUpdated = useScholarScanStore(s => s.lastDoneUpdated)
   const scholarCompletedPdfId = useScholarScanStore(s => s.completedPdfId)
   const scholarCompletionSequence = useScholarScanStore(s => s.completionSequence)
-
-  // Derive human-readable scan context for the bottom banner.
-  const scholarBannerInfo = useMemo(() => {
-    const clampedIdx = Math.min(scholarCurrentIndex, Math.max(0, scholarQueue.length - 1))
-    const currentItem = scholarQueue[clampedIdx]
-    const currentPdf = currentItem ? allPdfs.find(p => p.id === currentItem.pdfId) : undefined
-    const currentSource = currentItem
-      ? (sourcesByPdf[currentItem.pdfId] ?? []).find(s => s.id === currentItem.sourceId)
-      : undefined
-    const lastItem = scholarLastDoneSourceId
-      ? scholarQueue.find(q => q.sourceId === scholarLastDoneSourceId)
-      : undefined
-    const lastSource = lastItem
-      ? (sourcesByPdf[lastItem.pdfId] ?? []).find(s => s.id === lastItem.sourceId)
-      : undefined
-    return {
-      pdfName: currentPdf?.name ?? null,
-      refNumber: currentSource?.ref_number ?? null,
-      lastRefNumber: lastSource?.ref_number ?? null,
-      lastUpdated: scholarLastDoneUpdated,
-    }
-  }, [scholarQueue, scholarCurrentIndex, scholarLastDoneSourceId, scholarLastDoneUpdated, allPdfs, sourcesByPdf])
 
   // A source's verification crashed in the backend: its card was restored
   // (see verify_source_failed); tell the user so they can re-run it.
@@ -1881,20 +1855,52 @@ export default function VerificationPage() {
     return () => cancelAnimationFrame(raf)
   }, [filteredSourceCards, scrollCardIntoView])
 
-  // Right-click-on-PDF jump: after selectPdf swaps the source list, select the
-  // target source and scroll its card into view (works even when virtualized).
+  // Cross-PDF jump (right-click on PDF row, or clicking a [ref] chip in the
+  // Scholar scan banner while API verification has already moved to another PDF):
+  // after selectPdf swaps the source list, select the target source and scroll
+  // its card into view (works even when virtualized).
   useEffect(() => {
     const pending = pendingJumpRef.current
     if (!pending) return
     if (pending.pdfId !== effectivePdfId) return
-    if (!sortedSourceCards.some(c => c.source.id === pending.sourceId)) return
+    if (!filteredSourceCards.some(c => c.source.id === pending.sourceId)) return
     const raf = requestAnimationFrame(() => {
       useVerificationStore.getState().selectSource(pending.sourceId)
       scrollCardIntoView(pending.sourceId, 'smooth')
       pendingJumpRef.current = null
     })
     return () => cancelAnimationFrame(raf)
-  }, [effectivePdfId, sortedSourceCards, scrollCardIntoView])
+  }, [effectivePdfId, filteredSourceCards, scrollCardIntoView])
+
+  const handleJumpToScholarSource = useCallback((targetPdfId: string, targetSourceId: string) => {
+    let filterCleared = false
+    if (hideValid) {
+      const targetResult = useVerificationStore.getState().resultsByPdf[targetPdfId]?.[targetSourceId]
+      if (!targetResult || effectiveDecisionTag(targetResult) === 'valid') {
+        setHideValid(false)
+        filterCleared = true
+      }
+    }
+    if (cardSearchQuery.trim()) {
+      setCardSearchQuery('')
+      filterCleared = true
+    }
+
+    if (targetPdfId === effectivePdfId) {
+      useVerificationStore.getState().selectSource(targetSourceId)
+      if (filterCleared) {
+        pendingScrollCardIdRef.current = targetSourceId
+      } else {
+        scrollCardIntoView(targetSourceId, 'smooth')
+      }
+      return
+    }
+
+    // Cross-PDF jump: switch visible PDF without interrupting any running
+    // API verification or Scholar scan; pendingJumpRef handles selection + scroll.
+    pendingJumpRef.current = { pdfId: targetPdfId, sourceId: targetSourceId }
+    selectPdf(targetPdfId)
+  }, [effectivePdfId, hideValid, cardSearchQuery, selectPdf, scrollCardIntoView])
 
   function alignOverlayToSelectedCard() {
     if (!isVerificationTabVisible()) {
@@ -2920,37 +2926,24 @@ export default function VerificationPage() {
           </>
         )}
 
-        {/* Scholar scan progress bar — mounted outside the active-PDF branch
-            so CAPTCHA Resume/Cancel controls stay reachable during PDF switches
-            or when no PDF is selected. */}
-        {(scholarStatus === 'scanning' || scholarStatus === 'captcha') && (
-          <div className={styles['scholar-scan-bar']}>
-            <span className={styles['scholar-scan-info']}>
-              {t('verification.scholarScanLabel')}
-              {scholarTotal === 0 ? (
-                <> &middot; {t('verification.scholarPreparing')}</>
-              ) : (
-                <>
-                  {scholarBannerInfo.pdfName && <> | {scholarBannerInfo.pdfName}</>}
-                  {' '}&middot; {scholarCurrentIndex}/{scholarTotal} {t('verification.scholarVerified')}
-                  {scholarBannerInfo.lastRefNumber != null && scholarBannerInfo.lastUpdated != null ? (
-                    <> : [{scholarBannerInfo.lastRefNumber}] {scholarBannerInfo.lastUpdated ? t('verification.scholarGotResults') : t('verification.scholarNoResults')}</>
-                  ) : scholarBannerInfo.refNumber != null ? (
-                    <> : [{scholarBannerInfo.refNumber}]</>
-                  ) : null}
-                </>
-              )}
-            </span>
-            {scholarStatus === 'captcha' && (
-              <button className={styles['action-btn']} onClick={handleResumeClick}>
-                {t('verification.scholarResume')}
-              </button>
-            )}
-            <button className={styles['action-btn']} onClick={() => useScholarScanStore.getState().cancelScan()}>
-              {t('verification.scholarCancel')}
-            </button>
-          </div>
-        )}
+        {/* Scholar scan compact progress bar — mounted outside the active-PDF
+            branch so CAPTCHA Resume/Cancel controls and cross-PDF [ref] jumps
+            stay reachable while API verification moves to another PDF. */}
+        <ScholarScanBanner
+          allPdfs={allPdfs}
+          sourcesByPdf={sourcesByPdf}
+          effectivePdfId={effectivePdfId}
+          onSelectPdf={selectPdf}
+          onJumpToSource={handleJumpToScholarSource}
+          onResumeCaptcha={handleResumeClick}
+          onFocusCaptcha={() => {
+            if (browserOverlayOpen) {
+              maximizeOverlay()
+            } else if (scholarCaptchaUrl) {
+              openOverlayWithUrl(scholarCaptchaUrl)
+            }
+          }}
+        />
 
         {browserOverlayOpen && (
           <ScholarOverlayPanel
