@@ -886,6 +886,102 @@ def test_guest_view_emit_find_uses_one_based_active_match_index(monkeypatch: pyt
         sys.modules.pop("atfi_app.native.ui_thread", None)
 
 
+def test_guest_view_skips_redundant_initial_about_blank_navigation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+    import threading
+    import types
+
+    stub_modules = {
+        "Microsoft": types.ModuleType("Microsoft"),
+        "Microsoft.Web": types.ModuleType("Microsoft.Web"),
+        "Microsoft.Web.WebView2": types.ModuleType("Microsoft.Web.WebView2"),
+        "Microsoft.Web.WebView2.Core": types.ModuleType("Microsoft.Web.WebView2.Core"),
+        "Microsoft.Web.WebView2.WinForms": types.ModuleType("Microsoft.Web.WebView2.WinForms"),
+        "System": types.ModuleType("System"),
+        "System.Drawing": types.ModuleType("System.Drawing"),
+        "System.Reflection": types.ModuleType("System.Reflection"),
+        "System.Windows": types.ModuleType("System.Windows"),
+        "System.Windows.Forms": types.ModuleType("System.Windows.Forms"),
+    }
+    for name in (
+        "CoreWebView2KeyEventKind",
+        "CoreWebView2MoveFocusReason",
+        "CoreWebView2WebErrorStatus",
+        "CoreWebView2WebResourceContext",
+    ):
+        setattr(stub_modules["Microsoft.Web.WebView2.Core"], name, object())
+    setattr(stub_modules["Microsoft.Web.WebView2.WinForms"], "WebView2", object())
+    setattr(stub_modules["System"], "Action", object())
+    for name in ("Point", "Rectangle", "Region", "Size"):
+        setattr(stub_modules["System.Drawing"], name, object())
+    setattr(stub_modules["System.Reflection"], "BindingFlags", object())
+    setattr(stub_modules["System.Windows.Forms"], "Timer", object())
+
+    for mod_name, mod in stub_modules.items():
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+    monkeypatch.delitem(sys.modules, "atfi_app.native.guest_view", raising=False)
+    monkeypatch.delitem(sys.modules, "atfi_app.native.ui_thread", raising=False)
+
+    guest_view = importlib.import_module("atfi_app.native.guest_view")
+    try:
+
+        class _Event:
+            def __iadd__(self, _handler: object) -> "_Event":
+                return self
+
+        def _make_view(initial_src: str, current_src: str = "about:blank"):
+            navigated: list[tuple[str, bool]] = []
+            view = object.__new__(guest_view.GuestView)
+            view.id = "v1"
+            view.closed = False
+            view.failed = None
+            view.profile = None
+            view._initial_src = initial_src  # noqa: SLF001
+            view.ready = threading.Event()
+            view.manager = types.SimpleNamespace(events=RecordingEvents())
+
+            core = types.SimpleNamespace(
+                Source=current_src,
+                Settings=types.SimpleNamespace(),
+                ContentLoading=_Event(),
+                NavigationStarting=_Event(),
+                NavigationCompleted=_Event(),
+                DOMContentLoaded=_Event(),
+                SourceChanged=_Event(),
+                HistoryChanged=_Event(),
+                NewWindowRequested=_Event(),
+                Find=types.SimpleNamespace(
+                    MatchCountChanged=_Event(),
+                    ActiveMatchIndexChanged=_Event(),
+                ),
+                AddScriptToExecuteOnDocumentCreatedAsync=lambda _s: None,
+                Navigate=lambda url: navigated.append((url, view.ready.is_set())),
+            )
+            view.ctrl = types.SimpleNamespace(
+                CoreWebView2=core,
+                ZoomFactorChanged=_Event(),
+                GetType=lambda: types.SimpleNamespace(GetField=lambda *_a: None),
+            )
+            return view, navigated
+
+        # Already on about:blank: must not issue a redundant Navigate("about:blank").
+        blank_view, blank_navs = _make_view("about:blank", current_src="about:blank")
+        blank_view._on_initialized(None, types.SimpleNamespace(IsSuccess=True))  # noqa: SLF001
+        assert blank_view.ready.is_set()
+        assert blank_navs == []
+
+        # Non-blank URL: must navigate BEFORE signaling ready.
+        url_view, url_navs = _make_view("https://scholar.google.com/", current_src="about:blank")
+        url_view._on_initialized(None, types.SimpleNamespace(IsSuccess=True))  # noqa: SLF001
+        assert url_view.ready.is_set()
+        assert url_navs == [("https://scholar.google.com/", False)]
+    finally:
+        sys.modules.pop("atfi_app.native.guest_view", None)
+        sys.modules.pop("atfi_app.native.ui_thread", None)
+
+
 def test_secret_redacting_filter_masks_ws_token() -> None:
     import logging
 

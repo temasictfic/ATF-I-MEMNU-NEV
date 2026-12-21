@@ -239,11 +239,20 @@ class GuestView:
             self._install_resource_filters(core)
         core.AddScriptToExecuteOnDocumentCreatedAsync(_MOUSE_NAV_SCRIPT)
 
+        # A freshly initialized CoreWebView2 is already on about:blank.
+        # Skipping a redundant Navigate("about:blank") avoids an in-flight
+        # navigation race where CallDevToolsProtocolMethodAsync("Runtime.evaluate")
+        # immediately after ready.set() faults with 0x80070057 / "Class not registered".
+        # For non-blank initial URLs, start navigation before marking ready so
+        # subsequent RPCs (e.g. loadURL/stop) are ordered after it.
+        initial_src = self._initial_src.strip()
+        current_src = str(getattr(core, "Source", "") or "")
+        if initial_src and initial_src.lower() != current_src.lower():
+            try:
+                core.Navigate(initial_src)
+            except Exception:  # noqa: BLE001
+                logger.warning("Initial navigation to %s failed", initial_src, exc_info=True)
         self.ready.set()
-        try:
-            core.Navigate(self._initial_src)
-        except Exception:  # noqa: BLE001
-            logger.warning("Initial navigation to %s failed", self._initial_src, exc_info=True)
 
     def _hook_accelerators(self) -> None:
         try:
