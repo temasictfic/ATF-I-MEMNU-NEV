@@ -647,7 +647,9 @@ export default function VerificationPage() {
   // a cross-PDF right-click jump is targeting the new pdf so the jump effect
   // below can apply its selection without a one-frame flicker.
   useEffect(() => {
+    pendingScrollCardIdRef.current = null
     if (pendingJumpRef.current && pendingJumpRef.current.pdfId === effectivePdfId) return
+    pendingJumpRef.current = null
     useVerificationStore.getState().selectSource(null)
   }, [effectivePdfId])
 
@@ -1811,29 +1813,33 @@ export default function VerificationPage() {
 
   const scrollSelectedCardToTop = useCallback((behavior: ScrollBehavior = 'auto') => {
     if (!selectedSourceId) return
-    const listEl = cardListRef.current
-    const cardEl = cardRefs.current[selectedSourceId]
-    if (!cardEl) {
-      scrollToCardRef.current?.(selectedSourceId, behavior, 'start')
+    if (scrollToCardRef.current) {
+      scrollToCardRef.current(selectedSourceId, behavior, 'start')
       return
     }
+    const listEl = cardListRef.current
+    const cardEl = cardRefs.current[selectedSourceId]
+    if (!cardEl) return
 
     if (!listEl || !listEl.contains(cardEl)) {
       cardEl.scrollIntoView({ behavior, block: 'start', inline: 'nearest' })
       return
     }
 
-    const nextTop = Math.max(0, cardEl.offsetTop - listEl.offsetTop - 2)
+    const listRect = listEl.getBoundingClientRect()
+    const cardRect = cardEl.getBoundingClientRect()
+    const nextTop = Math.max(0, listEl.scrollTop + (cardRect.top - listRect.top) - 2)
     listEl.scrollTo({ top: nextTop, behavior })
   }, [selectedSourceId])
 
   const scrollCardIntoView = useCallback((id: string, behavior: ScrollBehavior = 'smooth') => {
-    const listEl = cardListRef.current
-    const cardEl = cardRefs.current[id]
-    if (!cardEl) {
-      scrollToCardRef.current?.(id, behavior)
+    if (scrollToCardRef.current) {
+      scrollToCardRef.current(id, behavior, 'center')
       return
     }
+    const listEl = cardListRef.current
+    const cardEl = cardRefs.current[id]
+    if (!cardEl) return
     if (!listEl || !listEl.contains(cardEl)) {
       cardEl.scrollIntoView({ behavior, block: 'nearest', inline: 'nearest' })
       return
@@ -1841,42 +1847,51 @@ export default function VerificationPage() {
     const listRect = listEl.getBoundingClientRect()
     const cardRect = cardEl.getBoundingClientRect()
     if (cardRect.top >= listRect.top && cardRect.bottom <= listRect.bottom) return
-    const nextTop = cardEl.offsetTop - listEl.offsetTop - (listEl.clientHeight - cardEl.offsetHeight) / 2
+    const nextTop = listEl.scrollTop + (cardRect.top - listRect.top) - (listEl.clientHeight - cardEl.offsetHeight) / 2
     listEl.scrollTo({ top: Math.max(0, nextTop), behavior })
   }, [])
 
-  // After a status-changing action reorders the sorted list, scroll the
-  // modified card back into view so the user doesn't lose track of it.
+  // After a status-changing action or filter reset updates the displayed list,
+  // scroll the target card into view once it appears in filteredSourceCards.
+  // Keeping the pending ID until the rAF fires ensures rapid WebSocket updates
+  // cannot cancel and drop the pending scroll.
   useEffect(() => {
     const id = pendingScrollCardIdRef.current
     if (!id) return
-    pendingScrollCardIdRef.current = null
-    const raf = requestAnimationFrame(() => scrollCardIntoView(id, 'smooth'))
+    if (!filteredSourceCards.some(c => c.source.id === id)) return
+    const raf = requestAnimationFrame(() => {
+      if (pendingScrollCardIdRef.current !== id) return
+      pendingScrollCardIdRef.current = null
+      scrollCardIntoView(id, 'smooth')
+    })
     return () => cancelAnimationFrame(raf)
   }, [filteredSourceCards, scrollCardIntoView])
 
   // Cross-PDF jump (right-click on PDF row, or clicking a [ref] chip in the
   // Scholar scan banner while API verification has already moved to another PDF):
   // after selectPdf swaps the source list, select the target source and scroll
-  // its card into view (works even when virtualized).
+  // its card into view (works even when virtualized). Runs directly on commit
+  // (after VirtualizedSourceList's useLayoutEffect registered scrollToCardRef)
+  // so rapid WebSocket ticks cannot repeatedly cancel a pending rAF.
   useEffect(() => {
     const pending = pendingJumpRef.current
     if (!pending) return
     if (pending.pdfId !== effectivePdfId) return
     if (!filteredSourceCards.some(c => c.source.id === pending.sourceId)) return
-    const raf = requestAnimationFrame(() => {
-      useVerificationStore.getState().selectSource(pending.sourceId)
-      scrollCardIntoView(pending.sourceId, 'smooth')
-      pendingJumpRef.current = null
-    })
-    return () => cancelAnimationFrame(raf)
+    pendingJumpRef.current = null
+    useVerificationStore.getState().selectSource(pending.sourceId)
+    scrollCardIntoView(pending.sourceId, 'smooth')
   }, [effectivePdfId, filteredSourceCards, scrollCardIntoView])
 
-  const handleJumpToScholarSource = useCallback((targetPdfId: string, targetSourceId: string) => {
+  const jumpToSource = useCallback((targetPdfId: string, targetSourceId: string) => {
     let filterCleared = false
     if (hideValid) {
       const targetResult = useVerificationStore.getState().resultsByPdf[targetPdfId]?.[targetSourceId]
-      if (!targetResult || effectiveDecisionTag(targetResult) === 'valid') {
+      const hiddenByValidFilter =
+        !targetResult || effectiveDecisionTag(targetResult) === 'valid'
+      const missingOnCurrentPdf =
+        targetPdfId === effectivePdfId && !filteredSourceCards.some(c => c.source.id === targetSourceId)
+      if (hiddenByValidFilter || missingOnCurrentPdf) {
         setHideValid(false)
         filterCleared = true
       }
@@ -1887,8 +1902,9 @@ export default function VerificationPage() {
     }
 
     if (targetPdfId === effectivePdfId) {
+      pendingJumpRef.current = null
       useVerificationStore.getState().selectSource(targetSourceId)
-      if (filterCleared) {
+      if (filterCleared || !filteredSourceCards.some(c => c.source.id === targetSourceId)) {
         pendingScrollCardIdRef.current = targetSourceId
       } else {
         scrollCardIntoView(targetSourceId, 'smooth')
@@ -1898,9 +1914,10 @@ export default function VerificationPage() {
 
     // Cross-PDF jump: switch visible PDF without interrupting any running
     // API verification or Scholar scan; pendingJumpRef handles selection + scroll.
+    pendingScrollCardIdRef.current = null
     pendingJumpRef.current = { pdfId: targetPdfId, sourceId: targetSourceId }
     selectPdf(targetPdfId)
-  }, [effectivePdfId, hideValid, cardSearchQuery, selectPdf, scrollCardIntoView])
+  }, [effectivePdfId, hideValid, cardSearchQuery, filteredSourceCards, selectPdf, scrollCardIntoView])
 
   function alignOverlayToSelectedCard() {
     if (!isVerificationTabVisible()) {
@@ -2247,7 +2264,11 @@ export default function VerificationPage() {
     if (idx <= 0) return
     const maxScroll = Math.max(0, filteredSourceCards.length - VISIBLE_CARD_COUNT)
     if (idx <= maxScroll) return
-    const raf = requestAnimationFrame(() => scrollCardIntoView(id, 'smooth'))
+    const raf = requestAnimationFrame(() => {
+      if (pendingJumpRef.current || pendingScrollCardIdRef.current) return
+      if (useVerificationStore.getState().selectedSourceId !== id) return
+      scrollCardIntoView(id, 'smooth')
+    })
     return () => cancelAnimationFrame(raf)
   }, [browserOverlayOpen])
 
@@ -2690,20 +2711,20 @@ export default function VerificationPage() {
                   onContextMenu={(e) => {
                     e.preventDefault()
                     if (!pdfVerifying) return
-                    const pdfResults = useVerificationStore.getState().resultsByPdf[pdf.id] ?? {}
+                    const verState = useVerificationStore.getState()
+                    const pdfResults = verState.resultsByPdf[pdf.id] ?? {}
                     const order =
-                      useVerificationStore.getState().sourceOrder[pdf.id]
+                      verState.sourceOrder[pdf.id]
                       ?? useSourcesStore.getState().sourcesByPdf[pdf.id]?.map(s => s.id)
                       ?? Object.keys(pdfResults)
-                    const firstInProgress = order.find(id => pdfResults[id]?.status === 'in_progress')
+                    const activeInProgress = order.find(id =>
+                      pdfResults[id]?.status === 'in_progress'
+                      && Boolean(verState.sourceProgress[id]?.started || verState.sourceProgress[id]?.currentDb),
+                    )
+                    const firstInProgress = activeInProgress
+                      ?? order.find(id => pdfResults[id]?.status === 'in_progress')
                     if (!firstInProgress) return
-                    if (effectivePdfId === pdf.id) {
-                      selectSource(firstInProgress)
-                      scrollCardIntoView(firstInProgress, 'smooth')
-                    } else {
-                      pendingJumpRef.current = { pdfId: pdf.id, sourceId: firstInProgress }
-                      selectPdf(pdf.id)
-                    }
+                    jumpToSource(pdf.id, firstInProgress)
                   }}
                 >
                   <div className={styles['verify-item-top']}>
@@ -2934,7 +2955,7 @@ export default function VerificationPage() {
           sourcesByPdf={sourcesByPdf}
           effectivePdfId={effectivePdfId}
           onSelectPdf={selectPdf}
-          onJumpToSource={handleJumpToScholarSource}
+          onJumpToSource={jumpToSource}
           onResumeCaptcha={handleResumeClick}
           onFocusCaptcha={() => {
             if (browserOverlayOpen) {

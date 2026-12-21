@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type React from 'react'
 import type { SourceRectangle, VerificationResult } from '../../api/types'
 import type { ExclusionInfo } from '../../verification/exclusion'
+import {
+  computeDomScrollTarget,
+  computeEstimatedScrollTarget,
+  isCardAlignedInViewport,
+  type DomScrollGeometry,
+  type ScrollAlign,
+} from '../../verification/scrollTarget'
 import { sanitizeSourceText } from '../../utils/source-text'
 import { SourceCard, type SourceCardActions } from './SourceCard'
 import styles from './VerificationPage.module.css'
@@ -16,7 +23,7 @@ export interface DisplayedSourceCardItem {
 interface VirtualizedSourceListProps {
   cards: DisplayedSourceCardItem[]
   cardListRef: React.RefObject<HTMLDivElement | null>
-  scrollToCardRef: React.MutableRefObject<((id: string, behavior?: ScrollBehavior, align?: 'center' | 'start') => void) | null>
+  scrollToCardRef: React.MutableRefObject<((id: string, behavior?: ScrollBehavior, align?: ScrollAlign) => void) | null>
   selectedSourceId: string | null
   dropTargetIdx: number | null
   dragSourceId: string | null
@@ -28,9 +35,45 @@ interface VirtualizedSourceListProps {
 }
 
 const VIRTUALIZE_THRESHOLD = 40
-const DEFAULT_CARD_HEIGHT = 128
+const DEFAULT_CARD_HEIGHT = 112
 const CARD_GAP = 8
 const OVERSCAN_PX = 600
+const CONVERGE_TOLERANCE_PX = 2
+const CONVERGE_SETTLE_FRAMES = 3
+const CONVERGE_MAX_FRAMES = 24
+const SMOOTH_VERIFY_MAX_FRAMES = 90
+
+type ActiveJump =
+  | {
+      id: string
+      align: ScrollAlign
+      mode: 'converge'
+      framesLeft: number
+      settledFrames: number
+    }
+  | {
+      id: string
+      align: ScrollAlign
+      mode: 'smooth-verify'
+      lastScrollTop: number
+      idleFrames: number
+      framesLeft: number
+    }
+
+function readDomGeometry(el: HTMLDivElement, node: HTMLDivElement): DomScrollGeometry {
+  const listRect = el.getBoundingClientRect()
+  const cardRect = node.getBoundingClientRect()
+  return {
+    listTop: listRect.top,
+    listBottom: listRect.bottom,
+    listClientHeight: el.clientHeight,
+    listScrollHeight: el.scrollHeight,
+    listScrollTop: el.scrollTop,
+    cardTop: cardRect.top,
+    cardBottom: cardRect.bottom,
+    cardHeight: cardRect.height,
+  }
+}
 
 export function VirtualizedSourceList({
   cards,
@@ -51,8 +94,26 @@ export function VirtualizedSourceList({
   const nodeToIdRef = useRef<WeakMap<Element, string>>(new WeakMap())
   const cardResizeObserverRef = useRef<ResizeObserver | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
+  const scrollTopRef = useRef(0)
+  scrollTopRef.current = scrollTop
   const [viewportHeight, setViewportHeight] = useState(800)
   const [measureTick, setMeasureTick] = useState(0)
+
+  const cardsRef = useRef(cards)
+  cardsRef.current = cards
+  const shouldVirtualizeRef = useRef(shouldVirtualize)
+  shouldVirtualizeRef.current = shouldVirtualize
+
+  const activeJumpRef = useRef<ActiveJump | null>(null)
+  const jumpRafRef = useRef<number>(0)
+
+  const cancelActiveJump = useCallback(() => {
+    activeJumpRef.current = null
+    if (jumpRafRef.current) {
+      cancelAnimationFrame(jumpRafRef.current)
+      jumpRafRef.current = 0
+    }
+  }, [])
 
   // Shared ResizeObserver to track mounted card heights (including dynamic
   // textarea auto-resize and progress bars) without forcing layout reads on
@@ -99,13 +160,17 @@ export function VirtualizedSourceList({
     const el = cardListRef.current
     if (!el || !shouldVirtualize) return
     setViewportHeight(el.clientHeight || 800)
-    setScrollTop(el.scrollTop)
+    if (!activeJumpRef.current) {
+      scrollTopRef.current = el.scrollTop
+      setScrollTop(el.scrollTop)
+    }
 
     let rafId = 0
     const onScroll = () => {
       if (rafId) return
       rafId = requestAnimationFrame(() => {
         rafId = 0
+        scrollTopRef.current = el.scrollTop
         setScrollTop(el.scrollTop)
       })
     }
@@ -125,6 +190,35 @@ export function VirtualizedSourceList({
     }
   }, [cardListRef, shouldVirtualize])
 
+  // Cancel any programmatic jump immediately if the user manually scrolls.
+  useEffect(() => {
+    const el = cardListRef.current
+    if (!el) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'PageUp' ||
+        e.key === 'PageDown' ||
+        e.key === 'Home' ||
+        e.key === 'End'
+      ) {
+        cancelActiveJump()
+      }
+    }
+    el.addEventListener('wheel', cancelActiveJump, { passive: true })
+    el.addEventListener('pointerdown', cancelActiveJump, { passive: true })
+    el.addEventListener('touchstart', cancelActiveJump, { passive: true })
+    el.addEventListener('keydown', onKeyDown)
+    return () => {
+      el.removeEventListener('wheel', cancelActiveJump)
+      el.removeEventListener('pointerdown', cancelActiveJump)
+      el.removeEventListener('touchstart', cancelActiveJump)
+      el.removeEventListener('keydown', onKeyDown)
+      cancelActiveJump()
+    }
+  }, [cardListRef, cancelActiveJump])
+
   // Compute cumulative Y offsets for each card using measured heights (falling
   // back to DEFAULT_CARD_HEIGHT for unmeasured off-screen cards). Depends on
   // measureTick (not scrollTop) so scrolling doesn't rebuild offsets every frame.
@@ -139,32 +233,217 @@ export function VirtualizedSourceList({
     return { offsets, totalHeight: y }
   }, [cards, measureTick])
 
-  // Register imperative scroll-by-id helper so scrollCardIntoView can jump to
-  // cards that are currently virtualized out of the DOM.
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
+
+  // Keep React's scrollTop in sync if the browser clamped el.scrollTop after
+  // switching to a shorter PDF or filtering the list down.
   useEffect(() => {
+    const el = cardListRef.current
+    if (!el || !shouldVirtualize || activeJumpRef.current) return
+    if (Math.abs(el.scrollTop - scrollTopRef.current) > 1) {
+      scrollTopRef.current = el.scrollTop
+      setScrollTop(el.scrollTop)
+    }
+  }, [cards, shouldVirtualize, layout.totalHeight, cardListRef])
+
+  // Register imperative scroll-by-id helper.
+  //
+  // Why two phases for virtualized lists:
+  // A single smooth `scrollTo` to an estimated offset misses unmounted cards on
+  // the first click because intermediate cards mount and measure along the way,
+  // shifting `topSpacer` by hundreds/thousands of pixels while the scroll keeps
+  // heading to the stale offset. Instead:
+  // - If the target card is unmounted, jump immediately to its estimated offset
+  //   and force `scrollTop` state so it mounts on the very next render, then
+  //   converge onto its real DOM bounding box once ResizeObserver settles.
+  // - If the target card is already mounted, scroll directly to its exact DOM
+  //   position (smooth when requested) and, when virtualized, verify the landing
+  //   after the smooth scroll stops in case newly mounted cards shifted it.
+  useLayoutEffect(() => {
+    const computeEstimatedForIdx = (
+      el: HTMLDivElement,
+      idx: number,
+      id: string,
+      align: ScrollAlign,
+    ): number => {
+      const paddingTop = parseFloat(getComputedStyle(el).paddingTop) || 0
+      const itemHeight = heightsRef.current.get(id) ?? DEFAULT_CARD_HEIGHT
+      return computeEstimatedScrollTarget({
+        itemOffset: layoutRef.current.offsets[idx] ?? 0,
+        itemHeight,
+        listPaddingTop: paddingTop,
+        listClientHeight: el.clientHeight,
+        totalContentHeight: layoutRef.current.totalHeight,
+        align,
+      })
+    }
+
+    const scheduleStep = () => {
+      if (jumpRafRef.current) cancelAnimationFrame(jumpRafRef.current)
+      jumpRafRef.current = requestAnimationFrame(stepActiveJump)
+    }
+
+    const stepActiveJump = () => {
+      jumpRafRef.current = 0
+      const jump = activeJumpRef.current
+      const el = cardListRef.current
+      if (!jump || !el || el.clientHeight <= 0) {
+        cancelActiveJump()
+        return
+      }
+
+      const idx = cardsRef.current.findIndex(c => c.source.id === jump.id)
+      if (idx === -1) {
+        cancelActiveJump()
+        return
+      }
+
+      jump.framesLeft--
+      if (jump.framesLeft <= 0) {
+        cancelActiveJump()
+        return
+      }
+
+      if (jump.mode === 'smooth-verify') {
+        const curTop = el.scrollTop
+        if (Math.abs(curTop - jump.lastScrollTop) > 0.5) {
+          jump.lastScrollTop = curTop
+          jump.idleFrames = 0
+          scheduleStep()
+          return
+        }
+        jump.idleFrames++
+        if (jump.idleFrames < 2) {
+          scheduleStep()
+          return
+        }
+        const node = cardNodesRef.current.get(jump.id)
+        if (node && el.contains(node)) {
+          const geo = readDomGeometry(el, node)
+          if (isCardAlignedInViewport(geo, jump.align, 4)) {
+            cancelActiveJump()
+            return
+          }
+        }
+        // Virtualization height changes during smooth scroll pushed the card
+        // off-target; switch to convergent alignment to finish cleanly.
+        activeJumpRef.current = {
+          id: jump.id,
+          align: jump.align,
+          mode: 'converge',
+          framesLeft: CONVERGE_MAX_FRAMES,
+          settledFrames: 0,
+        }
+        scheduleStep()
+        return
+      }
+
+      // mode === 'converge'
+      const node = cardNodesRef.current.get(jump.id)
+      if (!node || !el.contains(node)) {
+        const est = computeEstimatedForIdx(el, idx, jump.id, jump.align)
+        if (Math.abs(el.scrollTop - est) > CONVERGE_TOLERANCE_PX) {
+          el.scrollTop = est
+        }
+        if (Math.abs(scrollTopRef.current - est) > CONVERGE_TOLERANCE_PX) {
+          scrollTopRef.current = est
+          setScrollTop(est)
+        }
+        jump.settledFrames = 0
+        scheduleStep()
+        return
+      }
+
+      const geo = readDomGeometry(el, node)
+      // Always center/align precisely during convergence (even if barely clipped
+      // at the edge after the rough estimated jump).
+      const maxScroll = Math.max(0, geo.listScrollHeight - geo.listClientHeight)
+      const cardTopInScroll = geo.listScrollTop + (geo.cardTop - geo.listTop)
+      const rawTop =
+        jump.align === 'start'
+          ? cardTopInScroll - 2
+          : cardTopInScroll - (geo.listClientHeight - geo.cardHeight) / 2
+      const desiredTop = Math.max(0, Math.min(rawTop, maxScroll))
+
+      if (Math.abs(el.scrollTop - desiredTop) > CONVERGE_TOLERANCE_PX) {
+        el.scrollTop = desiredTop
+        const actual = el.scrollTop
+        if (Math.abs(scrollTopRef.current - actual) > CONVERGE_TOLERANCE_PX) {
+          scrollTopRef.current = actual
+          setScrollTop(actual)
+        }
+        jump.settledFrames = 0
+        scheduleStep()
+        return
+      }
+
+      jump.settledFrames++
+      if (jump.settledFrames >= CONVERGE_SETTLE_FRAMES) {
+        cancelActiveJump()
+        return
+      }
+      scheduleStep()
+    }
+
     scrollToCardRef.current = (
       id: string,
       behavior: ScrollBehavior = 'smooth',
-      align: 'center' | 'start' = 'center',
+      align: ScrollAlign = 'center',
     ) => {
       const el = cardListRef.current
-      if (!el) return
-      const idx = cards.findIndex(c => c.source.id === id)
+      if (!el || el.clientHeight <= 0) return
+      const idx = cardsRef.current.findIndex(c => c.source.id === id)
       if (idx === -1) return
-      const h = heightsRef.current.get(id) ?? DEFAULT_CARD_HEIGHT
-      const targetTop = align === 'start'
-        ? Math.max(0, layout.offsets[idx] - 2)
-        : Math.max(0, layout.offsets[idx] - (el.clientHeight - h) / 2)
-      el.scrollTo({ top: targetTop, behavior })
+
+      cancelActiveJump()
+
+      const node = cardNodesRef.current.get(id)
+      if (node && el.contains(node)) {
+        const geo = readDomGeometry(el, node)
+        const targetTop = computeDomScrollTarget(geo, align)
+        if (targetTop === null) return
+        el.scrollTo({ top: targetTop, behavior })
+        if (shouldVirtualizeRef.current && behavior === 'smooth') {
+          activeJumpRef.current = {
+            id,
+            align,
+            mode: 'smooth-verify',
+            lastScrollTop: el.scrollTop,
+            idleFrames: 0,
+            framesLeft: SMOOTH_VERIFY_MAX_FRAMES,
+          }
+          scheduleStep()
+        }
+        return
+      }
+
+      // Target card is virtualized out of the DOM: jump straight to the
+      // estimated offset so it mounts immediately, then converge onto its real
+      // DOM position once ResizeObserver measures the slice.
+      const est = computeEstimatedForIdx(el, idx, id, align)
+      el.scrollTop = est
+      scrollTopRef.current = est
+      setScrollTop(est)
+      activeJumpRef.current = {
+        id,
+        align,
+        mode: 'converge',
+        framesLeft: CONVERGE_MAX_FRAMES,
+        settledFrames: 0,
+      }
+      scheduleStep()
     }
+
     return () => {
       scrollToCardRef.current = null
+      cancelActiveJump()
     }
-  }, [cards, cardListRef, layout, scrollToCardRef])
+  }, [cardListRef, scrollToCardRef, cancelActiveJump])
 
-  // Wrap registerRef so each mounted card is observed for height changes.
+  // Always track mounted card DOM nodes; additionally observe heights when
+  // virtualizing.
   const wrappedActions = useMemo<SourceCardActions>(() => {
-    if (!shouldVirtualize) return cardActions
     return {
       ...cardActions,
       registerRef: (id, el) => {
@@ -177,11 +456,13 @@ export function VirtualizedSourceList({
         if (el) {
           cardNodesRef.current.set(id, el)
           nodeToIdRef.current.set(el, id)
-          cardResizeObserverRef.current?.observe(el)
+          if (shouldVirtualizeRef.current) {
+            cardResizeObserverRef.current?.observe(el)
+          }
         }
       },
     }
-  }, [cardActions, shouldVirtualize])
+  }, [cardActions])
 
   let startIdx = 0
   let endIdx = cards.length - 1
