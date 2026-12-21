@@ -324,6 +324,9 @@ def test_installer_include_covers_both_models_and_macros(tmp_path: Path) -> None
     assert "TDownloadWizardPage" not in installer_text
     assert "DownloadNerModel" not in installer_text
     assert "DownloadExclusionModel" not in installer_text
+    # Uninstall offers separate choices for settings/data vs downloaded models.
+    assert "UninstallRemoveSettings" in installer_text
+    assert "UninstallRemoveModels" in installer_text
 
 
 # --------------------------------------------------------------------------

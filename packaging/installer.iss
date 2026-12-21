@@ -71,8 +71,10 @@ turkish.RemoveLegacy=Bilgisayarda uygulamanın eski (Electron tabanlı) sürüm�
 english.RemoveLegacy=An older (Electron-based) version of the app is installed. Remove it?%n%nYour settings, API keys and records are kept.
 turkish.RemovingLegacy=Eski sürüm kaldırılıyor...
 english.RemovingLegacy=Removing the old version...
-turkish.UninstallRemoveData=İndirilen kaynakça modelleri (~{#ModelsTotalMB} MB) ve uygulama verileri (ayarlar, API anahtarları, önbellek) de silinsin mi?%n%nYeniden kurmayı planlıyorsanız "Hayır" seçeneğini seçin.
-english.UninstallRemoveData=Also remove the downloaded citation models (~{#ModelsTotalMB} MB) and app data (settings, API keys, cache)?%n%nChoose "No" if you plan to reinstall.
+turkish.UninstallRemoveSettings=Uygulama ayarları, API anahtarları, önbellek ve tarayıcı oturumu da silinsin mi?%n%nYeniden kurmayı planlıyorsanız "Hayır" seçeneğini seçin.
+english.UninstallRemoveSettings=Also remove app settings, API keys, cache, and browser session?%n%nChoose "No" if you plan to reinstall.
+turkish.UninstallRemoveModels=İndirilen kaynakça modelleri (~{#ModelsTotalMB} MB) de silinsin mi?%n%nYeniden kurmayı planlıyorsanız tekrar indirmemek için "Hayır" seçeneğini seçin.
+english.UninstallRemoveModels=Also remove the downloaded citation models (~{#ModelsTotalMB} MB)?%n%nChoose "No" if you plan to reinstall so they don't have to be downloaded again.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; Flags: unchecked
@@ -323,17 +325,31 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  LocalDataDir, RoamingDataDir: String;
+  LocalDataDir, RoamingDataDir, ModelsDir, WebView2Dir, WindowStateFile: String;
 begin
   if (CurUninstallStep = usPostUninstall) and (not UninstallSilent()) then
   begin
     LocalDataDir := ExpandConstant('{localappdata}\atfi-memnu-app');
     RoamingDataDir := ExpandConstant('{userappdata}\atfi-memnu-app');
-    if (DirExists(LocalDataDir) or DirExists(RoamingDataDir)) and
-       (MsgBox(CustomMessage('UninstallRemoveData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+    ModelsDir := LocalDataDir + '\models';
+    WebView2Dir := LocalDataDir + '\WebView2';
+    WindowStateFile := LocalDataDir + '\window.json';
+
+    if (DirExists(RoamingDataDir) or DirExists(WebView2Dir) or FileExists(WindowStateFile)) and
+       (MsgBox(CustomMessage('UninstallRemoveSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
     begin
-      DelTree(LocalDataDir, True, True, True);
-      DelTree(RoamingDataDir, True, True, True);
+      if DirExists(RoamingDataDir) then
+        DelTree(RoamingDataDir, True, True, True);
+      if DirExists(WebView2Dir) then
+        DelTree(WebView2Dir, True, True, True);
+      if FileExists(WindowStateFile) then
+        DeleteFile(WindowStateFile);
     end;
+
+    if DirExists(ModelsDir) and
+       (MsgBox(CustomMessage('UninstallRemoveModels'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+      DelTree(ModelsDir, True, True, True);
+
+    RemoveDir(LocalDataDir);
   end;
 end;
