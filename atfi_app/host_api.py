@@ -183,15 +183,16 @@ class HostServices:
         except OSError as exc:
             return {"ok": False, "path": str(cache), "error": str(exc)}
 
-    def fetch_exclusion_list(self, url: str) -> dict[str, Any]:
-        from . import net
-
+    def fetch_exclusion_list(self, url: str, cache_only: bool = False) -> dict[str, Any]:
         if not isinstance(url, str) or not url:
             return {"text": None, "fromCache": False, "error": "No URL provided"}
-        try:
-            net.validate_http_url(url, allowed_schemes=("https", "http"))
-        except ValueError as exc:
-            return {"text": None, "fromCache": False, "error": str(exc)}
+        if not cache_only:
+            from . import net
+
+            try:
+                net.validate_http_url(url, allowed_schemes=("https", "http"))
+            except ValueError as exc:
+                return {"text": None, "fromCache": False, "error": str(exc)}
 
         out_dir = paths.output_dir()
         cache_path = out_dir / "exclusion-cache.txt"
@@ -218,6 +219,16 @@ class HostServices:
         cache_usable_on_error = cached_text is not None and (same_url or cached_url is None)
         fetched_at = meta.get("fetched_at")
         has_valid_ts = isinstance(fetched_at, (int, float)) and fetched_at > 0
+
+        if cache_only:
+            if cache_usable_on_error:
+                res: dict[str, Any] = {"text": cached_text, "fromCache": True}
+                if same_url and has_valid_ts:
+                    res["lastUpdated"] = _iso_utc(float(fetched_at))
+                return res
+            return {"text": None, "fromCache": False}
+
+        from . import net
 
         try:
             text, new_etag, new_last_modified = net.fetch_text_conditional(

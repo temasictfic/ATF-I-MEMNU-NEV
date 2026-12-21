@@ -23,7 +23,7 @@ export async function extractTextInBbox(
   try {
     const viewport = page.getViewport({ scale: SCALE })
     const textContent = await page.getTextContent()
-    const pdfjsLib = getPdfjs()
+    const pdfjsLib = await getPdfjs()
 
     interface Hit {
       text: string

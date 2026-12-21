@@ -29,7 +29,8 @@ export const PdfPageCanvas = React.memo(function PdfPageCanvas({ doc, pageNum, z
     let textLayer: { cancel: () => void } | null = null
 
     ;(async () => {
-      const pdfjsLib = getPdfjs()
+      const pdfjsLib = await getPdfjs()
+      if (cancelled) return
       const prevRender = activeRenderPromiseRef.current
       if (prevRender) {
         await prevRender.catch(() => {})

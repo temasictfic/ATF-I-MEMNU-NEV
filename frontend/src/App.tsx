@@ -1,16 +1,22 @@
-import { useState, useEffect, useRef } from 'react'
+import { Suspense, lazy, useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { wsClient } from './lib/api/ws-client'
 import { initPdfListeners } from './lib/stores/pdf-store'
 import { initVerificationListeners } from './lib/stores/verification-store'
 import { useSettingsStore } from './lib/stores/settings-store'
 import ParsingPage from './lib/components/parsing/ParsingPage'
-import VerificationPage from './lib/components/verification/VerificationPage'
-import SettingsPage from './lib/components/settings/SettingsPage'
 import UpdateNotification from './lib/components/shared/UpdateNotification'
 import iconUrl from './assets/icon.png'
 import headerBannerUrl from './assets/atfimemnu-header.png'
 import styles from './App.module.css'
+
+// Code-split non-initial tabs so cold startup only parses ParsingPage and
+// avoids spinning up the hidden Scholar <atfi-webview> process until the user
+// visits Verification. Once mounted, VerificationPage stays alive (hidden via
+// display:none) so active verifications and Scholar scans continue in the
+// background when switching tabs.
+const VerificationPage = lazy(() => import('./lib/components/verification/VerificationPage'))
+const SettingsPage = lazy(() => import('./lib/components/settings/SettingsPage'))
 
 type TabId = 'parsing' | 'verification' | 'settings'
 
@@ -27,7 +33,13 @@ const tabs: Tab[] = [
 export default function App() {
   const { t, i18n } = useTranslation()
   const [activeTab, setActiveTab] = useState<TabId>('parsing')
+  const [verificationMounted, setVerificationMounted] = useState(false)
   const tabNavRef = useRef<HTMLElement | null>(null)
+
+  const selectTab = (tab: TabId) => {
+    if (tab === 'verification') setVerificationMounted(true)
+    setActiveTab(tab)
+  }
 
   useEffect(() => {
     document.title = t('app.windowTitle')
@@ -93,8 +105,9 @@ export default function App() {
             {tabs.map(tab => (
               <button
                 key={tab.id}
+                data-tab={tab.id}
                 className={`${styles['tab-btn']} ${activeTab === tab.id ? styles['tab-active'] : ''}`}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => selectTab(tab.id)}
               >
                 <span className={styles['tab-icon']}>{tab.icon}</span>
                 <span>{t(`app.tabs.${tab.id}`)}</span>
@@ -108,8 +121,9 @@ export default function App() {
             <UpdateNotification />
             <button
               type="button"
+              data-tab="settings"
               className={styles['status-icon-ring']}
-              onClick={() => setActiveTab('settings')}
+              onClick={() => selectTab('settings')}
               title={t('app.tabs.settings')}
               aria-label={t('app.tabs.settings')}
             >
@@ -124,10 +138,18 @@ export default function App() {
         <div style={{ display: activeTab === 'parsing' ? 'contents' : 'none' }}>
           <ParsingPage />
         </div>
-        <div style={{ display: activeTab === 'verification' ? 'contents' : 'none' }}>
-          <VerificationPage />
-        </div>
-        {activeTab === 'settings' && <SettingsPage />}
+        {verificationMounted && (
+          <div style={{ display: activeTab === 'verification' ? 'contents' : 'none' }}>
+            <Suspense fallback={null}>
+              <VerificationPage />
+            </Suspense>
+          </div>
+        )}
+        {activeTab === 'settings' && (
+          <Suspense fallback={null}>
+            <SettingsPage />
+          </Suspense>
+        )}
       </main>
 
       <footer className={styles['footer-bar']}>

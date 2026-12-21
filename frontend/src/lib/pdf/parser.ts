@@ -57,7 +57,7 @@ async function parsePage(doc: PDFDocumentProxy, pageIndex: number): Promise<Page
       }
     }
 
-    const pdfjsLib = getPdfjs()
+    const pdfjsLib = await getPdfjs()
     const items: TextItemBbox[] = []
     for (const raw of textContent.items) {
       if (!('str' in raw)) continue

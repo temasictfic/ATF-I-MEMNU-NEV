@@ -74,7 +74,7 @@ interface SettingsState {
   updateApiKey: (key: string, value: string) => void
   connectOpenaire: (refreshToken: string) => Promise<{ ok: boolean; error?: string }>
   disconnectOpenaire: () => Promise<void>
-  reloadExclusionList: () => Promise<void>
+  reloadExclusionList: (options?: { cacheOnly?: boolean }) => Promise<void>
   resetExclusionDefaults: () => void
 }
 
@@ -182,6 +182,7 @@ function _debouncedSave(
 }
 
 let _exclusionReloadSeq = 0
+let _exclusionRevalidateTimer: ReturnType<typeof setTimeout> | null = null
 let _exclusionEventBound = false
 let _exclusionStatusPollTimer: ReturnType<typeof setTimeout> | null = null
 const _mlInFlightPromises = new Map<string, Promise<void>>()
@@ -286,7 +287,18 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
           i18n.changeLanguage(s.language)
         }
         if (s.exclusion_enabled !== false) {
-          void get().reloadExclusionList()
+          // Hydrate from local disk cache immediately (zero network/TLS work on
+          // cold start) and conditionally revalidate against Google Sheets once
+          // the app has settled so startup and quick closes stay instant.
+          void get().reloadExclusionList({ cacheOnly: true }).then(() => {
+            if (_exclusionRevalidateTimer) clearTimeout(_exclusionRevalidateTimer)
+            _exclusionRevalidateTimer = setTimeout(() => {
+              _exclusionRevalidateTimer = null
+              if (get().settings.exclusion_enabled !== false) {
+                void get().reloadExclusionList()
+              }
+            }, 3000)
+          })
         }
         void get().refreshExclusionModelStatus()
         if (!_exclusionEventBound) {
@@ -427,7 +439,12 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     }
   },
 
-  reloadExclusionList: async () => {
+  reloadExclusionList: async (options?: { cacheOnly?: boolean }) => {
+    const cacheOnly = options?.cacheOnly === true
+    if (!cacheOnly && _exclusionRevalidateTimer) {
+      clearTimeout(_exclusionRevalidateTimer)
+      _exclusionRevalidateTimer = null
+    }
     const seq = ++_exclusionReloadSeq
     const url = get().settings.exclusion_list_url
     if (!url) {
@@ -435,7 +452,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
       return
     }
     try {
-      const result = await hostAPI.fetchExclusionList(url)
+      const result = await hostAPI.fetchExclusionList(url, cacheOnly)
       if (seq !== _exclusionReloadSeq) return
       if (result.text !== null) {
         set({
@@ -446,7 +463,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
             result.lastUpdated
             ?? (result.fromCache ? get().exclusionLastUpdated : new Date().toISOString()),
         })
-      } else {
+      } else if (!cacheOnly) {
         set({
           exclusionEntries: [],
           exclusionLoadError: result.error || 'fetch_failed',
@@ -454,7 +471,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
         })
       }
     } catch (err) {
-      if (seq !== _exclusionReloadSeq) return
+      if (seq !== _exclusionReloadSeq || cacheOnly) return
       console.error('Failed to fetch exclusion list:', err)
       set({ exclusionEntries: [], exclusionLoadError: 'fetch_failed', exclusionFromCache: false })
     }

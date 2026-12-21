@@ -479,6 +479,13 @@ def test_exclusion_list_fetch_and_offline_cache(host_client, server, monkeypatch
     assert first["text"] == "a\tb\n"
     assert first["fromCache"] is False
     assert first["lastUpdated"]
+    # cache_only returns local cached text immediately without hitting network
+    hits_before = len(_Handler.hits)
+    cached_only = _rpc(client, "fetchExclusionList", f"{base}/list.tsv", True).json()["result"]
+    assert cached_only["text"] == "a\tb\n"
+    assert cached_only["fromCache"] is True
+    assert cached_only["lastUpdated"] == first["lastUpdated"]
+    assert len(_Handler.hits) == hits_before
     # Same URL going unreachable falls back to its own cached copy
     _Handler.routes = {}
     offline = _rpc(client, "fetchExclusionList", f"{base}/list.tsv").json()["result"]

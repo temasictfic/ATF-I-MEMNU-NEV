@@ -154,8 +154,9 @@ export const hostAPI = {
   openCacheFolder: (): Promise<{ ok: boolean; path: string; error: string | null }> => rpc('openCacheFolder'),
   fetchExclusionList: (
     url: string,
+    cacheOnly?: boolean,
   ): Promise<{ text: string | null; fromCache: boolean; notModified?: boolean; lastUpdated?: string; error?: string }> =>
-    rpc('fetchExclusionList', url),
+    cacheOnly ? rpc('fetchExclusionList', url, true) : rpc('fetchExclusionList', url),
   openDevTools: (): void => notify('openDevTools'),
   focusMain: (): void => {
     if (boot.mode === 'webview2') notify('focusMain')

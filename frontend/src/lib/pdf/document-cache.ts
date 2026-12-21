@@ -113,7 +113,10 @@ export async function getOrLoadDocument(localPath: string): Promise<PdfDocumentE
       if (record.cancelled) {
         throw new Error('PDF load cancelled by eviction')
       }
-      const pdfjsLib = getPdfjs()
+      const pdfjsLib = await getPdfjs()
+      if (record.cancelled) {
+        throw new Error('PDF load cancelled by eviction')
+      }
       doc = await pdfjsLib.getDocument({ data: bytes }).promise
       if (record.cancelled) {
         throw new Error('PDF load cancelled by eviction')

@@ -528,11 +528,27 @@ class WebView2Platform:
                 mounted = self._window.evaluate_js(
                     "(() => { const a = document.getElementById('app'); return !!a && a.children.length > 0 })()"
                 )
-                if mounted and self._guests is not None and self._guests.views:
+                if mounted:
                     break
-                time.sleep(0.5)
+                time.sleep(0.2)
             else:
-                raise TimeoutError("UI or hidden Scholar view did not come up")
+                raise TimeoutError("UI did not mount")
+
+            self._check_window_on_screen()
+            self._capture_screenshot(Path(self._smoke_path))
+
+            # VerificationPage (and its hidden Scholar guest view) is lazy-mounted
+            # on first visit to keep cold startup fast; switch to it now so the
+            # smoke test exercises both lazy tab loading and the native guest path.
+            self._window.evaluate_js(
+                "(() => { document.querySelector('[data-tab=\"verification\"]')?.click(); return true })()"
+            )
+            while time.monotonic() < deadline:
+                if self._guests is not None and self._guests.views:
+                    break
+                time.sleep(0.2)
+            else:
+                raise TimeoutError("Hidden Scholar view did not come up")
 
             # Exercise the native guest path the Scholar scanner depends on.
             view_id = next(iter(self._guests.views))
@@ -542,8 +558,6 @@ class WebView2Platform:
             if value != 42:
                 raise AssertionError(f"guest executeJavaScript returned {value!r}")
 
-            self._check_window_on_screen()
-            self._capture_screenshot(Path(self._smoke_path))
             logger.info("Smoke test passed")
             self._exit_code = 0
         except Exception:  # noqa: BLE001
