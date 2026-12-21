@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { DecisionTag } from '../api/types'
+import type { DecisionTag, ScholarCandidate } from '../api/types'
 import type {
   ScholarQueueItem,
   ScholarScanPhase,
@@ -86,7 +86,7 @@ interface ScholarScanState {
   clearPendingScans: () => void
   skipCurrentScan: () => void
   cancelScan: () => void
-  resumeAfterCaptcha: () => void
+  resumeAfterCaptcha: (preExtractedCandidates?: ScholarCandidate[]) => void
   setCloseOverlayFn: (fn: (() => void) | null) => void
 }
 
@@ -536,9 +536,9 @@ export const useScholarScanStore = create<ScholarScanState>((set, get) => {
       scholarScanner.cancel()
     },
 
-    resumeAfterCaptcha: () => {
+    resumeAfterCaptcha: (preExtractedCandidates) => {
       set({ captchaUrl: null })
-      scholarScanner.resumeAfterCaptcha()
+      scholarScanner.resumeAfterCaptcha(preExtractedCandidates)
     },
 
     setCloseOverlayFn: (fn) => set({ closeOverlayFn: fn }),

@@ -78,3 +78,20 @@ export function parseScrapedScholarJournal(metaText: string): string {
   if (!withoutYear || /^\d+$/.test(withoutYear)) return ''
   return withoutYear
 }
+
+/**
+ * Return true when `url` is hosted on Google Scholar (e.g. `scholar.google.com`
+ * or regional equivalents like `scholar.google.com.tr`) and not a Google
+ * `sorry` challenge host. Used to guard same-origin `/scholar?...` fetches and
+ * CAPTCHA-resume probes.
+ */
+export function isScholarHostUrl(url: string | undefined | null): boolean {
+  if (!url) return false
+  try {
+    const hostname = new URL(url).hostname.toLowerCase()
+    if (hostname.includes('sorry.google.')) return false
+    return /^scholar\.google\.[a-z]{2,3}(?:\.[a-z]{2})?$/.test(hostname)
+  } catch {
+    return false
+  }
+}

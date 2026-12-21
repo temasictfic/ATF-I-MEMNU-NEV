@@ -9,6 +9,7 @@
 import type { DecisionTag, ScholarCandidate } from '../api/types'
 import { api } from '../api/rest-client'
 import {
+  isScholarHostUrl,
   normalizeScholarQueryKey,
   quickTitleScore,
   shouldFetchApaForCandidate,
@@ -96,34 +97,7 @@ function hasResultsContainer() {
 }
 `
 
-// Lightweight one-shot probe used by the renderer to decide whether the
-// overlay is on a real Scholar results page (CAPTCHA solved) or still
-// showing the challenge. Returns immediately — no polling — so it is safe
-// to call from a tight interval.
-export const PROBE_PAGE_STATE_SCRIPT = `
-(function() {
-  ${CAPTCHA_DETECTION_FN_JS}
-  ${RESULT_DETECTION_FN_JS}
-  return {
-    hasCaptcha: detectCaptcha(),
-    hasResults: hasResultsContainer(),
-    ready: document.readyState
-  };
-})()
-`
-
-// --- Extraction script injected into the webview ---
-// Single async IIFE that polls up to 2500ms for either CAPTCHA markers or
-// result items, extracts in the same pass, and short-circuits as soon as
-// either is found. This replaces the old pair of separate DETECT+EXTRACT
-// scripts and the hardcoded 2500ms post-load sleep — pages that render in
-// 200-500ms (most of them) now complete extraction in well under a second
-// instead of waiting out the full delay.
-const POLL_AND_EXTRACT_SCRIPT = `
-(async function() {
-  ${CAPTCHA_DETECTION_FN_JS}
-  ${RESULT_DETECTION_FN_JS}
-
+const EXTRACT_ITEMS_FN_JS = `
   function extract(items) {
     var results = [];
     for (var i = 0; i < items.length; i++) {
@@ -200,11 +174,71 @@ const POLL_AND_EXTRACT_SCRIPT = `
     }
     return results;
   }
+`
 
-  // Confirmed empty-results page: Scholar finished rendering #gs_res_ccl_mid
+export interface ScholarPageProbeResult {
+  url: string
+  hasCaptcha: boolean
+  hasResults: boolean
+  ready: string
+  results: ScholarCandidate[] | null
+}
+
+// Lightweight one-shot probe used by the renderer to decide whether the
+// overlay is on a real Scholar results page (CAPTCHA solved) or still
+// showing the challenge. Also extracts results in the same pass so
+// resumeAfterCaptcha() can close the overlay immediately without a second
+// executeJavaScript round-trip. Returns immediately — no polling.
+export const PROBE_PAGE_STATE_SCRIPT = `
+(function() {
+  ${CAPTCHA_DETECTION_FN_JS}
+  ${RESULT_DETECTION_FN_JS}
+  ${EXTRACT_ITEMS_FN_JS}
+  var hasCaptcha = detectCaptcha();
+  var ready = document.readyState;
+  var readyDom = ready === 'complete' || ready === 'interactive';
+  var hasResults = hasResultsContainer();
+  var results = null;
+  if (!hasCaptcha && readyDom && hasResults) {
+    var items = findItems();
+    if (items.length > 0) {
+      results = extract(items);
+    } else {
+      var mid = document.querySelector('#gs_res_ccl_mid');
+      if (mid && (mid.textContent || '').trim().length > 0) {
+        results = [];
+      }
+    }
+  }
+  return {
+    url: window.location.href,
+    hasCaptcha: hasCaptcha,
+    hasResults: hasResults,
+    ready: ready,
+    results: results
+  };
+})()
+`
+
+// --- Extraction script injected into the webview ---
+// Single async IIFE that polls up to 2500ms for either CAPTCHA markers or
+// result items, extracts in the same pass, and short-circuits as soon as
+// either is found. This replaces the old pair of separate DETECT+EXTRACT
+// scripts and the hardcoded 2500ms post-load sleep — pages that render in
+// 200-500ms (most of them) now complete extraction in well under a second
+// instead of waiting out the full delay.
+const POLL_AND_EXTRACT_SCRIPT = `
+(async function() {
+  ${CAPTCHA_DETECTION_FN_JS}
+  ${RESULT_DETECTION_FN_JS}
+  ${EXTRACT_ITEMS_FN_JS}
+
+  // Confirmed empty-results page: Scholar finished parsing #gs_res_ccl_mid
   // with its "did not match any articles" message and zero result cards.
+  // Scholar results are server-rendered HTML, so 'interactive' (DOM parsed)
+  // is sufficient here without waiting on slow subresources for 'complete'.
   function isConfirmedEmptyResults() {
-    if (document.readyState !== 'complete') return false;
+    if (document.readyState !== 'complete' && document.readyState !== 'interactive') return false;
     var mid = document.querySelector('#gs_res_ccl_mid');
     if (!mid) return false;
     if (findItems().length > 0) return false;
@@ -482,7 +516,7 @@ export class ScholarScanner {
     this.setPhase('idle', null)
   }
 
-  async resumeAfterCaptcha(): Promise<void> {
+  async resumeAfterCaptcha(preExtractedCandidates?: ScholarCandidate[]): Promise<void> {
     console.log(`[Scholar] resumeAfterCaptcha called (status=${this.status})`)
     if (this.status !== 'captcha' || this.resumingCaptcha) {
       console.warn('[Scholar] Ignoring resume — not in captcha state or already resuming')
@@ -505,38 +539,44 @@ export class ScholarScanner {
     const gen = this.scanGeneration
     const superseded = (): boolean => this.cancelRequested || gen !== this.scanGeneration
 
-    // Try to extract results from the overlay webview (user solved CAPTCHA there).
+    // Use candidates already extracted during the renderer's PROBE_PAGE_STATE_SCRIPT
+    // pass when available so we avoid a redundant DevTools round-trip and close the
+    // overlay immediately. Otherwise fall back to polling the overlay webview.
     // `null` means "extraction unavailable" (overlay missing/closed/threw/wrong
     // shape) and triggers the hidden-webview fallback below. An empty array
     // means "extraction succeeded, Scholar returned 0 hits" — a legitimate
     // signal we MUST NOT retry, otherwise we burn an extra request per
     // genuine no-result source.
-    let candidates: ScholarCandidate[] | null = null
+    let candidates: ScholarCandidate[] | null = Array.isArray(preExtractedCandidates)
+      ? preExtractedCandidates
+      : null
     try {
-      const overlay = this.overlayWebview
-      const overlayAttached = !!overlay && overlay.isConnected !== false
-      console.log(`[Scholar] Overlay webview available: ${overlayAttached}`)
-      if (overlayAttached) {
-        try {
-          if (overlay.isConnected !== false) {
-            const extraction = await executeWithTimeout<any>(overlay, POLL_AND_EXTRACT_SCRIPT, 10_000)
-            if (superseded()) return
-            console.log('[Scholar] Overlay extraction:', JSON.stringify(extraction).substring(0, 300))
-            if (extraction?.captcha) {
-              // Overlay is still on a CAPTCHA page — stay in captcha state without
-              // closing the overlay or advancing past this source.
-              this.rateLimiter.onCaptcha()
-              this.setPhase('captcha', item.sourceId)
-              this.setStatus('captcha')
-              this.callbacks?.onCaptcha(buildSearchUrl(item.searchText))
-              return
+      if (candidates === null) {
+        const overlay = this.overlayWebview
+        const overlayAttached = !!overlay && overlay.isConnected !== false
+        console.log(`[Scholar] Overlay webview available: ${overlayAttached}`)
+        if (overlayAttached) {
+          try {
+            if (overlay.isConnected !== false) {
+              const extraction = await executeWithTimeout<any>(overlay, POLL_AND_EXTRACT_SCRIPT, 10_000)
+              if (superseded()) return
+              console.log('[Scholar] Overlay extraction:', JSON.stringify(extraction).substring(0, 300))
+              if (extraction?.captcha) {
+                // Overlay is still on a CAPTCHA page — stay in captcha state without
+                // closing the overlay or advancing past this source.
+                this.rateLimiter.onCaptcha()
+                this.setPhase('captcha', item.sourceId)
+                this.setStatus('captcha')
+                this.callbacks?.onCaptcha(buildSearchUrl(item.searchText))
+                return
+              }
+              if (extraction && Array.isArray(extraction.results)) {
+                candidates = extraction.results
+              }
             }
-            if (extraction && Array.isArray(extraction.results)) {
-              candidates = extraction.results
-            }
+          } catch (err) {
+            console.warn('[Scholar] Overlay extraction failed (overlay may be closed):', err)
           }
-        } catch (err) {
-          console.warn('[Scholar] Overlay extraction failed (overlay may be closed):', err)
         }
       }
 
@@ -590,30 +630,44 @@ export class ScholarScanner {
 
     // Always score, even with an empty candidate list, so the backend records
     // "Google Scholar" in databases_searched and the UI gets its GS link.
+    // Overlap the next item's rate-limit wait with the backend scoring POST,
+    // matching processNext().
     this.setPhase('scoring', item.sourceId)
-    let updated = false
-    let bestMatchChanged = false
-    let decisionTag: DecisionTag | null = null
-    let previousDecisionTag: DecisionTag | null = null
-    try {
-      const response = await api.scoreScholar(
+    const scorePromise = api
+      .scoreScholar(
         item.pdfId,
         item.sourceId,
         item.searchText,
         candidates,
         item.fullSourceText,
       )
-      if (superseded()) return
-      bestMatchChanged = response.best_match_changed ?? response.updated
-      updated = bestMatchChanged
-      decisionTag = response.decision_tag ?? response.result?.decision_tag_override ?? response.result?.decision_tag ?? null
-      previousDecisionTag = response.previous_decision_tag ?? null
-      if (updated) this.foundCount++
-    } catch (err) {
-      if (superseded()) return
-      this.callbacks?.onError(item.sourceId, `Scoring error: ${err}`)
+      .catch((err) => {
+        this.callbacks?.onError(item.sourceId, `Scoring error: ${err}`)
+        return null
+      })
+
+    let nextSlotWait: Promise<void> | null = null
+    const nextItem = this.queue[this.currentIndex + 1]
+    if (
+      nextItem &&
+      !superseded() &&
+      !this.callbacks?.shouldSkipItem?.(nextItem) &&
+      this.getCachedCandidates(nextItem.searchText) === null
+    ) {
+      nextSlotWait = this.rateLimiter.waitForSlot()
     }
+
+    const response = await scorePromise
     if (superseded()) return
+    const bestMatchChanged = response ? (response.best_match_changed ?? response.updated) : false
+    const updated = bestMatchChanged
+    const decisionTag =
+      response?.decision_tag ??
+      response?.result?.decision_tag_override ??
+      response?.result?.decision_tag ??
+      null
+    const previousDecisionTag = response?.previous_decision_tag ?? null
+    if (updated) this.foundCount++
     this.callbacks?.onSourceDone({
       pdfId: item.pdfId,
       sourceId: item.sourceId,
@@ -631,7 +685,7 @@ export class ScholarScanner {
     this.callbacks?.onProgress(this.currentIndex, this.queue.length, this.foundCount)
 
     console.log(`[Scholar] Continuing to next (${this.currentIndex}/${this.queue.length})`)
-    await this.processNext(gen)
+    await this.processNext(gen, nextSlotWait)
   }
 
   private setStatus(status: ScholarScanStatus): void {
@@ -644,14 +698,16 @@ export class ScholarScanner {
     this.callbacks?.onPhaseChange?.(phase, sourceId)
   }
 
-  private async processNext(gen: number): Promise<void> {
+  private async processNext(
+    gen: number,
+    initialNextSlotWait: Promise<void> | null = null,
+  ): Promise<void> {
     const superseded = (): boolean => this.cancelRequested || gen !== this.scanGeneration
-    // One rate-limit slot is "pre-reserved" by the previous iteration during
-    // its scoring POST, so the wait runs concurrently with the backend call
-    // instead of serially after it. null means "no pre-reserved slot, call
-    // waitForSlot fresh" — used on the very first iteration and when resuming
-    // after a CAPTCHA (where the pre-reserved slot was never created).
-    let nextSlotWait: Promise<void> | null = null
+    // One rate-limit slot is "pre-reserved" by the previous iteration (or
+    // resumeAfterCaptcha) during its scoring POST, so the wait runs concurrently
+    // with the backend call instead of serially after it. null means "no
+    // pre-reserved slot, call waitForSlot fresh" — used on the first iteration.
+    let nextSlotWait: Promise<void> | null = initialNextSlotWait
 
     while (!superseded() && this.currentIndex < this.queue.length) {
       const item = this.queue[this.currentIndex]
@@ -829,9 +885,12 @@ export class ScholarScanner {
       }
     }
     const top = candidates[topIdx]
-    // Gate APA fetch on relevance: unrelated truncated results on fabricated
-    // citations must not waste 1.5–3s + an extra Scholar HTTP request.
-    if (shouldFetchApaForCandidate(top, searchText)) {
+    // Gate APA fetch on relevance and verify the hidden webview is on a
+    // Scholar origin before burning waitForFollowUp() / markRequest() —
+    // right after a CAPTCHA the hidden webview may still sit on a Google
+    // sorry page where a relative `/scholar?...` fetch would 404 and also
+    // reset lastRequest into a full post-CAPTCHA cooldown.
+    if (shouldFetchApaForCandidate(top, searchText) && this.canFetchApaFromWebview()) {
       this.setPhase('fetching_apa', sourceId)
       await this.rateLimiter.waitForFollowUp()
       if (superseded()) return 0
@@ -842,6 +901,16 @@ export class ScholarScanner {
       }
     }
     return 0
+  }
+
+  private canFetchApaFromWebview(): boolean {
+    const view = this.webview
+    if (!view || typeof view.executeJavaScript !== 'function') return false
+    if (typeof view.getURL === 'function') {
+      const currentUrl = view.getURL()
+      if (currentUrl && !isScholarHostUrl(currentUrl)) return false
+    }
+    return true
   }
 
   // Fetch APA citation for one cid via a short same-origin request inside

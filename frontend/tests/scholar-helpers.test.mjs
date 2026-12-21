@@ -22,6 +22,7 @@ const {
   normalizeScholarQueryKey,
   extractQueryFromScholarUrl,
   parseScrapedScholarJournal,
+  isScholarHostUrl,
 } = await import('../src/lib/services/scholar-helpers.ts')
 
 test('quickTitleScore ranks strong overlap high and unrelated titles low', () => {
@@ -123,4 +124,27 @@ test('parseScrapedScholarJournal extracts clean journal when not truncated', () 
     parseScrapedScholarJournal('J Smith - 2023 - arxiv.org'),
     '',
   )
+})
+
+test('isScholarHostUrl accepts Scholar hosts and rejects sorry/non-Scholar URLs', () => {
+  assert.equal(isScholarHostUrl('https://scholar.google.com/scholar?lookup=0&q=test'), true)
+  assert.equal(isScholarHostUrl('https://scholar.google.com.tr/scholar?q=test'), true)
+  assert.equal(isScholarHostUrl('https://scholar.google.co.uk/scholar?q=test'), true)
+  assert.equal(isScholarHostUrl('https://scholar.google.de/scholar?q=test'), true)
+
+  // Google CAPTCHA / sorry redirects must return false even if continue= contains scholar.google.com
+  assert.equal(
+    isScholarHostUrl('https://www.google.com/sorry/index?continue=https://scholar.google.com/scholar?q=test'),
+    false,
+  )
+  assert.equal(
+    isScholarHostUrl('https://sorry.google.com/sorry/index?continue=https://scholar.google.com/scholar?q=test'),
+    false,
+  )
+  assert.equal(isScholarHostUrl('https://accounts.google.com/ServiceLogin'), false)
+  assert.equal(isScholarHostUrl('https://scholar.google.com.evil.com/scholar'), false)
+  assert.equal(isScholarHostUrl('about:blank'), false)
+  assert.equal(isScholarHostUrl(''), false)
+  assert.equal(isScholarHostUrl(null), false)
+  assert.equal(isScholarHostUrl(undefined), false)
 })

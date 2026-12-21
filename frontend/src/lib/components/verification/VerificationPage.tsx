@@ -8,6 +8,8 @@ import { hasSettledDecisions, selectPdfOverview } from './pdf-overview'
 import { useSettingsStore } from '../../stores/settings-store'
 import { useScholarScanStore } from '../../stores/scholar-scan-store'
 import { scholarScanner, PROBE_PAGE_STATE_SCRIPT, buildSearchUrl } from '../../services/scholar-scanner'
+import type { ScholarPageProbeResult } from '../../services/scholar-scanner'
+import { isScholarHostUrl } from '../../services/scholar-helpers'
 import type { VerificationResult } from '../../api/types'
 import { api } from '../../api/rest-client'
 import { effectiveDecisionTag, shouldVerifyNonValid } from '../../verification/tagState'
@@ -1727,13 +1729,17 @@ export default function VerificationPage() {
       setVerifyToast(t('verification.scholarSolveFirst'))
       verifyToastTimerRef.current = setTimeout(() => setVerifyToast(null), VERIFY_TOAST_DURATION_MS)
     }
+    let preExtracted: ScholarPageProbeResult['results'] = null
     if (view) {
       try {
-        const state = await view.executeJavaScript(PROBE_PAGE_STATE_SCRIPT)
+        const state: ScholarPageProbeResult | null = await view.executeJavaScript(PROBE_PAGE_STATE_SCRIPT)
         const ready = state?.ready === 'complete' || state?.ready === 'interactive'
         if (!state || state.hasCaptcha || !state.hasResults || !ready) {
           showSolveFirstToast()
           return
+        }
+        if (Array.isArray(state.results)) {
+          preExtracted = state.results
         }
       } catch (err) {
         // Overlay not responsive — proceed; the scanner's fallback handles it.
@@ -1741,7 +1747,7 @@ export default function VerificationPage() {
         console.warn('[Scholar] Resume probe failed; proceeding to scanner fallback:', err)
       }
     }
-    useScholarScanStore.getState().resumeAfterCaptcha()
+    useScholarScanStore.getState().resumeAfterCaptcha(preExtracted ?? undefined)
   }, [t])
 
   // Auto-resume: detect when overlay navigates to a Scholar results page (CAPTCHA solved)
@@ -1752,53 +1758,81 @@ export default function VerificationPage() {
     if (!view) return
 
     let resumed = false
+    let cancelled = false
+    let probing = false
+    let pendingProbe = false
 
     const checkCaptchaSolved = async (): Promise<void> => {
-      if (resumed) return
+      if (resumed || cancelled) return
+      if (probing) {
+        pendingProbe = true
+        return
+      }
+      probing = true
       try {
-        const url: string = await view.executeJavaScript('window.location.href')
-        if (!url.includes('scholar.google.com')) return
-        if (url.includes('sorry.google.com')) return
+        // Fast synchronous URL pre-check avoids unnecessary DevTools RPCs
+        // while the overlay is still on sorry.google.com or sign-in pages.
+        const knownUrl = typeof view.getURL === 'function' ? view.getURL() : ''
+        if (knownUrl && !isScholarHostUrl(knownUrl)) return
 
         // Require a POSITIVE signal that the results page has rendered, not
         // merely the absence of a CAPTCHA element. Otherwise an in-flight
         // navigation (empty document) reads as "solved" and we auto-resume
-        // while the webview is still loading the CAPTCHA page.
-        const state = await view.executeJavaScript(PROBE_PAGE_STATE_SCRIPT)
+        // while the webview is still loading the CAPTCHA page. Also extracts
+        // results in the same pass so resumeAfterCaptcha() closes the overlay
+        // immediately without a second executeJavaScript round-trip.
+        const state: ScholarPageProbeResult | null = await view.executeJavaScript(PROBE_PAGE_STATE_SCRIPT)
+        if (resumed || cancelled) return
+        const url = typeof state?.url === 'string' && state.url ? state.url : knownUrl
+        if (!isScholarHostUrl(url)) return
         if (!state || state.hasCaptcha || !state.hasResults) return
         if (state.ready !== 'complete' && state.ready !== 'interactive') return
+        if (!Array.isArray(state.results)) return
 
         // console.log('[Scholar] CAPTCHA solved detected, auto-resuming')
         resumed = true
-        useScholarScanStore.getState().resumeAfterCaptcha()
+        useScholarScanStore.getState().resumeAfterCaptcha(state.results)
       } catch {
         // webview might not be ready
+      } finally {
+        probing = false
+        if (pendingProbe && !resumed && !cancelled) {
+          pendingProbe = false
+          void checkCaptchaSolved()
+        }
       }
     }
 
     // Timers are tracked and cleared on cleanup; they used to outlive the
     // effect and probe a torn-down webview.
     const timers = new Set<ReturnType<typeof setTimeout>>()
-    const onPageLoaded = (): void => {
-      // Brief settle window before probing — PROBE_PAGE_STATE_SCRIPT already
-      // requires ready + hasResults + !hasCaptcha, so 350ms avoids the old 2s lag.
+    // Scholar's results are server-rendered HTML, so dom-ready (DOMContentLoaded)
+    // and did-stop-loading can probe immediately instead of waiting out slow
+    // subresources + a 350ms settle delay.
+    const onDomOrLoad = (): void => {
+      void checkCaptchaSolved()
+    }
+    const onNavigate = (): void => {
       const timer = setTimeout(() => {
         timers.delete(timer)
         void checkCaptchaSolved()
-      }, 350)
+      }, 150)
       timers.add(timer)
     }
 
-    view.addEventListener('did-navigate', onPageLoaded)
-    view.addEventListener('did-navigate-in-page', onPageLoaded)
-    view.addEventListener('did-stop-loading', onPageLoaded)
+    view.addEventListener('dom-ready', onDomOrLoad)
+    view.addEventListener('did-stop-loading', onDomOrLoad)
+    view.addEventListener('did-navigate', onNavigate)
+    view.addEventListener('did-navigate-in-page', onDomOrLoad)
     return () => {
+      cancelled = true
       timers.forEach(clearTimeout)
       timers.clear()
       try {
-        view.removeEventListener('did-navigate', onPageLoaded)
-        view.removeEventListener('did-navigate-in-page', onPageLoaded)
-        view.removeEventListener('did-stop-loading', onPageLoaded)
+        view.removeEventListener('dom-ready', onDomOrLoad)
+        view.removeEventListener('did-stop-loading', onDomOrLoad)
+        view.removeEventListener('did-navigate', onNavigate)
+        view.removeEventListener('did-navigate-in-page', onDomOrLoad)
       } catch {}
     }
   }, [scholarStatus, browserOverlayOpen])
