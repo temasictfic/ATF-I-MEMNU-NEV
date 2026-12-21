@@ -329,6 +329,38 @@ def test_installer_include_covers_both_models_and_macros(tmp_path: Path) -> None
     assert "UninstallRemoveModels" in installer_text
 
 
+def test_release_tools_model_assets_supports_ner_and_exclusion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import release_tools
+    from atfi_app import net
+
+    downloaded: list[tuple[str, str]] = []
+
+    def _fake_download(url: str, dest: Path, *, expected_sha256=None, expected_size=None, **kwargs):
+        downloaded.append((dest.name, url))
+        dest.write_bytes(b"x")
+        return dest
+
+    monkeypatch.setattr(net, "download_file", _fake_download)
+
+    for which, expected_tag in (
+        ("ner", "model-citeparse-32m-int8-v1"),
+        ("exclusion", "model-bekko-a25m-exclusion-int8-v1"),
+    ):
+        downloaded.clear()
+        release_tools.cmd_model_assets(str(tmp_path / which), which)
+        meta = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        assert meta["tag"] == expected_tag
+        assert len(downloaded) == 3
+        # Must download from mirrors (not the GitHub release URL being published).
+        assert all("github.com/temasictfic/ATF-I-MEMNU-NEV/releases/download/" not in u for _, u in downloaded)
+
+    with pytest.raises(SystemExit):
+        release_tools.cmd_model_assets(str(tmp_path / "bad"), "unknown")
+
+
 # --------------------------------------------------------------------------
 # Session store
 # --------------------------------------------------------------------------

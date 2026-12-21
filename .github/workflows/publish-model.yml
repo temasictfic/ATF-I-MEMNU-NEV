@@ -1,13 +1,23 @@
-name: Publish NER model
+name: Publish models
 
-# One-off (per model version): publishes the citation NER model files as
-# assets of the release `model-<name>-<version>` on this repository, which is
-# the primary download source in atfi_app/model_manifest.json. Files are
-# fetched from the manifest's mirror and SHA-256 verified before upload.
-# Until this has run, installers and the app fall back to that mirror.
+# One-off (per model version): publishes the citation NER and/or exclusion model
+# files as assets of the release `model-<name>-<version>` on this repository,
+# which is the primary download source in atfi_app/model_manifest.json and
+# atfi_app/exclusion_model_manifest.json. Files are fetched from each manifest's
+# mirror(s) and SHA-256 verified before upload.
 
 on:
   workflow_dispatch:
+    inputs:
+      model:
+        description: "Which model(s) to publish"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - ner
+          - exclusion
 
 permissions:
   contents: write
@@ -22,24 +32,34 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Download + verify model files
-        id: fetch
-        run: |
-          uv sync --frozen
-          out=$(uv run python scripts/release_tools.py model-assets model-assets | tail -n1)
-          echo "tag=$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag"])')" >> "$GITHUB_OUTPUT"
+      - name: Install dependencies
+        run: uv sync --frozen
 
-      - name: Create or update the model release
+      - name: Download, verify, and publish selected model(s)
         shell: bash
-        run: |
-          tag="${{ steps.fetch.outputs.tag }}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" model-assets/* --clobber
-          else
-            gh release create "$tag" model-assets/* \
-              --title "Citation NER model ($tag)" \
-              --notes "Downloaded once per machine by the installer / app (see atfi_app/model_manifest.json). Not an app release." \
-              --latest=false
-          fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_MODEL: ${{ inputs.model || 'all' }}
+        run: |
+          if [ "$TARGET_MODEL" = "all" ]; then
+            models=(ner exclusion)
+          else
+            models=("$TARGET_MODEL")
+          fi
+
+          for which in "${models[@]}"; do
+            dir="model-assets/$which"
+            meta=$(uv run python scripts/release_tools.py model-assets "$dir" "$which" | tail -n1)
+            tag=$(echo "$meta" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag"])')
+            title=$(echo "$meta" | python3 -c 'import json,sys; print(json.load(sys.stdin)["title"])')
+            manifest=$(echo "$meta" | python3 -c 'import json,sys; print(json.load(sys.stdin)["manifest"])')
+
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" "$dir"/* --clobber
+            else
+              gh release create "$tag" "$dir"/* \
+                --title "$title" \
+                --notes "Downloaded once per machine by the app (see $manifest). Not an app release." \
+                --latest=false
+            fi
+          done

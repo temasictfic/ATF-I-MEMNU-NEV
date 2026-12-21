@@ -4,7 +4,7 @@
     python scripts/release_tools.py version-info  OUT.txt
     python scripts/release_tools.py installer-include OUT.iss
     python scripts/release_tools.py checksums OUT FILE...
-    python scripts/release_tools.py model-assets OUT_DIR   (download + verify model files for publishing)
+    python scripts/release_tools.py model-assets OUT_DIR [ner|exclusion]
 """
 
 from __future__ import annotations
@@ -17,7 +17,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from atfi_app.model_manager import EXCLUSION_MANIFEST_PATH, load_manifest  # noqa: E402
+from atfi_app.model_manager import (  # noqa: E402
+    EXCLUSION_MANIFEST_PATH,
+    MANIFEST_PATH,
+    load_manifest,
+)
 from atfi_app.version import __version__  # noqa: E402
 
 
@@ -76,20 +80,51 @@ def cmd_checksums(out: str, *files: str) -> None:
     print("\n".join(lines))
 
 
-def cmd_model_assets(out_dir: str) -> None:
-    """Download and verify every model file (from its last mirror) for publishing."""
+_MODEL_MANIFESTS: dict[str, tuple[Path, str]] = {
+    "ner": (MANIFEST_PATH, "Citation NER model"),
+    "exclusion": (EXCLUSION_MANIFEST_PATH, "Citation exclusion model"),
+}
+
+
+def cmd_model_assets(out_dir: str, which: str = "ner") -> None:
+    """Download and verify every file of a model manifest (from its mirrors) for publishing."""
     from atfi_app import net
 
+    if which not in _MODEL_MANIFESTS:
+        raise SystemExit(f"Unknown model {which!r}; expected one of {', '.join(_MODEL_MANIFESTS)}")
+
+    manifest_path, label = _MODEL_MANIFESTS[which]
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    m = load_manifest()
+    m = load_manifest(manifest_path)
     for f in m["files"]:
         dest = out / f["name"]
         if dest.exists() and _sha256(dest) == f["sha256"]:
             continue
-        net.download_file(f["urls"][-1], dest, expected_sha256=f["sha256"], expected_size=f["size"])
+        # Skip index 0 (the GitHub release URL we are publishing to) when mirrors exist.
+        mirror_urls = f["urls"][1:] or f["urls"]
+        errors: list[str] = []
+        for url in mirror_urls:
+            try:
+                net.download_file(url, dest, expected_sha256=f["sha256"], expected_size=f["size"])
+                break
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{url}: {exc}")
+                dest.with_name(dest.name + ".part").unlink(missing_ok=True)
+        else:
+            raise SystemExit(f"Could not download {f['name']}: {'; '.join(errors)}")
         print(f"ok  {f['name']}")
-    print(json.dumps({"tag": f"model-{m['name']}-{m['version']}", "dir": str(out)}))
+    tag = f"model-{m['name']}-{m['version']}"
+    print(
+        json.dumps(
+            {
+                "tag": tag,
+                "dir": str(out),
+                "title": f"{label} ({tag})",
+                "manifest": manifest_path.relative_to(ROOT).as_posix(),
+            }
+        )
+    )
 
 
 def main(argv: list[str]) -> int:
