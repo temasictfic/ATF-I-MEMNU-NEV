@@ -335,3 +335,42 @@ export function computeExclusion(
   }
   return { excluded: false, ...mlMeta }
 }
+
+export type BulkEnableAction = 'disableAll' | 'clearOverrides' | 'enableAll'
+export type BulkEnableLabel = 'disableAll' | 'enableNonMuaf' | 'enableAll'
+
+export interface BulkEnableTransition {
+  action: BulkEnableAction
+  label: BulkEnableLabel
+}
+
+/**
+ * Compute the next store action and accessible label for the verification
+ * toolbar's 3-state bulk enable button (`enabledCount / totalCount`).
+ *
+ * Normal cycle when some (but not all) sources are auto-excluded (`0 < nonMuafCount < totalCount`):
+ *   all enabled -> disableAll (0) -> clearOverrides (nonMuafCount) -> enableAll (all)
+ *
+ * Degenerate 2-state cases:
+ *   - All sources auto-excluded (`nonMuafCount === 0`): clearing overrides from 0
+ *     would leave 0 sources enabled (a no-op), so jump directly to `enableAll`.
+ *   - No sources auto-excluded (`nonMuafCount >= totalCount`): clearing overrides
+ *     from 0 already enables every source without stamping sticky `true` overrides,
+ *     and is labeled `enableAll`.
+ */
+export function getBulkEnableTransition(
+  enabledCount: number,
+  totalCount: number,
+  nonMuafCount: number,
+): BulkEnableTransition {
+  if (totalCount > 0 && enabledCount >= totalCount) {
+    return { action: 'disableAll', label: 'disableAll' }
+  }
+  if (enabledCount === 0 && nonMuafCount > 0) {
+    return {
+      action: 'clearOverrides',
+      label: nonMuafCount >= totalCount ? 'enableAll' : 'enableNonMuaf',
+    }
+  }
+  return { action: 'enableAll', label: 'enableAll' }
+}
