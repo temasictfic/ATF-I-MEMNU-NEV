@@ -16,7 +16,7 @@ registerHooks({
 })
 
 const { parseExclusionList, foldExclusionText } = await import('../src/lib/utils/exclusion-list.ts')
-const { computeExclusion, buildExclusionConfig } = await import('../src/lib/verification/exclusion.ts')
+const { computeExclusion, buildExclusionConfig, getBulkEnableTransition } = await import('../src/lib/verification/exclusion.ts')
 
 const REASONS = {
   userDisabled: 'Disabled by user',
@@ -343,4 +343,54 @@ test('computeExclusion bypasses all automatic rules when exclusion_enabled is fa
     computeExclusion('Smith, J. (2023). Normal Paper.', false, entries, REASONS, mlOffCfg),
     { excluded: true, reason: REASONS.userDisabled, kind: 'user' },
   )
+})
+
+test('getBulkEnableTransition enables all from 0/N when every source is auto-excluded', () => {
+  // Regression test: at 0 / 3 with nonMuafCount === 0, clearing overrides
+  // would keep enabledCount at 0 (no-op). It must jump directly to enableAll.
+  assert.deepEqual(getBulkEnableTransition(0, 3, 0), {
+    action: 'enableAll',
+    label: 'enableAll',
+  })
+  assert.deepEqual(getBulkEnableTransition(3, 3, 0), {
+    action: 'disableAll',
+    label: 'disableAll',
+  })
+  // Partial manual enable (1 / 3) still advances to enableAll
+  assert.deepEqual(getBulkEnableTransition(1, 3, 0), {
+    action: 'enableAll',
+    label: 'enableAll',
+  })
+})
+
+test('getBulkEnableTransition cycles 3 states when some sources are auto-excluded', () => {
+  // 3 sources total, 2 non-Muaf, 1 auto-excluded: 3 -> 0 -> 2 -> 3
+  assert.deepEqual(getBulkEnableTransition(3, 3, 2), {
+    action: 'disableAll',
+    label: 'disableAll',
+  })
+  assert.deepEqual(getBulkEnableTransition(0, 3, 2), {
+    action: 'clearOverrides',
+    label: 'enableNonMuaf',
+  })
+  assert.deepEqual(getBulkEnableTransition(2, 3, 2), {
+    action: 'enableAll',
+    label: 'enableAll',
+  })
+})
+
+test('getBulkEnableTransition uses clearOverrides with enableAll label when no sources are auto-excluded', () => {
+  // 3 sources total, 3 non-Muaf: 3 -> 0 -> clearOverrides (3)
+  assert.deepEqual(getBulkEnableTransition(3, 3, 3), {
+    action: 'disableAll',
+    label: 'disableAll',
+  })
+  assert.deepEqual(getBulkEnableTransition(0, 3, 3), {
+    action: 'clearOverrides',
+    label: 'enableAll',
+  })
+  assert.deepEqual(getBulkEnableTransition(1, 3, 3), {
+    action: 'enableAll',
+    label: 'enableAll',
+  })
 })

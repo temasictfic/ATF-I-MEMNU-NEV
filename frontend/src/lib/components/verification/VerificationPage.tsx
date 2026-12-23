@@ -16,6 +16,7 @@ import { effectiveDecisionTag, shouldVerifyNonValid } from '../../verification/t
 import {
   buildExclusionConfig,
   computeExclusion,
+  getBulkEnableTransition,
   normalizeExclusionCacheKey,
 } from '../../verification/exclusion'
 import { getMuafReasons } from '../../verification/muaf-reasons'
@@ -2972,9 +2973,10 @@ export default function VerificationPage() {
             <div className={styles['card-toolbar']} ref={cardToolbarRef}>
               <div className={styles['toolbar-left']}>
                 {(() => {
-                  const baseLabel = enabledCount === orderedSources.length
+                  const transition = getBulkEnableTransition(enabledCount, orderedSources.length, nonMuafCount)
+                  const baseLabel = transition.label === 'disableAll'
                     ? t('verification.disableAll')
-                    : enabledCount === 0
+                    : transition.label === 'enableNonMuaf'
                       ? t('verification.enableNonMuaf', { count: nonMuafCount })
                       : t('verification.enableAll')
                   const btnLabel = isExclusionClassifying
@@ -2989,10 +2991,12 @@ export default function VerificationPage() {
                         // count. The "Only non-Excluded" branch clears every per-source
                         // override so computeExclusion's auto rules apply (sources
                         // matching the exclusion file or holding a non-DOI URL stay
-                        // Muaf, the rest are enabled).
-                        if (enabledCount === orderedSources.length) {
+                        // Muaf, the rest are enabled). When every source is auto-excluded
+                        // (`nonMuafCount === 0`), clearing overrides from 0 would be a
+                        // no-op, so getBulkEnableTransition jumps straight to enableAll.
+                        if (transition.action === 'disableAll') {
                           setAllEnabled(effectivePdfId, false)
-                        } else if (enabledCount === 0) {
+                        } else if (transition.action === 'clearOverrides') {
                           clearEnabledOverrides(effectivePdfId)
                         } else {
                           setAllEnabled(effectivePdfId, true)
